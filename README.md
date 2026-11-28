@@ -21,6 +21,12 @@ debugger and its memory regions.
 - **Settings:** a Settings editor like VS Code's (search, `@modified`, a control per type, reset) over the user's
   `settings.json` (in `%APPDATA%\CodeDesignerStudio`), which opens in the editor with completions and checks.
 - **Terminals:** PowerShell, Command Prompt and Git Bash in the panel, starting in the open folder.
+- **AI chat** (secondary side bar, Ctrl+Alt+I): Claude works in the open folder through Claude Code, run on this
+  machine with your own Claude Code sign-in, or with an Anthropic API key. Replies stream in as Markdown; each
+  tool call is a card (diffs for edits, output for commands); edits and commands ask first (Allow / Always Allow /
+  Deny). With `ps2Emulator.path` set it also gets Ps2Emulator's debugger tools. Chats are saved and resume.
+- **Accounts** (activity bar): Claude Code's sign-in status with Sign In / Sign Out, the API key (kept by the local
+  server, shown masked), and which one the chat uses.
 
 ## Layout
 

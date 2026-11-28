@@ -68,9 +68,9 @@ function TerminalView() {
   );
 }
 
-async function newTerminal(profileId?: string, cwd?: string): Promise<void> {
+export async function newTerminal(profileId?: string, cwd?: string, command?: string): Promise<void> {
   showPanelContainer('terminal');
-  const t = await createTerminal(profileId, cwd);
+  const t = await createTerminal(profileId, cwd, command);
   focusTerminal(t.id);
 }
 

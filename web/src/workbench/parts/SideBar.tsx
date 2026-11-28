@@ -32,15 +32,15 @@ export function ViewPane({ view, single }: { view: View; single: boolean }) {
   );
 }
 
-export function SideBar({ containerId }: { containerId: string }) {
+export function SideBar({ containerId, position = 'left' }: { containerId: string; position?: 'left' | 'right' }) {
   const container = viewContainer(containerId);
   const views = viewsIn(containerId);
   if (!container) { return null; }
   const single = views.length === 1;
   return (
-    <aside className="sidebar" aria-label={container.title}>
+    <aside className={`sidebar ${position}`} aria-label={container.title}>
       <div className="sidebar-title">
-        <h2>{single ? `${container.title}: ${views[0].name}` : container.title}</h2>
+        <h2>{single && views[0].name !== container.title ? `${container.title}: ${views[0].name}` : container.title}</h2>
         {single && views[0].actions && (
           <div className="pane-actions">
             {views[0].actions.map(a => (

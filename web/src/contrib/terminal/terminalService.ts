@@ -21,6 +21,8 @@ export interface TerminalInstance {
   profileId?: string;
   /** Where the shell starts; the server's home folder when unset. */
   cwd?: string;
+  /** Typed into the shell once it is ready (Sign In runs `claude auth login` this way). */
+  initialCommand?: string;
   status: 'starting' | 'running' | 'exited';
   /** The xterm and its element; created once, moved between hosts. */
   term: Terminal;
@@ -104,7 +106,7 @@ export function followTerminalSettings(): void {
   });
 }
 
-export async function createTerminal(profileId?: string, cwd?: string): Promise<TerminalInstance> {
+export async function createTerminal(profileId?: string, cwd?: string, initialCommand?: string): Promise<TerminalInstance> {
   const list = await loadProfiles();
   const preferred = getSetting<string>('terminal.integrated.defaultProfile.windows');
   const profile = list.find(p => p.id === profileId)
@@ -122,7 +124,7 @@ export async function createTerminal(profileId?: string, cwd?: string): Promise<
   element.className = 'terminal-instance';
   const instance: TerminalInstance = {
     id: nextId++, title: profile?.name ?? 'terminal', icon: profile?.icon ?? 'terminal', profileId: profile?.id,
-    cwd: cwd ?? workspaceFolder() ?? undefined, status: 'starting', term, fit, element, opened: false, socket: null,
+    cwd: cwd ?? workspaceFolder() ?? undefined, initialCommand, status: 'starting', term, fit, element, opened: false, socket: null,
   };
   terminals.update(l => [...l, instance]);
   activeTerminalId.set(instance.id);
@@ -174,7 +176,11 @@ function connect(t: TerminalInstance): void {
   socket.onmessage = e => {
     const message = JSON.parse(String(e.data)) as { type: string; data?: string; code?: number; message?: string; shell?: string };
     if (message.type === 'output' && message.data) { t.term.write(message.data); }
-    else if (message.type === 'ready') { update(t.id, { status: 'running' }); }
+    else if (message.type === 'ready') {
+      update(t.id, { status: 'running' });
+      // Typed as if by the user, Enter included.
+      if (t.initialCommand) { send({ type: 'input', data: `${t.initialCommand}\r` }); }
+    }
     else if (message.type === 'exit') {
       if (message.message) { t.term.write(`\r\n\x1b[31m${message.message}\x1b[0m\r\n`); }
       t.term.write(`\r\n\x1b[90mThe terminal process exited with code ${message.code ?? '?'}.\x1b[0m\r\n`);

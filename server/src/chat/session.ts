@@ -1,0 +1,317 @@
+// Chat sessions: each conversation is one Claude Code process in stream-json mode, launched with the user's own
+// Claude Code login (or an Anthropic API key from the accounts screen). Messages go in on its stdin; its output
+// becomes transcript items broadcast to the panels watching the chat; approvals it asks for over its control
+// channel are shown in the panel and answered from there. Chats are saved in the user data folder, so they come
+// back after a restart and continue with --resume.
+
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { WebSocket } from 'ws';
+import { userDataDir } from '../files.ts';
+import { anthropicKey } from './accounts.ts';
+import { findClaudeCli } from './claudeCli.ts';
+import { Transcript, type ChatItem } from './transcript.ts';
+
+export interface McpServer { command: string; args: string[] }
+
+export interface ChatOptions {
+  cwd: string | null;
+  auth: 'subscription' | 'apiKey';
+  /** A model alias or name; 'default' leaves it to Claude Code. */
+  model: string;
+  effort: string;
+  /** 'ask' asks before edits and commands; the others are Claude Code's permission modes. */
+  permissionMode: 'ask' | 'acceptEdits' | 'auto' | 'plan';
+  claudePath: string | null;
+  mcpServers: Record<string, McpServer>;
+}
+
+export const DEFAULT_OPTIONS: ChatOptions = {
+  cwd: null, auth: 'subscription', model: 'default', effort: 'default', permissionMode: 'ask', claudePath: null, mcpServers: {},
+};
+
+const ID = /^[a-z0-9-]{8,64}$/;
+const chatsDir = () => join(userDataDir(), 'chats');
+
+export interface ChatSummary { id: string; title: string; updated: number }
+
+interface Saved { id: string; title: string; created: number; updated: number; sessionId: string | null; items: ChatItem[] }
+
+/** The command-line arguments for a chat's Claude Code process. */
+export function claudeArgs(options: ChatOptions, resume: string | null): string[] {
+  const args = [
+    '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    // Approvals come to us over the control channel.
+    '--permission-prompt-tool', 'stdio',
+  ];
+  if (options.permissionMode !== 'ask') { args.push('--permission-mode', options.permissionMode); }
+  if (options.model && options.model !== 'default') { args.push('--model', options.model); }
+  if (options.effort && options.effort !== 'default') { args.push('--effort', options.effort); }
+  if (Object.keys(options.mcpServers).length) { args.push('--mcp-config', JSON.stringify({ mcpServers: options.mcpServers })); }
+  if (resume) { args.push('--resume', resume); }
+  return args;
+}
+
+/** What an "Always allow" covers: a shell command exactly, any other tool by name. */
+export function permissionKey(toolName: string, input: unknown): string {
+  const command = (input as { command?: unknown } | null)?.command;
+  return (toolName === 'Bash' || toolName === 'PowerShell') && typeof command === 'string' ? `${toolName}:${command}` : toolName;
+}
+
+export class ChatSession {
+  readonly id: string;
+  title: string;
+  readonly created: number;
+  updated: number;
+  readonly transcript: Transcript;
+  busy = false;
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private running: string | null = null;
+  private readonly sockets = new Set<WebSocket>();
+  private readonly alwaysAllow = new Set<string>();
+  private stderr = '';
+  private requestCounter = 0;
+
+  constructor(id: string, saved?: Saved) {
+    this.id = id;
+    this.title = saved?.title ?? 'New Chat';
+    this.created = saved?.created ?? Date.now();
+    this.updated = saved?.updated ?? this.created;
+    this.transcript = new Transcript(saved?.items ?? []);
+    this.transcript.sessionId = saved?.sessionId ?? null;
+  }
+
+  attach(socket: WebSocket): void {
+    this.sockets.add(socket);
+    socket.send(JSON.stringify({ type: 'snapshot', state: this.state(), items: this.transcript.items }));
+    socket.on('close', () => this.sockets.delete(socket));
+  }
+
+  private state() {
+    return { id: this.id, title: this.title, busy: this.busy, model: this.transcript.model };
+  }
+
+  private broadcast(message: object): void {
+    const text = JSON.stringify(message);
+    for (const s of this.sockets) { if (s.readyState === s.OPEN) { s.send(text); } }
+  }
+
+  private emit(items: ChatItem[]): void {
+    if (items.length) { this.broadcast({ type: 'items', items }); }
+  }
+
+  private setBusy(busy: boolean): void {
+    this.busy = busy;
+    this.broadcast({ type: 'state', state: this.state() });
+  }
+
+  private notice(level: 'info' | 'error', text: string): void {
+    this.emit([this.transcript.upsert({ kind: 'notice', id: this.transcript.nextId('notice'), level, text })]);
+  }
+
+  private write(message: object): void {
+    this.proc?.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
+  /** Starts Claude Code for these options (again, if they changed), resuming the conversation. */
+  private async start(options: ChatOptions): Promise<boolean> {
+    const fingerprint = JSON.stringify(options);
+    if (this.proc && this.running === fingerprint) { return true; }
+    this.stop();
+    const path = findClaudeCli(options.claudePath);
+    if (!path) {
+      this.notice('error', 'Claude Code is not installed (or not where the chat.claude.path setting says). Install it, then sign in from Accounts.');
+      return false;
+    }
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'code-designer' };
+    if (options.auth === 'apiKey') {
+      const key = await anthropicKey();
+      if (!key) { this.notice('error', 'No Anthropic API key is set. Add one in Accounts, or switch the chat to your Claude subscription.'); return false; }
+      env.ANTHROPIC_API_KEY = key;
+    } else {
+      // The subscription login is used only when no key is in the environment.
+      delete env.ANTHROPIC_API_KEY;
+      delete env.ANTHROPIC_AUTH_TOKEN;
+    }
+    const cwd = options.cwd && existsSync(options.cwd) ? options.cwd : process.env.USERPROFILE ?? process.env.HOME ?? '.';
+    let proc: ChildProcessWithoutNullStreams;
+    try {
+      proc = spawn(path, claudeArgs(options, this.transcript.sessionId), { cwd, env, windowsHide: true });
+    } catch (err) {
+      this.notice('error', `Claude Code could not start: ${(err as Error).message}`);
+      return false;
+    }
+    this.proc = proc;
+    this.running = fingerprint;
+    this.stderr = '';
+    let buffer = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk: string) => {
+      buffer += chunk;
+      let nl: number;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line) { continue; }
+        try { this.handle(JSON.parse(line)); } catch { /* not JSON: ignore */ }
+      }
+    });
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (chunk: string) => { this.stderr = (this.stderr + chunk).slice(-4000); });
+    proc.on('error', err => this.notice('error', `Claude Code could not start: ${err.message}`));
+    proc.on('exit', code => {
+      if (this.proc !== proc) { return; }
+      this.proc = null;
+      this.running = null;
+      if (this.busy) {
+        const detail = this.stderr.trim().split('\n').slice(-3).join('\n');
+        this.notice('error', `Claude Code stopped (exit code ${code}).${detail ? `\n${detail}` : ''}`);
+        this.setBusy(false);
+      }
+    });
+    this.write({ type: 'control_request', request_id: this.requestId(), request: { subtype: 'initialize', hooks: null } });
+    return true;
+  }
+
+  private requestId(): string {
+    return `cds-${(this.requestCounter++).toString(36)}`;
+  }
+
+  private handle(line: Record<string, any>): void {
+    if (line.type === 'control_request') { this.controlRequest(line.request_id, line.request ?? {}); return; }
+    if (line.type === 'control_response' || line.type === 'control_cancel_request') { return; }
+    this.emit(this.transcript.ingest(line));
+    if (line.type === 'system' && line.subtype === 'init') { this.broadcast({ type: 'state', state: this.state() }); }
+    if (line.type === 'result') {
+      this.updated = Date.now();
+      this.setBusy(false);
+      void this.save();
+    }
+  }
+
+  private respond(requestId: string, response: object): void {
+    this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
+  }
+
+  private controlRequest(requestId: string, request: Record<string, any>): void {
+    if (request.subtype !== 'can_use_tool') {
+      this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: `Unsupported request: ${request.subtype}` } });
+      return;
+    }
+    const toolName = String(request.tool_name ?? 'tool');
+    const input = request.input ?? {};
+    if (this.alwaysAllow.has(permissionKey(toolName, input))) {
+      this.respond(requestId, { behavior: 'allow', updatedInput: input });
+      return;
+    }
+    this.emit([this.transcript.upsert({ kind: 'permission', id: requestId, toolName, input, status: 'pending' })]);
+  }
+
+  /** The user's answer to an approval request. */
+  answer(requestId: string, decision: 'allow' | 'always' | 'deny'): void {
+    const item = this.transcript.get(requestId);
+    if (item?.kind !== 'permission' || item.status !== 'pending') { return; }
+    if (decision === 'deny') {
+      this.respond(requestId, { behavior: 'deny', message: 'The user declined this action.' });
+    } else {
+      if (decision === 'always') { this.alwaysAllow.add(permissionKey(item.toolName, item.input)); }
+      this.respond(requestId, { behavior: 'allow', updatedInput: item.input });
+    }
+    this.emit([this.transcript.upsert({ ...item, status: decision === 'deny' ? 'denied' : 'allowed' })]);
+  }
+
+  async send(text: string, options: ChatOptions): Promise<void> {
+    if (this.busy) { return; }
+    if (this.title === 'New Chat') {
+      this.title = text.replace(/\s+/g, ' ').trim().slice(0, 60) || 'New Chat';
+    }
+    this.emit([this.transcript.upsert({ kind: 'user', id: this.transcript.nextId('user'), text })]);
+    this.setBusy(true);
+    if (!(await this.start(options))) { this.setBusy(false); void this.save(); return; }
+    this.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: this.transcript.sessionId ?? '' });
+  }
+
+  interrupt(): void {
+    if (this.proc && this.busy) { this.write({ type: 'control_request', request_id: this.requestId(), request: { subtype: 'interrupt' } }); }
+  }
+
+  stop(): void {
+    const proc = this.proc;
+    this.proc = null;
+    this.running = null;
+    if (proc) { proc.stdin.end(); proc.kill(); }
+  }
+
+  async save(): Promise<void> {
+    if (!this.transcript.items.length) { return; }
+    await mkdir(chatsDir(), { recursive: true });
+    const saved: Saved = {
+      id: this.id, title: this.title, created: this.created, updated: this.updated,
+      sessionId: this.transcript.sessionId, items: this.transcript.items,
+    };
+    await writeFile(join(chatsDir(), `${this.id}.json`), JSON.stringify(saved));
+  }
+}
+
+const sessions = new Map<string, ChatSession>();
+
+export function isChatId(id: string | null): id is string {
+  return !!id && ID.test(id);
+}
+
+export async function chatSession(id: string): Promise<ChatSession> {
+  let session = sessions.get(id);
+  if (!session) {
+    let saved: Saved | undefined;
+    try { saved = JSON.parse(await readFile(join(chatsDir(), `${id}.json`), 'utf8')) as Saved; } catch { /* a new chat */ }
+    session = sessions.get(id) ?? new ChatSession(id, saved);
+    sessions.set(id, session);
+  }
+  return session;
+}
+
+export async function listChats(): Promise<ChatSummary[]> {
+  const byId = new Map<string, ChatSummary>();
+  try {
+    for (const name of await readdir(chatsDir())) {
+      if (!name.endsWith('.json')) { continue; }
+      try {
+        const saved = JSON.parse(await readFile(join(chatsDir(), name), 'utf8')) as Saved;
+        byId.set(saved.id, { id: saved.id, title: saved.title, updated: saved.updated });
+      } catch { /* unreadable: skipped */ }
+    }
+  } catch { /* no chats yet */ }
+  for (const s of sessions.values()) {
+    if (s.transcript.items.length) { byId.set(s.id, { id: s.id, title: s.title, updated: s.updated }); }
+  }
+  return [...byId.values()].sort((a, b) => b.updated - a.updated);
+}
+
+export async function deleteChat(id: string): Promise<void> {
+  sessions.get(id)?.stop();
+  sessions.delete(id);
+  await rm(join(chatsDir(), `${id}.json`), { force: true });
+}
+
+/** Parses and checks the options a panel sends with a message. */
+export function parseOptions(raw: unknown): ChatOptions {
+  const o = (raw ?? {}) as Partial<ChatOptions>;
+  const text = (v: unknown, fallback: string) => (typeof v === 'string' && /^[\w.:-]{1,64}$/.test(v) ? v : fallback);
+  const mcpServers: Record<string, McpServer> = {};
+  for (const [name, server] of Object.entries(o.mcpServers ?? {})) {
+    if (/^[\w-]{1,32}$/.test(name) && typeof server?.command === 'string' && Array.isArray(server.args) && server.args.every(a => typeof a === 'string')) {
+      mcpServers[name] = { command: server.command, args: server.args };
+    }
+  }
+  return {
+    cwd: typeof o.cwd === 'string' ? o.cwd : null,
+    auth: o.auth === 'apiKey' ? 'apiKey' : 'subscription',
+    model: text(o.model, 'default'),
+    effort: text(o.effort, 'default'),
+    permissionMode: (['ask', 'acceptEdits', 'auto', 'plan'] as const).includes(o.permissionMode as never) ? o.permissionMode! : 'ask',
+    claudePath: typeof o.claudePath === 'string' && o.claudePath ? o.claudePath : null,
+    mcpServers,
+  };
+}
