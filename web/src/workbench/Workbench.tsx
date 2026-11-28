@@ -9,6 +9,7 @@ import { closeContextMenu, contextMenu } from '../platform/contextMenu';
 import { dispatchKeydown } from '../platform/keybindings';
 import { clampSize, DEFAULT_LAYOUT, layout, PANEL_MIN, SIDEBAR_MIN, updateLayout } from './layout';
 import { Dialog } from './Dialog';
+import { FileDialog } from './FileDialog';
 import { Menu } from './Menu';
 import { Notifications } from './Notifications';
 import { ActivityBar } from './parts/ActivityBar';
@@ -51,6 +52,8 @@ export function Workbench() {
       const target = e.target as HTMLElement | null;
       const typing = !!target?.closest('input, textarea, [contenteditable="true"], .xterm');
       if (typing && !e.ctrlKey && !e.altKey && !e.metaKey && !/^F\d+$/.test(e.key)) { return; }
+      // A modal dialog has the keyboard to itself.
+      if (target?.closest('[aria-modal="true"]')) { return; }
       dispatchKeydown(e);
     };
     window.addEventListener('keydown', onKey, true);
@@ -104,6 +107,7 @@ export function Workbench() {
       <ViewBoundary name="Quick input"><QuickInput /></ViewBoundary>
       <ViewBoundary name="Notifications"><Notifications /></ViewBoundary>
       {menu && <Menu entries={menu.entries} x={menu.x} y={menu.y} onClose={closeContextMenu} />}
+      <FileDialog />
       <Dialog />
     </div>
   );
