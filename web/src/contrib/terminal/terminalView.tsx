@@ -11,8 +11,8 @@ import { registerKeybinding } from '../../platform/keybindings';
 import { showQuickPick } from '../../platform/quickInput';
 import { layout, showPanelContainer, updateLayout } from '../../workbench/layout';
 import {
-  activeTerminalId, attach, clearTerminal, createTerminal, ensureTerminal, fitTerminal, focusTerminal, killTerminal, loadProfiles,
-  terminals,
+  activeTerminalId, attach, clearTerminal, createTerminal, ensureTerminal, fitTerminal, focusTerminal, followTerminalSettings,
+  killTerminal, loadProfiles, terminals,
 } from './terminalService';
 
 function TerminalHost({ id }: { id: number }) {
@@ -68,13 +68,14 @@ function TerminalView() {
   );
 }
 
-async function newTerminal(profileId?: string): Promise<void> {
+async function newTerminal(profileId?: string, cwd?: string): Promise<void> {
   showPanelContainer('terminal');
-  const t = await createTerminal(profileId);
+  const t = await createTerminal(profileId, cwd);
   focusTerminal(t.id);
 }
 
 export function activateTerminal(): void {
+  followTerminalSettings();
   registerViewContainer({ id: 'terminal', title: 'Terminal', icon: 'terminal', location: 'panel', order: 20 });
   registerView({
     id: 'terminal', containerId: 'terminal', name: 'Terminal', order: 0, render: () => <TerminalView />,
@@ -86,6 +87,10 @@ export function activateTerminal(): void {
   });
 
   registerCommand({ id: 'workbench.action.terminal.new', title: 'Create New Terminal', category: 'Terminal', icon: 'add', run: () => newTerminal() });
+  registerCommand({
+    id: 'workbench.action.terminal.newInFolder', title: 'Open in Integrated Terminal', category: 'Terminal', hidden: true,
+    run: folder => newTerminal(undefined, typeof folder === 'string' ? folder : undefined),
+  });
   registerCommand({
     id: 'workbench.action.terminal.newWithProfile', title: 'Create New Terminal (With Profile)', category: 'Terminal',
     run: async () => {

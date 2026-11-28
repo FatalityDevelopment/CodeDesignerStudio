@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import '@vscode/codicons/dist/codicon.css';
 import './styles/theme.css';
 import './styles/workbench.css';
+import './styles/editors.css';
 import { activateContributions } from './contrib';
 import { Workbench } from './workbench/Workbench';
 

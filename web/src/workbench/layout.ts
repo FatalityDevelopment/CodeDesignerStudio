@@ -13,7 +13,6 @@ export interface LayoutState {
   panelHeight: number;
   panelMaximized: boolean;
   panelContainer: string | null;
-  statusBarVisible: boolean;
   /** Views the user collapsed (true) or expanded (false); others follow their view's default. */
   collapsedViews: Record<string, boolean>;
 }
@@ -29,7 +28,6 @@ export const DEFAULT_LAYOUT: LayoutState = {
   panelHeight: 240,
   panelMaximized: false,
   panelContainer: null,
-  statusBarVisible: true,
   collapsedViews: {},
 };
 

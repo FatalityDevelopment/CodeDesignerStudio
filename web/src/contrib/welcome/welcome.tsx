@@ -4,7 +4,7 @@ import { Codicon } from '../../base/Codicon';
 import { executeCommand, registerCommand } from '../../platform/commands';
 import { registerEditorType, registerMenuItem } from '../../platform/contributions';
 import { keybindingFor } from '../../platform/keybindings';
-import { loadJson, saveJson } from '../../base/storage';
+import { getSetting } from '../../platform/configuration';
 import * as editors from '../../workbench/editorService';
 import type { EditorInput } from '../../workbench/editors';
 
@@ -34,10 +34,12 @@ function Welcome() {
         <section>
           <h2>Start</h2>
           <ul className="welcome-links">
+            <Link icon="new-file" label="New File..." command="workbench.action.files.newUntitledFile" />
+            <Link icon="go-to-file" label="Open File..." command="workbench.action.files.openFile" />
+            <Link icon="folder-opened" label="Open Folder..." command="workbench.action.files.openFolder" />
             <Link icon="terminal" label="New Terminal" command="workbench.action.terminal.new" />
-            <Link icon="output" label="Show Output" command="workbench.action.output.toggleOutput" />
             <Link icon="symbol-misc" label="Show All Commands" command="workbench.action.showCommands" />
-            <Link icon="keyboard" label="Keyboard Shortcuts" command="workbench.action.openGlobalKeybindings" />
+            <Link icon="settings-gear" label="Settings" command="workbench.action.openSettings" />
           </ul>
         </section>
         <section>
@@ -56,10 +58,9 @@ export function activateWelcome(): void {
   registerEditorType({ typeId: WELCOME.typeId, render: () => <Welcome /> });
   registerCommand({ id: 'workbench.action.openWelcome', title: 'Welcome', category: 'Help', run: () => editors.openEditor(WELCOME) });
   registerMenuItem({ menu: 'help', group: '1_welcome', order: 0, command: 'workbench.action.openWelcome' });
-  // Once, on the very first start.
-  const seen = loadJson('welcome', { shown: false });
-  if (!seen.shown) {
-    saveJson('welcome', { shown: true });
-    editors.openEditor(WELCOME);
-  }
+}
+
+/** workbench.startupEditor: the Welcome page when no editors came back from the last session. */
+export function openStartupEditor(): void {
+  if (!editors.hasActiveEditor() && getSetting<string>('workbench.startupEditor') === 'welcomePage') { editors.openEditor(WELCOME); }
 }

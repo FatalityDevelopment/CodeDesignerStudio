@@ -10,5 +10,7 @@ export default defineConfig({
     strictPort: true,
     proxy: { '/api': { target: 'http://127.0.0.1:5181', ws: true } },
   },
+  // Monaco and its language workers are large on purpose: they load only when a file is opened.
+  build: { chunkSizeWarningLimit: 8000 },
   test: { environment: 'node' },
 });

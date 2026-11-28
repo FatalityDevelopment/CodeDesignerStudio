@@ -4,7 +4,9 @@
 
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { signal } from '../../base/signals';
+import { effect, signal, untracked } from '../../base/signals';
+import { getSetting } from '../../platform/configuration';
+import { workspaceFolder } from '../files/workspace';
 
 export interface ShellProfile {
   id: string;
@@ -17,6 +19,8 @@ export interface TerminalInstance {
   title: string;
   icon: string;
   profileId?: string;
+  /** Where the shell starts; the server's home folder when unset. */
+  cwd?: string;
   status: 'starting' | 'running' | 'exited';
   /** The xterm and its element; created once, moved between hosts. */
   term: Terminal;
@@ -78,21 +82,47 @@ function clipboardKeys(term: Terminal): void {
   });
 }
 
-export async function createTerminal(profileId?: string): Promise<TerminalInstance> {
-  const list = await loadProfiles();
-  const profile = list.find(p => p.id === profileId) ?? list[0];
-  const term = new Terminal({
-    fontFamily: "Consolas, 'Courier New', monospace", fontSize: 14, lineHeight: 1, cursorBlink: true,
-    theme: THEME, scrollback: 10_000, allowProposedApi: false,
+/** xterm's options from the terminal.integrated.* settings. */
+function terminalOptions() {
+  return {
+    fontFamily: getSetting<string>('terminal.integrated.fontFamily') || getSetting<string>('editor.fontFamily'),
+    fontSize: getSetting<number>('terminal.integrated.fontSize'),
+    cursorBlink: getSetting<boolean>('terminal.integrated.cursorBlinking'),
+    cursorStyle: getSetting<'block' | 'underline' | 'bar' | 'line'>('terminal.integrated.cursorStyle').replace('line', 'bar') as 'block' | 'underline' | 'bar',
+    scrollback: getSetting<number>('terminal.integrated.scrollback'),
+  };
+}
+
+/** Applies settings changes to every open terminal (started once the settings are registered). */
+export function followTerminalSettings(): void {
+  effect(() => {
+    const options = terminalOptions();
+    for (const t of untracked(terminals)) {
+      Object.assign(t.term.options, options);
+      fitTerminal(t.id);
+    }
   });
+}
+
+export async function createTerminal(profileId?: string, cwd?: string): Promise<TerminalInstance> {
+  const list = await loadProfiles();
+  const preferred = getSetting<string>('terminal.integrated.defaultProfile.windows');
+  const profile = list.find(p => p.id === profileId)
+    ?? list.find(p => preferred && p.name.toLowerCase() === preferred.toLowerCase()) ?? list[0];
+  const term = new Terminal({ ...terminalOptions(), lineHeight: 1, theme: THEME, allowProposedApi: false });
   const fit = new FitAddon();
   term.loadAddon(fit);
   clipboardKeys(term);
+  term.onSelectionChange(() => {
+    if (getSetting<boolean>('terminal.integrated.copyOnSelection') && term.hasSelection()) {
+      void navigator.clipboard?.writeText(term.getSelection());
+    }
+  });
   const element = document.createElement('div');
   element.className = 'terminal-instance';
   const instance: TerminalInstance = {
     id: nextId++, title: profile?.name ?? 'terminal', icon: profile?.icon ?? 'terminal', profileId: profile?.id,
-    status: 'starting', term, fit, element, opened: false, socket: null,
+    cwd: cwd ?? workspaceFolder() ?? undefined, status: 'starting', term, fit, element, opened: false, socket: null,
   };
   terminals.update(l => [...l, instance]);
   activeTerminalId.set(instance.id);
@@ -132,6 +162,7 @@ function connect(t: TerminalInstance): void {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
   const params = new URLSearchParams({ cols: String(t.term.cols), rows: String(t.term.rows) });
   if (t.profileId) { params.set('profile', t.profileId); }
+  if (t.cwd) { params.set('cwd', t.cwd); }
   const socket = new WebSocket(`${scheme}://${location.host}/api/terminal?${params}`);
   t.socket = socket;
   let opened = false;

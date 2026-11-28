@@ -3,10 +3,12 @@
 
 import { useEffect, useRef } from 'react';
 import { useSignals } from '../base/signals';
+import { getSetting } from '../platform/configuration';
 import { viewContainers } from '../platform/contributions';
 import { closeContextMenu, contextMenu } from '../platform/contextMenu';
 import { dispatchKeydown } from '../platform/keybindings';
 import { clampSize, DEFAULT_LAYOUT, layout, PANEL_MIN, SIDEBAR_MIN, updateLayout } from './layout';
+import { Dialog } from './Dialog';
 import { Menu } from './Menu';
 import { Notifications } from './Notifications';
 import { ActivityBar } from './parts/ActivityBar';
@@ -34,6 +36,11 @@ export function Workbench() {
   const showSide = l.sideBarVisible && !!sideId;
   const showPanel = l.panelVisible && !!panelId;
   const maximized = showPanel && l.panelMaximized;
+  const statusBar = getSetting<boolean>('workbench.statusBar.visible');
+  const zoom = getSetting<number>('window.zoomLevel');
+
+  // window.zoomLevel: each step is 20%, as in VS Code.
+  useEffect(() => { document.documentElement.style.zoom = zoom ? String(1.2 ** zoom) : ''; }, [zoom]);
 
   // Keybindings work everywhere except where a text field needs the key itself (plain typing, not chords).
   useEffect(() => {
@@ -48,7 +55,7 @@ export function Workbench() {
   }, []);
 
   return (
-    <div className={`workbench${l.statusBarVisible ? '' : ' no-statusbar'}`} onContextMenu={e => {
+    <div className="workbench" onContextMenu={e => {
       // No browser menu outside text fields; parts show their own.
       if (!(e.target as HTMLElement).closest('input, textarea, .xterm')) { e.preventDefault(); }
     }}>
@@ -81,10 +88,11 @@ export function Workbench() {
           )}
         </div>
       </div>
-      {l.statusBarVisible && <StatusBar />}
+      {statusBar && <StatusBar />}
       <ViewBoundary name="Quick input"><QuickInput /></ViewBoundary>
       <ViewBoundary name="Notifications"><Notifications /></ViewBoundary>
       {menu && <Menu entries={menu.entries} x={menu.x} y={menu.y} onClose={closeContextMenu} />}
+      <Dialog />
     </div>
   );
 }
