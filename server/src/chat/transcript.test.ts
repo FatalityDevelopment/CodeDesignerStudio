@@ -71,3 +71,27 @@ test('a saved transcript loads back', () => {
   const t = new Transcript([{ kind: 'user', id: 'u1', text: 'hi' }]);
   assert.equal(t.get('u1')?.kind, 'user');
 });
+
+test('user hooks show while running and with their output; the app\'s own callback hooks do not', () => {
+  const t = new Transcript();
+  t.ingest({ type: 'system', subtype: 'hook_started', hook_id: 'h1', hook_name: 'check.ps1', hook_event: 'PreToolUse' });
+  assert.deepEqual(t.get('hook:h1'), { kind: 'hook', id: 'hook:h1', event: 'PreToolUse', name: 'check.ps1', status: 'running' });
+  t.ingest({ type: 'system', subtype: 'hook_response', hook_id: 'h1', hook_name: 'check.ps1', hook_event: 'PreToolUse', exit_code: 2, stderr: 'blocked: rm -rf' });
+  assert.deepEqual(t.get('hook:h1'), { kind: 'hook', id: 'hook:h1', event: 'PreToolUse', name: 'check.ps1', status: 'error', output: 'blocked: rm -rf' });
+  t.ingest({ type: 'system', subtype: 'hook_started', hook_id: 'h2', hook_name: 'cds-snapshot', hook_event: 'PreToolUse' });
+  assert.equal(t.get('hook:h2'), undefined);
+});
+
+test('the turn result counts input (cache included) and output tokens', () => {
+  const t = new Transcript();
+  t.ingest({ type: 'result', is_error: false, usage: { input_tokens: 10, cache_read_input_tokens: 1000, output_tokens: 50 } });
+  const r = t.items.at(-1) as { inputTokens: number; outputTokens: number };
+  assert.equal(r.inputTokens, 1010);
+  assert.equal(r.outputTokens, 50);
+});
+
+test('init lists the chat\'s tools', () => {
+  const t = new Transcript();
+  t.ingest({ type: 'system', subtype: 'init', tools: ['Bash', 'Edit', 'mcp__filmcraft__render'] });
+  assert.deepEqual(t.tools, ['Bash', 'Edit', 'mcp__filmcraft__render']);
+});

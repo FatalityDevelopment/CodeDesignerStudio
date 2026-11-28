@@ -12,7 +12,15 @@ export type ChatItem =
     result?: string; parent: string | null;
   }
   | { kind: 'permission'; id: string; toolName: string; input: unknown; status: 'pending' | 'allowed' | 'denied' }
-  | { kind: 'result'; id: string; isError: boolean; text?: string; costUsd?: number; durationMs?: number; turns?: number }
+  | {
+    kind: 'result'; id: string; isError: boolean; text?: string; costUsd?: number; durationMs?: number; turns?: number;
+    inputTokens?: number; outputTokens?: number;
+  }
+  | { kind: 'hook'; id: string; event: string; name: string; status: 'running' | 'done' | 'error'; output?: string }
+  | {
+    kind: 'edits'; id: string; turn: number; userItemId: string;
+    files: Array<{ path: string; status: 'changed' | 'kept' | 'undone'; created: boolean }>;
+  }
   | { kind: 'notice'; id: string; level: 'info' | 'error'; text: string };
 
 /** Tool results are cut to this length for the panel (the CLI keeps the whole thing). */
@@ -32,6 +40,28 @@ function clip(text: string): string {
   return text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n… (${text.length - MAX_RESULT_CHARS} more characters)` : text;
 }
 
+function tokens(usage: unknown, keys: string[]): number | undefined {
+  if (!usage || typeof usage !== 'object') { return undefined; }
+  const u = usage as Record<string, unknown>;
+  const values = keys.map(k => u[k]).filter((v): v is number => typeof v === 'number');
+  return values.length ? values.reduce((a, b) => a + b, 0) : undefined;
+}
+
+/**
+ * A hook's lifecycle event (--include-hook-events) as a chat item. Claude Code's own and the app's callback hooks
+ * are left out; shown are the user's hooks, while running and with what they printed.
+ */
+function hookItem(line: Json, previous: ChatItem | undefined): ChatItem | null {
+  const name = String(line.hook_name ?? line.command ?? line.name ?? '');
+  if (/callback|cds-/i.test(name) || line.hook_type === 'callback') { return null; }
+  const event = String(line.hook_event ?? line.hook_event_name ?? line.event ?? (previous?.kind === 'hook' ? previous.event : 'hook'));
+  const id = String(line.hook_id ?? `${event}:${name}`);
+  const output = [line.output, line.stdout, line.stderr].filter(v => typeof v === 'string' && v.trim()).join('\n') || (previous?.kind === 'hook' ? previous.output : undefined);
+  const failed = (typeof line.exit_code === 'number' && line.exit_code !== 0) || line.outcome === 'error' || line.outcome === 'blocked';
+  const status = line.subtype === 'hook_response' ? (failed ? 'error' : 'done') : 'running';
+  return { kind: 'hook', id: `hook:${id}`, event, name: name || event, status, ...(output ? { output: clip(output) } : {}) };
+}
+
 export class Transcript {
   readonly items: ChatItem[] = [];
   private readonly at = new Map<string, number>();
@@ -40,6 +70,8 @@ export class Transcript {
   model: string | null = null;
   /** The MCP servers Claude Code connected to, as its init message reports them. */
   mcpServers: Array<{ name: string; status: string }> = [];
+  /** The tools Claude Code offers in this chat (built-in and MCP), from its init message. */
+  tools: string[] = [];
   private currentMessage = new Map<string | null, string>();
   private streamed = new Set<string>();
   private counter = 0;
@@ -74,9 +106,13 @@ export class Transcript {
         if (line.subtype === 'init') {
           this.sessionId = line.session_id ?? this.sessionId;
           this.model = line.model ?? this.model;
+          if (Array.isArray(line.tools)) { this.tools = line.tools.filter((t: unknown) => typeof t === 'string'); }
           if (Array.isArray(line.mcp_servers)) {
             this.mcpServers = line.mcp_servers.filter((s: any) => typeof s?.name === 'string').map((s: any) => ({ name: s.name, status: String(s.status ?? 'unknown') }));
           }
+        } else if (typeof line.subtype === 'string' && line.subtype.startsWith('hook_')) {
+          const hook = hookItem(line, this.get(String(line.hook_id ?? '')));
+          if (hook) { changed.push(this.upsert(hook)); }
         } else if (line.subtype === 'api_retry') {
           changed.push(this.upsert({ kind: 'notice', id: this.nextId('retry'), level: 'info', text: `The API is busy; retrying (attempt ${line.attempt ?? '?'}).` }));
         }
@@ -149,6 +185,8 @@ export class Transcript {
           text: line.is_error ? (typeof line.result === 'string' ? line.result : line.subtype) : undefined,
           costUsd: typeof line.total_cost_usd === 'number' ? line.total_cost_usd : undefined,
           durationMs: line.duration_ms, turns: line.num_turns,
+          inputTokens: tokens(line.usage, ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']),
+          outputTokens: tokens(line.usage, ['output_tokens']),
         }));
         break;
     }

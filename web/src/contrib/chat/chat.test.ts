@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { describeTool, editDiff, permissionQuestion } from './toolDisplay';
+import { describeTool, editDiff, groupTools, permissionQuestion, restorePoints } from './toolDisplay';
+import { composeMessage } from './chatService';
 
 describe('tool cards', () => {
   it('summarise the common tools as VS Code chat does', () => {
@@ -21,5 +22,39 @@ describe('tool cards', () => {
     expect(editDiff({ content: 'new file' })).toEqual([{ kind: '+', text: 'new file' }]);
     expect(editDiff({ edits: [{ old_string: 'x', new_string: 'y' }] })).toEqual([{ kind: '-', text: 'x' }, { kind: '+', text: 'y' }]);
     expect(editDiff({ command: 'ls' })).toBeNull();
+  });
+});
+
+describe('tools picker', () => {
+  it('groups built-in tools first, then each MCP server\'s', () => {
+    expect(groupTools(['mcp__ps2__read', 'Bash', 'mcp__filmcraft__render', 'Edit', 'mcp__ps2__step'])).toEqual([
+      { group: 'Built-in', tools: [{ name: 'Bash', label: 'Bash' }, { name: 'Edit', label: 'Edit' }] },
+      { group: 'filmcraft', tools: [{ name: 'mcp__filmcraft__render', label: 'render' }] },
+      { group: 'ps2', tools: [{ name: 'mcp__ps2__read', label: 'read' }, { name: 'mcp__ps2__step', label: 'step' }] },
+    ]);
+  });
+});
+
+describe('restore points', () => {
+  it('are the messages whose turn left changed or kept files', () => {
+    const points = restorePoints([
+      { kind: 'user' },
+      { kind: 'edits', userItemId: 'u1', files: [{ status: 'undone' }] },
+      { kind: 'edits', userItemId: 'u2', files: [{ status: 'undone' }, { status: 'kept' }] },
+      { kind: 'edits', userItemId: 'u3', files: [{ status: 'changed' }] },
+    ]);
+    expect([...points]).toEqual(['u2', 'u3']);
+  });
+});
+
+describe('messages with context', () => {
+  it('name attached files and quote selections in a fence', () => {
+    expect(composeMessage('hi', [])).toBe('hi');
+    const text = composeMessage('Fix it', [
+      { kind: 'file', path: '/p/a.ts', label: 'a.ts' },
+      { kind: 'image', path: '/shots/1.png', label: 'Pasted image' },
+      { kind: 'selection', path: '/p/b.ts', label: 'b.ts:2-3', lines: [2, 3], text: 'x\n```\ny', language: 'typescript' },
+    ]);
+    expect(text).toBe('Fix it\n\nAttached (read these): /p/a.ts, /shots/1.png\n\nSelected in /p/b.ts (lines 2-3):\n````typescript\nx\n```\ny\n````');
   });
 });

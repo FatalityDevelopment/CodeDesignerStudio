@@ -4,14 +4,25 @@
 //   POST /api/accounts/anthropic-key         {key}: store the key (this machine only)
 //   POST /api/accounts/anthropic-key/remove
 //   POST /api/accounts/claude/logout         `claude auth logout`
+//   POST /api/accounts/claude/login          `claude auth login` in its own console window
+//   GET  /api/claude/capabilities            Claude Code's models, agents and commands
+//   GET  /api/claude/customizations          agents, skills, commands, CLAUDE.md;  POST …/create
+//   GET  /api/claude/hooks                   hooks in the settings files;  POST …/add, …/remove
+//   GET  /api/mcp/servers                    Claude Code's MCP servers;  POST /api/mcp/check, …/add, …/remove
+//   POST /api/chat/attachment                a pasted image, saved for Claude to read
+//   GET  /api/chat/original?id=&turn=&path=  a file's content before a turn changed it (for the diff)
 //   GET  /api/chats                          saved chats, newest first
 //   POST /api/chats/delete?id=
 //   WS   /api/chat?id=                       one chat: snapshot, then items and state as they change;
 //                                            {type:'send', text, options} / {type:'interrupt'} /
-//                                            {type:'answer', id, decision}
+//                                            {type:'answer', id, decision} / {type:'keep'|'undo', turn, path?} /
+//                                            {type:'restore', id}
 
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { userDataDir } from '../files.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
 import { anthropicKeySummary, isPlausibleAnthropicKey, setAnthropicKey } from './accounts.ts';
@@ -19,6 +30,7 @@ import { claudeLoginWindow, claudeLogout, claudeStatus } from './claudeCli.ts';
 import { chatSession, deleteChat, isChatId, listChats, parseOptions } from './session.ts';
 import { claudeCapabilities } from './capabilities.ts';
 import { createCustomization, listCustomizations } from './customizations.ts';
+import { addHook, listHooks, removeHook, validateHook, HOOK_EVENTS, type HookScope } from './hooks.ts';
 import { addMcpServer, listMcpServers, redact, removeMcpServer, validateNew, type McpServerConfig } from '../mcp/config.ts';
 import { checkMcpServer } from '../mcp/health.ts';
 
@@ -82,12 +94,33 @@ export async function handleChatRoutes(req: IncomingMessage, res: ServerResponse
         return true;
       case 'POST /api/claude/customizations/create': {
         const b = await readJson(req);
-        const kind = b.kind === 'agent' || b.kind === 'skill' || b.kind === 'instructions' ? b.kind : null;
+        const kind = b.kind === 'agent' || b.kind === 'skill' || b.kind === 'command' || b.kind === 'instructions' ? b.kind : null;
         const scope = b.scope === 'project' ? 'project' : 'user';
         if (!kind) { json(res, 400, { error: 'Unknown kind.' }); return true; }
         try {
           json(res, 200, { path: await createCustomization(kind, scope, typeof b.cwd === 'string' ? b.cwd : null, String(b.name ?? ''), String(b.description ?? '')) });
         } catch (err) { json(res, 400, { error: (err as Error).message }); }
+        return true;
+      }
+      case 'GET /api/claude/hooks':
+        json(res, 200, { ...(await listHooks(url.searchParams.get('cwd') || null)), events: HOOK_EVENTS });
+        return true;
+      case 'POST /api/claude/hooks/add': {
+        const b = await readJson(req);
+        const scope = (['user', 'project', 'local'] as HookScope[]).find(s => s === b.scope) ?? 'user';
+        const timeout = typeof b.timeout === 'number' ? b.timeout : undefined;
+        const problem = validateHook(String(b.event ?? ''), String(b.command ?? ''), timeout);
+        if (problem) { json(res, 400, { error: problem }); return true; }
+        try { await addHook(scope, typeof b.cwd === 'string' ? b.cwd : null, String(b.event), String(b.matcher ?? ''), String(b.command), timeout); json(res, 200, {}); }
+        catch (err) { json(res, 400, { error: (err as Error).message }); }
+        return true;
+      }
+      case 'POST /api/claude/hooks/remove': {
+        const b = await readJson(req);
+        const scope = (['user', 'project', 'local'] as HookScope[]).find(s => s === b.scope);
+        if (!scope || typeof b.group !== 'number' || typeof b.index !== 'number') { json(res, 400, { error: 'Which hook?' }); return true; }
+        try { await removeHook(scope, typeof b.cwd === 'string' ? b.cwd : null, String(b.event ?? ''), b.group, b.index); json(res, 200, {}); }
+        catch (err) { json(res, 400, { error: (err as Error).message }); }
         return true;
       }
       case 'GET /api/mcp/servers':
@@ -133,6 +166,34 @@ export async function handleChatRoutes(req: IncomingMessage, res: ServerResponse
         } catch (err) { json(res, 400, { error: (err as Error).message }); }
         return true;
       }
+      case 'POST /api/chat/attachment': {
+        // A pasted image, saved where Claude can read it; the message names the file.
+        const type = String(req.headers['content-type'] ?? '').split(';')[0];
+        const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' } as Record<string, string>)[type];
+        if (!ext) { json(res, 400, { error: 'Only PNG, JPEG, GIF and WebP images can be attached.' }); return true; }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += (chunk as Buffer).length;
+          if (size > 20 * 1024 * 1024) { json(res, 413, { error: 'Images over 20 MiB cannot be attached.' }); return true; }
+          chunks.push(chunk as Buffer);
+        }
+        const dir = join(userDataDir(), 'attachments');
+        await mkdir(dir, { recursive: true });
+        const path = join(dir, `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.${ext}`);
+        await writeFile(path, Buffer.concat(chunks));
+        json(res, 200, { path });
+        return true;
+      }
+      case 'GET /api/chat/original': {
+        const q = url.searchParams;
+        const id = q.get('id');
+        if (!isChatId(id)) { json(res, 400, { error: 'bad chat id' }); return true; }
+        const original = (await chatSession(id)).original(Number(q.get('turn')), String(q.get('path') ?? ''));
+        if (original === undefined) { json(res, 404, { error: 'The content before this change is no longer known (the server restarted).' }); return true; }
+        json(res, 200, { original });
+        return true;
+      }
       case 'GET /api/chats':
         json(res, 200, await listChats());
         return true;
@@ -157,10 +218,15 @@ export async function attachChat(socket: WebSocket, id: string | null): Promise<
   const session = await chatSession(id);
   session.attach(socket);
   socket.on('message', raw => {
-    let message: { type?: string; text?: unknown; options?: unknown; id?: unknown; decision?: unknown };
+    let message: { type?: string; text?: unknown; options?: unknown; id?: unknown; decision?: unknown; turn?: unknown; path?: unknown };
     try { message = JSON.parse(String(raw)); } catch { return; }
     if (message.type === 'send' && typeof message.text === 'string' && message.text.trim()) {
       void session.send(message.text, parseOptions(message.options));
+    } else if ((message.type === 'keep' || message.type === 'undo') && typeof message.turn === 'number') {
+      const path = typeof message.path === 'string' ? message.path : null;
+      void (message.type === 'keep' ? session.keep(message.turn, path) : session.undo(message.turn, path));
+    } else if (message.type === 'restore' && typeof message.id === 'string') {
+      void session.restore(message.id);
     } else if (message.type === 'interrupt') {
       session.interrupt();
     } else if (message.type === 'answer' && typeof message.id === 'string'

@@ -8,6 +8,10 @@ import { registerKeybinding } from '../../platform/keybindings';
 import { showQuickPick } from '../../platform/quickInput';
 import { layout, showAuxiliaryContainer, updateLayout } from '../../workbench/layout';
 import { activeChatId, chatState, deleteChat, interrupt, listChats, newChat, openChat } from './chatService';
+import { activateChatDiff } from './chatDiff';
+import { askAboutCode, askAboutTerminalText, attachSelection, CODE_ACTIONS, inlineAsk, pickFileToAttach } from './chatContext';
+import { activeCode } from '../files/files';
+import { loadMonaco } from '../files/textFiles';
 import { ChatView } from './chatView';
 
 function when(ms: number): string {
@@ -49,6 +53,10 @@ export function activateChat(): void {
         description: 'What Claude may do without asking.',
       },
       'chat.claude.path': { type: 'string', default: '', order: 5, description: 'Path to the Claude Code executable (claude.exe). Empty finds it on PATH or where its installers put it.' },
+      'chat.disabledTools': {
+        type: 'array', items: { type: 'string' }, default: [], order: 5.5,
+        description: "Tools Claude may not use in new chats (set by the chat's tools picker): built-in tool names such as Bash or WebFetch, or MCP tools as mcp__server__tool.",
+      },
       'chat.ps2EmulatorTools': { type: 'boolean', default: true, order: 6, description: 'Give the chat Ps2Emulator\'s debugger tools (ps2 mcp) when Ps2Emulator: Path is set, so Claude can pause, read memory, disassemble and set breakpoints.' },
     },
   });
@@ -82,6 +90,23 @@ export function activateChat(): void {
       setTimeout(() => document.querySelector<HTMLTextAreaElement>('.chat-input')?.focus(), 0);
     },
   });
+  registerCommand({
+    id: 'workbench.action.chat.show', title: 'Show Chat', category: 'Chat', hidden: true,
+    run: () => { showAuxiliaryContainer('chat'); },
+  });
+  registerCommand({ id: 'workbench.action.chat.attachFile', title: 'Add File to Chat...', category: 'Chat', run: () => { showAuxiliaryContainer('chat'); pickFileToAttach(); } });
+  registerCommand({
+    id: 'workbench.action.chat.attachSelection', title: 'Add Selection to Chat', category: 'Chat', enabled: () => !!activeCode(),
+    run: () => { showAuxiliaryContainer('chat'); attachSelection(); },
+  });
+  registerCommand({ id: 'chat.inlineAsk', title: 'Ask Claude about This Code...', category: 'Chat', enabled: () => !!activeCode(), run: inlineAsk });
+  for (const a of CODE_ACTIONS) {
+    registerCommand({ id: a.id, title: `${a.title} This Code`, category: 'Claude', enabled: () => !!activeCode(), run: () => askAboutCode(a.prompt) });
+  }
+  registerCommand({
+    id: 'chat.terminal.askAboutSelection', title: 'Ask Claude about Terminal Selection', category: 'Chat', hidden: true,
+    run: arg => askAboutTerminalText(typeof arg === 'string' ? arg : ''),
+  });
   registerCommand({ id: 'workbench.action.chat.newChat', title: 'New Chat', category: 'Chat', run: () => { showAuxiliaryContainer('chat'); newChat(); } });
   registerCommand({ id: 'workbench.action.chat.stop', title: 'Stop', category: 'Chat', enabled: () => !!chatState()?.busy, run: interrupt });
   registerCommand({
@@ -103,4 +128,28 @@ export function activateChat(): void {
     },
   });
   registerKeybinding({ key: 'ctrl+alt+i', command: 'workbench.action.chat.open' });
+  activateChatDiff();
+  void loadMonaco().then(addEditorActions).catch(() => {});
+}
+
+/** Claude's actions in every code editor's context menu, and Ctrl+I, as VS Code's Copilot editor actions. */
+function addEditorActions(monaco: typeof import('monaco-editor')): void {
+  monaco.editor.onDidCreateEditor(created => {
+    // Code editors are standalone editors (with addAction); read-only ones (a diff's original side) get none.
+    const editor = created as import('monaco-editor').editor.IStandaloneCodeEditor;
+    queueMicrotask(() => {
+      if (typeof editor.addAction !== 'function' || editor.getOption(monaco.editor.EditorOption.readOnly)) { return; }
+      editor.addAction({
+        id: 'chat.inlineAsk', label: 'Claude: Ask about This Code...', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI],
+        contextMenuGroupId: '0_claude', contextMenuOrder: 0, run: () => void inlineAsk(),
+      });
+      CODE_ACTIONS.forEach((a, i) => editor.addAction({
+        id: a.id, label: `Claude: ${a.title}`, contextMenuGroupId: '0_claude', contextMenuOrder: i + 1, run: () => askAboutCode(a.prompt),
+      }));
+      editor.addAction({
+        id: 'chat.attachSelection', label: 'Claude: Add Selection to Chat', contextMenuGroupId: '0_claude', contextMenuOrder: 9,
+        run: () => { showAuxiliaryContainer('chat'); attachSelection(); },
+      });
+    });
+  });
 }

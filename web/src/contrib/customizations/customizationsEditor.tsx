@@ -1,5 +1,5 @@
-// Agents & Skills: Claude Code's agents, skills and instruction files (CLAUDE.md) for you and for the open folder,
-// with the built-in and plugin ones Claude Code reports listed read-only. New ones start from a template and open
+// Agents & Skills: Claude Code's agents, skills, slash commands, instruction files (CLAUDE.md) and hooks for you and
+// for the open folder, with the built-in and plugin ones Claude Code reports listed read-only. New ones start from a template and open
 // in the editor; what is here is what the chat uses.
 
 import { useEffect, useState } from 'react';
@@ -13,18 +13,24 @@ import * as editors from '../../workbench/editorService';
 import { capabilities, ensureCapabilities, loadCapabilities } from '../chat/claudeInfo';
 import { openFile } from '../files/files';
 import { workspaceFolder } from '../files/workspace';
+import { HooksPanel } from './hooksPanel';
 
-type Kind = 'agent' | 'skill' | 'instructions';
+type FileKind = 'agent' | 'skill' | 'command' | 'instructions';
+type Kind = FileKind | 'hooks';
 
-interface Customization { kind: Kind; scope: 'user' | 'project'; name: string; description: string; path: string; model?: string }
+interface Customization { kind: FileKind; scope: 'user' | 'project'; name: string; description: string; path: string; model?: string }
 
 const TABS: Array<{ kind: Kind; title: string; icon: string; blurb: string }> = [
   { kind: 'agent', title: 'Agents', icon: 'hubot', blurb: 'Specialists Claude can hand work to, or that a chat can run as. Each has its own instructions, tools and model.' },
   { kind: 'skill', title: 'Skills', icon: 'lightbulb', blurb: 'Know-how Claude loads when a task matches its description; also run as /name in the chat.' },
+  { kind: 'command', title: 'Commands', icon: 'terminal', blurb: 'Saved prompts you run as /name in the chat; $ARGUMENTS is what you type after the name.' },
   { kind: 'instructions', title: 'Instructions', icon: 'book', blurb: 'CLAUDE.md files: what Claude should know in every conversation, for you or for this folder.' },
+  { kind: 'hooks', title: 'Hooks', icon: 'symbol-event', blurb: 'Shell commands Claude Code runs at points of a conversation: to check a command before it runs, format a file Claude edited, or notify you when it stops.' },
 ];
 
-function NewForm({ kind, onCreated, onCancel }: { kind: Kind; onCreated: (path: string) => void; onCancel: () => void }) {
+const NOUN: Record<FileKind, string> = { agent: 'Agent', skill: 'Skill', command: 'Command', instructions: 'Instructions' };
+
+function NewForm({ kind, onCreated, onCancel }: { kind: FileKind; onCreated: (path: string) => void; onCancel: () => void }) {
   const folder = workspaceFolder();
   const [scope, setScope] = useState<'user' | 'project'>(folder ? 'project' : 'user');
   const [name, setName] = useState('');
@@ -37,7 +43,7 @@ function NewForm({ kind, onCreated, onCancel }: { kind: Kind; onCreated: (path: 
   };
   return (
     <div className="mcp-add">
-      <h3>New {kind === 'agent' ? 'agent' : kind === 'skill' ? 'skill' : 'instructions file'}</h3>
+      <h3>New {kind === 'instructions' ? 'instructions file' : NOUN[kind].toLowerCase()}</h3>
       <div className="form-grid">
         <label>For</label>
         <select className="select" value={scope} onChange={e => setScope(e.target.value as 'user' | 'project')}>
@@ -50,7 +56,7 @@ function NewForm({ kind, onCreated, onCancel }: { kind: Kind; onCreated: (path: 
             <input className="input" value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))} placeholder="mips-reviewer" spellCheck={false} />
             <label>Description</label>
             <input className="input" value={description} onChange={e => setDescription(e.target.value)}
-              placeholder={kind === 'agent' ? 'Reviews MIPS assembly for timing and hazard bugs' : 'How to port cheat codes between game versions'} />
+              placeholder={kind === 'agent' ? 'Reviews MIPS assembly for timing and hazard bugs' : kind === 'command' ? 'Explain the selected function' : 'How to port cheat codes between game versions'} />
           </>
         )}
       </div>
@@ -68,6 +74,7 @@ function CustomizationsEditor() {
   const [tab, setTab] = useState<Kind>('agent');
   const [items, setItems] = useState<Customization[] | null>(null);
   const [creating, setCreating] = useState(false);
+  const [hookCount, setHookCount] = useState<number | null>(null);
   const load = async () => {
     try { setItems(await (await fetch(`/api/claude/customizations?${new URLSearchParams({ cwd: folder ?? '' })}`)).json()); }
     catch { setItems([]); }
@@ -100,20 +107,21 @@ function CustomizationsEditor() {
         <div className="mcp-title">
           <h1>Agents &amp; Skills</h1>
           <button className="button secondary" onClick={() => { void load(); void loadCapabilities(true); }}><Codicon name="refresh" /> Refresh</button>
-          <button className="button" onClick={() => setCreating(true)}><Codicon name="add" /> New {tab === 'agent' ? 'Agent' : tab === 'skill' ? 'Skill' : 'Instructions'}</button>
+          <button className="button" onClick={() => setCreating(true)}><Codicon name="add" /> {tab === 'hooks' ? 'Add Hook' : `New ${NOUN[tab]}`}</button>
         </div>
         <div className="custom-tabs" role="tablist">
           {TABS.map(t => (
             <button key={t.kind} role="tab" aria-selected={tab === t.kind} className={`custom-tab${tab === t.kind ? ' active' : ''}`}
               onClick={() => { setTab(t.kind); setCreating(false); }}>
-              <Codicon name={t.icon} /> {t.title} <span className="muted">{items.filter(i => i.kind === t.kind).length}</span>
+              <Codicon name={t.icon} /> {t.title} <span className="muted">{t.kind === 'hooks' ? (hookCount ?? '') : items.filter(i => i.kind === t.kind).length}</span>
             </button>
           ))}
         </div>
         <p className="accounts-intro">{current.blurb}</p>
-        {creating && <NewForm kind={tab} onCancel={() => setCreating(false)}
+        {tab === 'hooks' && <HooksPanel adding={creating} setAdding={setCreating} onCount={setHookCount} />}
+        {tab !== 'hooks' && creating && <NewForm kind={tab} onCancel={() => setCreating(false)}
           onCreated={path => { setCreating(false); void load(); void loadCapabilities(true); openFile(path, { pinned: true }); }} />}
-        {(['project', 'user'] as const).map(scope => {
+        {tab !== 'hooks' && (['project', 'user'] as const).map(scope => {
           const list = mine.filter(i => i.scope === scope);
           if (scope === 'project' && !folder) { return null; }
           return (
