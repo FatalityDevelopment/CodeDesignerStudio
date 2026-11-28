@@ -168,7 +168,7 @@ function AddForm({ onAdded, onCancel }: { onAdded: () => void; onCancel: () => v
             <label>Command</label>
             <div className="form-row">
               <input className="input" value={command} onChange={e => setCommand(e.target.value)} placeholder="C:\Tools\server.exe or npx" spellCheck={false} />
-              <button className="button secondary" onClick={async () => { const p = await showFileDialog({ title: 'Select the server program' }); if (p) { setCommand(p); } }}>Browse…</button>
+              <button className="button secondary" onClick={async () => { const p = await showFileDialog({ title: 'Select the server program', key: 'mcp-program', filters: [{ label: 'Programs', extensions: ['exe', 'cmd', 'bat', 'ps1', 'js', 'mjs', 'py'] }] }); if (p) { setCommand(p); } }}>Browse…</button>
             </div>
             <label>Arguments</label>
             <input className="input" value={args} onChange={e => setArgs(e.target.value)} placeholder='mcp --root "C:\My Folder"' spellCheck={false} />

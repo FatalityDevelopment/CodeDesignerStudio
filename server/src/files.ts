@@ -3,6 +3,7 @@
 //
 //   GET  /api/env                         home folder, user data folder, settings file
 //   GET  /api/fs/roots                    drives (Windows) or /
+//   GET  /api/fs/places                   {places: [{name, path}], drives: [{path, label, kind}]} for the file dialog
 //   GET  /api/fs/stat?path=               {type, size, mtime}
 //   GET  /api/fs/list?path=               a folder's entries, folders first
 //   GET  /api/fs/read?path=               the bytes (X-Mtime header)
@@ -13,6 +14,7 @@
 //   GET  /api/fs/files?root=&exclude=     every file under root (relative paths), for quick open
 //   WS   /api/fs/watch?path=              {changes:[{path, kind}]} as files change under path
 
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { watch, type FSWatcher } from 'node:fs';
@@ -110,6 +112,47 @@ export async function listFiles(root: string, excludes: string[], max = MAX_LIST
   return { files, truncated: queue.length > 0 || files.length >= max };
 }
 
+interface Drive { path: string; label: string; kind: 'fixed' | 'removable' | 'network' | 'cd' | 'other' }
+
+let drives: Promise<Drive[]> | null = null;
+
+/** Windows drives with their volume names (asked of Windows once; the letters alone if that fails). */
+function listDrives(): Promise<Drive[]> {
+  if (process.platform !== 'win32') { return Promise.resolve([{ path: '/', label: '', kind: 'fixed' }]); }
+  const letters = (): Drive[] => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(l => `${l}:\\`).filter(existsSync).map(path => ({ path, label: '', kind: 'other' }));
+  if (drives) { return drives; }
+  // Drives come and go (USB sticks); ask again after a minute.
+  setTimeout(() => { drives = null; }, 60_000).unref();
+  drives = new Promise<Drive[]>(done => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      'Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,VolumeName,DriveType | ConvertTo-Json -Compress'],
+    { windowsHide: true, timeout: 8000 }, (err, stdout) => {
+      if (err) { done(letters()); return; }
+      try {
+        const raw = JSON.parse(stdout) as unknown;
+        const rows = (Array.isArray(raw) ? raw : [raw]) as Array<{ DeviceID?: string; VolumeName?: string | null; DriveType?: number }>;
+        const kinds: Record<number, Drive['kind']> = { 2: 'removable', 3: 'fixed', 4: 'network', 5: 'cd' };
+        done(rows.filter(r => r.DeviceID).map(r => ({ path: `${r.DeviceID}\\`, label: r.VolumeName ?? '', kind: kinds[r.DriveType ?? 0] ?? 'other' })));
+      } catch { done(letters()); }
+    });
+  });
+  return drives;
+}
+
+/** The file dialog's side bar: the user's folders that exist (Desktop may live in OneDrive), and the drives. */
+async function places(): Promise<{ places: Array<{ name: string; path: string }>; drives: Drive[] }> {
+  const home = homedir();
+  const candidates: Array<[string, string[]]> = [
+    ['Home', [home]],
+    ['Desktop', [join(home, 'Desktop'), join(home, 'OneDrive', 'Desktop')]],
+    ['Documents', [join(home, 'Documents'), join(home, 'OneDrive', 'Documents')]],
+    ['Downloads', [join(home, 'Downloads')]],
+    ['Pictures', [join(home, 'Pictures'), join(home, 'OneDrive', 'Pictures')]],
+  ];
+  const found = candidates.map(([name, paths]) => ({ name, path: paths.find(p => existsSync(p)) })).filter((p): p is { name: string; path: string } => !!p.path);
+  return { places: found, drives: await listDrives() };
+}
+
 async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -150,6 +193,10 @@ export async function handleFiles(req: IncomingMessage, res: ServerResponse, url
           ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(l => `${l}:\\`).filter(existsSync)
           : ['/'];
         json(res, 200, roots.map(path => ({ name: path, path, type: 'directory', size: 0, mtime: 0 })));
+        return true;
+      }
+      case 'GET /api/fs/places': {
+        json(res, 200, await places());
         return true;
       }
       case 'GET /api/fs/stat': {

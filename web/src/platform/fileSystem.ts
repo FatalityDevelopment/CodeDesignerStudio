@@ -11,6 +11,11 @@ export interface FileEntry {
   mtime: number;
 }
 
+export interface Places {
+  places: Array<{ name: string; path: string }>;
+  drives: Array<{ path: string; label: string; kind: 'fixed' | 'removable' | 'network' | 'cd' | 'other' }>;
+}
+
 export interface Environment {
   home: string;
   userDataDir: string;
@@ -56,6 +61,8 @@ export function environment(): Promise<Environment> {
 
 export const fs = {
   roots: async (): Promise<FileEntry[]> => (await fetch('/api/fs/roots')).json(),
+  /** The file dialog's side bar: Home, Desktop, Documents... and the drives with their names. */
+  places: async (): Promise<Places> => (await call('GET', 'places', {})).json(),
   stat: async (path: string): Promise<FileEntry> => (await call('GET', 'stat', { path })).json(),
   list: async (path: string): Promise<FileEntry[]> => (await call('GET', 'list', { path })).json(),
   read: async (path: string): Promise<{ bytes: Uint8Array; mtime: number }> => {
