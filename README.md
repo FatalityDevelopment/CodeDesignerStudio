@@ -32,6 +32,12 @@ debugger and its memory regions.
   per turn; code blocks have Copy, Insert at Cursor and Run in Terminal. Add Context attaches workspace files, the
   selection or the current file; pasted images are attached too. The tools picker turns tools (built-in and
   each MCP server's) off for new messages (`chat.disabledTools`).
+- **Token usage:** the chat header and status bar show how full the context is (warning from 75%); each turn
+  shows tokens in (and how much came from cache), out and the context after it; each tool card shows about how
+  many tokens its result added. Token Usage (the chat's dashboard button) breaks the context down as Claude
+  Code's `/context` does: system prompt, tools, each MCP server's tool definitions (loaded or deferred, per
+  tool), memory files, skills and the conversation; then this chat's turns, the tools whose results were
+  largest, the session's tokens and cost per model, and the Claude plan's rate limits.
 - **Claude in the editor and terminal:** right-click code for Claude: Explain / Fix / Write Tests / Add
   Documentation / Review / Add Selection to Chat; Ctrl+I asks about the selection; the terminal's context menu has
   Ask Claude about Selection.

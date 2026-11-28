@@ -10,22 +10,25 @@ import { ChatInput } from './chatInput';
 import { Item, repeatsNextError } from './chatItems';
 import { ensureCapabilities } from './claudeInfo';
 import { restorePoints } from './toolDisplay';
+import { ContextMeter, contextSummary } from './usageEditor';
 
 /** The model the chat actually runs and its MCP servers' status, from Claude Code's start-up report. */
 function ChatHeader() {
   const state = chatState();
-  if (!state?.model && !state?.mcpServers?.length) { return null; }
-  const servers = state.mcpServers ?? [];
+  const context = contextSummary();
+  if (!state?.model && !state?.mcpServers?.length && !context) { return null; }
+  const servers = state?.mcpServers ?? [];
   const failed = servers.filter(s => s.status !== 'connected');
   return (
     <div className="chat-header">
-      {state.model && <span className="chat-header-model" title="The model this chat runs"><Codicon name="sparkle" /> {state.model}</span>}
+      {state?.model && <span className="chat-header-model" title="The model this chat runs"><Codicon name="sparkle" /> {state.model}</span>}
       {servers.length > 0 && (
         <button className={`chat-header-mcp${failed.length ? ' failed' : ''}`} onClick={() => void executeCommand('workbench.mcp.listServer')}
           title={servers.map(s => `${s.name}: ${s.status}`).join('\n')}>
           <Codicon name="plug" /> {servers.length - failed.length}/{servers.length} MCP
         </button>
       )}
+      <ContextMeter />
     </div>
   );
 }

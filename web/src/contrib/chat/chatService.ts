@@ -12,11 +12,14 @@ export type ChatItem =
   | { kind: 'user'; id: string; text: string }
   | { kind: 'text'; id: string; text: string; parent: string | null }
   | { kind: 'thinking'; id: string; text: string; parent: string | null }
-  | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error'; result?: string; parent: string | null }
+  | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error'; result?: string; parent: string | null; resultTokens?: number }
   | { kind: 'permission'; id: string; toolName: string; input: unknown; status: 'pending' | 'allowed' | 'denied' }
   | {
     kind: 'result'; id: string; isError: boolean; text?: string; costUsd?: number; durationMs?: number; turns?: number;
     inputTokens?: number; outputTokens?: number;
+    uncachedTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number;
+    contextTokens?: number; contextWindow?: number;
+    models?: Array<{ model: string; inputTokens: number; outputTokens: number; costUsd?: number }>;
   }
   | { kind: 'hook'; id: string; event: string; name: string; status: 'running' | 'done' | 'error'; output?: string }
   | {

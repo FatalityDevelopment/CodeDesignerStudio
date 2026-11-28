@@ -10,11 +10,19 @@ export type ChatItem =
   | {
     kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error';
     result?: string; parent: string | null;
+    /** About how many tokens the whole result put into the context (characters / 4, before cutting). */
+    resultTokens?: number;
   }
   | { kind: 'permission'; id: string; toolName: string; input: unknown; status: 'pending' | 'allowed' | 'denied' }
   | {
     kind: 'result'; id: string; isError: boolean; text?: string; costUsd?: number; durationMs?: number; turns?: number;
+    /** Input read this turn, cache included (= uncached + cacheRead + cacheWrite), and output written. */
     inputTokens?: number; outputTokens?: number;
+    uncachedTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number;
+    /** How full the context was after the turn's last request, and how much it holds. */
+    contextTokens?: number; contextWindow?: number;
+    /** Per model (subagents may use others): tokens and cost. */
+    models?: Array<{ model: string; inputTokens: number; outputTokens: number; costUsd?: number }>;
   }
   | { kind: 'hook'; id: string; event: string; name: string; status: 'running' | 'done' | 'error'; output?: string }
   | {
@@ -38,6 +46,31 @@ function resultText(content: unknown): string {
 
 function clip(text: string): string {
   return text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n… (${text.length - MAX_RESULT_CHARS} more characters)` : text;
+}
+
+/** Rough token count of text, as Claude's tokenizer averages about four characters per token. */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+function num(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+/** Claude Code's per-model usage (result.modelUsage), tolerant of missing fields. */
+function modelUsage(value: unknown): { models: Array<{ model: string; inputTokens: number; outputTokens: number; costUsd?: number }>; contextWindow?: number } {
+  if (!value || typeof value !== 'object') { return { models: [] }; }
+  let contextWindow: number | undefined;
+  const models = Object.entries(value as Record<string, Json>).map(([model, u]) => {
+    if (num(u?.contextWindow) > (contextWindow ?? 0)) { contextWindow = num(u.contextWindow); }
+    return {
+      model,
+      inputTokens: num(u?.inputTokens) + num(u?.cacheReadInputTokens) + num(u?.cacheCreationInputTokens),
+      outputTokens: num(u?.outputTokens),
+      ...(typeof u?.costUSD === 'number' ? { costUsd: u.costUSD } : {}),
+    };
+  });
+  return { models, contextWindow };
 }
 
 function tokens(usage: unknown, keys: string[]): number | undefined {
@@ -75,6 +108,8 @@ export class Transcript {
   private currentMessage = new Map<string | null, string>();
   private streamed = new Set<string>();
   private counter = 0;
+  /** Tokens in the context at the main thread's latest request (its input, cache included, plus its output). */
+  private contextTokens: number | undefined;
 
   constructor(items: ChatItem[] = []) {
     for (const item of items) { this.upsert(item); }
@@ -150,6 +185,10 @@ export class Transcript {
         const message = line.message as Json | undefined;
         const blocks: Json[] = Array.isArray(message?.content) ? message!.content : [];
         const wasStreamed = message?.id && this.streamed.has(message.id);
+        if (parent === null && message?.usage && message.model !== '<synthetic>') {
+          const size = tokens(message.usage, ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens']);
+          if (size) { this.contextTokens = size; }
+        }
         blocks.forEach((block, i) => {
           if (block.type === 'tool_use') {
             const existing = this.get(block.id);
@@ -169,11 +208,13 @@ export class Transcript {
           if (block.type !== 'tool_result') { continue; }
           const tool = this.get(block.tool_use_id);
           if (tool?.kind !== 'tool') { continue; }
-          changed.push(this.upsert({ ...tool, status: block.is_error ? 'error' : 'done', result: clip(resultText(block.content)) }));
+          const text = resultText(block.content);
+          changed.push(this.upsert({ ...tool, status: block.is_error ? 'error' : 'done', result: clip(text), resultTokens: estimateTokens(text) }));
         }
         break;
       }
-      case 'result':
+      case 'result': {
+        const perModel = modelUsage(line.modelUsage);
         this.sessionId = line.session_id ?? this.sessionId;
         // A tool still running when the turn ends was interrupted.
         for (const item of this.items) {
@@ -187,8 +228,15 @@ export class Transcript {
           durationMs: line.duration_ms, turns: line.num_turns,
           inputTokens: tokens(line.usage, ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']),
           outputTokens: tokens(line.usage, ['output_tokens']),
+          uncachedTokens: tokens(line.usage, ['input_tokens']),
+          cacheReadTokens: tokens(line.usage, ['cache_read_input_tokens']),
+          cacheWriteTokens: tokens(line.usage, ['cache_creation_input_tokens']),
+          contextTokens: this.contextTokens,
+          contextWindow: perModel.contextWindow,
+          ...(perModel.models.length ? { models: perModel.models } : {}),
         }));
         break;
+      }
     }
     return changed;
   }

@@ -184,3 +184,37 @@ button.chat-add-context:hover, .chat-chip-main:hover:enabled { background: var(-
 
 .form-help { font-size: 12px; margin-top: 3px; line-height: 1.4; }
 .input.mono { font-family: var(--vscode-editor-font-family); }
+
+/* Token usage: the context meter, tool result sizes and the Token Usage editor. */
+button.chat-result { background: none; border: 0; font: inherit; font-size: 11px; color: var(--vscode-descriptionForeground); align-self: flex-end; cursor: pointer; padding: 0; }
+button.chat-result:hover { color: var(--vscode-foreground); text-decoration: underline; }
+.chat-tool-tokens { font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; margin-left: auto; }
+.chat-tool-tokens + .chat-tool-status { margin-left: 6px; }
+.chat-tool-tokens.large { color: #cca700; }
+.chat-header-context { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; background: none; border: 0; color: var(--vscode-descriptionForeground); font: inherit; font-size: 11px; cursor: pointer; padding: 1px 4px; border-radius: 3px; }
+.chat-header-context:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }
+.chat-header-context .usage-meter { width: 48px; }
+.chat-header-mcp ~ .chat-header-context { margin-left: 0; }
+.chat-header-context.warning { color: #cca700; }
+.chat-header-context.critical { color: var(--vscode-errorForeground); }
+.usage-meter { height: 4px; border-radius: 2px; background: #ffffff1a; overflow: hidden; min-width: 40px; }
+.usage-meter > div { height: 100%; background: var(--vscode-progressBar-background, #0078d4); }
+.usage-meter.warning > div { background: #cca700; }
+.usage-meter.critical > div { background: var(--vscode-errorForeground); }
+.usage-stack { display: flex; height: 14px; border-radius: 3px; overflow: hidden; background: #ffffff10; margin-bottom: 12px; }
+.usage-stack > div { height: 100%; min-width: 1px; }
+.usage-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
+.usage-swatch.deferred { border: 1px dashed var(--vscode-descriptionForeground); box-sizing: border-box; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 6px; }
+.usage-table th { text-align: left; font-weight: 600; color: var(--vscode-descriptionForeground); padding: 3px 6px; border-bottom: 1px solid var(--vscode-widget-border); }
+.usage-table td { padding: 3px 6px; border-bottom: 1px solid #ffffff0a; }
+.usage-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.usage-table code { font-size: 12px; }
+.usage-row-button { cursor: pointer; }
+.usage-row-button:hover { background: var(--vscode-list-hoverBackground); }
+.usage-subrow td:first-child { padding-left: 28px; }
+.usage-bar-cell { width: 120px; }
+.usage-limit { margin-bottom: 10px; }
+.usage-limit-label { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; text-transform: capitalize; }
+.usage-limit-label .muted { text-transform: none; }
+.usage-limit .usage-meter { height: 6px; }
