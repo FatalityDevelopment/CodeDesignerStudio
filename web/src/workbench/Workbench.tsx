@@ -31,6 +31,9 @@ export function Workbench() {
 
   const sideContainers = viewContainers('sidebar');
   const panelContainers = viewContainers('panel');
+  const auxContainers = viewContainers('auxiliarybar');
+  const auxId = auxContainers.some(c => c.id === l.auxiliaryBarContainer) ? l.auxiliaryBarContainer! : auxContainers[0]?.id;
+  const showAux = l.auxiliaryBarVisible && !!auxId;
   const sideId = sideContainers.some(c => c.id === l.sideBarContainer) ? l.sideBarContainer! : sideContainers[0]?.id;
   const panelId = panelContainers.some(c => c.id === l.panelContainer) ? l.panelContainer! : panelContainers[0]?.id;
   const showSide = l.sideBarVisible && !!sideId;
@@ -87,6 +90,15 @@ export function Workbench() {
             </>
           )}
         </div>
+        {showAux && (
+          <>
+            <Sash orientation="vertical" className="auxiliarybar-sash"
+              onStart={() => { start.current = layout().auxiliaryBarWidth; }}
+              onDrag={delta => updateLayout({ auxiliaryBarWidth: clampSize(start.current - delta, SIDEBAR_MIN, body.current?.clientWidth ?? 1200) })}
+              onReset={() => updateLayout({ auxiliaryBarWidth: DEFAULT_LAYOUT.auxiliaryBarWidth })} />
+            <div className="sidebar-slot" style={{ width: l.auxiliaryBarWidth }}><SideBar containerId={auxId!} position="right" /></div>
+          </>
+        )}
       </div>
       {statusBar && <StatusBar />}
       <ViewBoundary name="Quick input"><QuickInput /></ViewBoundary>

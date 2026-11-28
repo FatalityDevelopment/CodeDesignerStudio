@@ -1,0 +1,100 @@
+// The chat: a container in the secondary side bar (as VS Code's chat), its commands and its settings.
+
+import { registerCommand } from '../../platform/commands';
+import { registerConfiguration } from '../../platform/configuration';
+import { registerView, registerViewContainer } from '../../platform/contributions';
+import { confirm } from '../../platform/dialogs';
+import { registerKeybinding } from '../../platform/keybindings';
+import { showQuickPick } from '../../platform/quickInput';
+import { layout, showAuxiliaryContainer, updateLayout } from '../../workbench/layout';
+import { activeChatId, chatState, deleteChat, interrupt, listChats, newChat, openChat } from './chatService';
+import { ChatView } from './chatView';
+
+function when(ms: number): string {
+  const minutes = Math.round((Date.now() - ms) / 60_000);
+  if (minutes < 1) { return 'just now'; }
+  if (minutes < 60) { return `${minutes} min ago`; }
+  if (minutes < 24 * 60) { return `${Math.round(minutes / 60)} h ago`; }
+  return new Date(ms).toLocaleDateString();
+}
+
+export function activateChat(): void {
+  registerConfiguration({
+    id: 'chat', title: 'Chat', order: 45, properties: {
+      'chat.claude.account': {
+        type: 'string', default: 'subscription', enum: ['subscription', 'apiKey'], common: true, order: 1,
+        enumDescriptions: ['Your Claude Code sign-in (Pro or Max subscription).', 'The Anthropic API key set in Accounts, billed per token.'],
+        description: 'Which account the chat uses. Manage both in Accounts.',
+      },
+      'chat.claude.model': {
+        type: 'string', default: 'default', enum: ['default', 'opus', 'sonnet', 'haiku', 'fable'], order: 2,
+        description: 'The model the chat uses. Default is Claude Code\'s own choice for your account.',
+      },
+      'chat.claude.effort': {
+        type: 'string', default: 'default', enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'], order: 3,
+        description: 'How hard Claude thinks before answering: higher is more thorough and slower.',
+      },
+      'chat.claude.permissionMode': {
+        type: 'string', default: 'ask', enum: ['ask', 'acceptEdits', 'auto', 'plan'], order: 4,
+        enumDescriptions: [
+          'Ask before editing files or running commands.',
+          'Edit files without asking; still ask before running commands.',
+          'Claude Code decides which actions are safe to run without asking.',
+          'Only read and plan; change nothing.',
+        ],
+        description: 'What Claude may do without asking.',
+      },
+      'chat.claude.path': { type: 'string', default: '', order: 5, description: 'Path to the Claude Code executable (claude.exe). Empty finds it on PATH or where its installers put it.' },
+      'chat.ps2EmulatorTools': { type: 'boolean', default: true, order: 6, description: 'Give the chat Ps2Emulator\'s debugger tools (ps2 mcp) when Ps2Emulator: Path is set, so Claude can pause, read memory, disassemble and set breakpoints.' },
+    },
+  });
+  registerConfiguration({
+    id: 'ps2Emulator', title: 'Ps2Emulator', order: 15, properties: {
+      'ps2Emulator.path': { type: 'string', default: '', common: true, order: 1, description: 'Path to Ps2Emulator (ps2.exe).' },
+      'ps2Emulator.debugServer': { type: 'string', default: '127.0.0.1:28100', order: 2, description: 'Address of Ps2Emulator\'s debug server (ps2 … --debug-server).' },
+    },
+  });
+
+  registerViewContainer({ id: 'chat', title: 'Chat', icon: 'comment-discussion', location: 'auxiliarybar', order: 0 });
+  registerView({
+    id: 'workbench.panel.chat', containerId: 'chat', order: 0,
+    get name() { const s = chatState(); return s && s.title !== 'New Chat' ? s.title : 'Chat'; },
+    render: () => <ChatView />,
+    actions: [
+      { command: 'workbench.action.chat.newChat', icon: 'add', title: 'New Chat' },
+      { command: 'workbench.action.chat.history', icon: 'history', title: 'Show Chats...' },
+      { command: 'workbench.action.openAccounts', icon: 'account', title: 'Accounts' },
+    ],
+  });
+
+  registerCommand({
+    id: 'workbench.action.chat.open', title: 'Open Chat', category: 'Chat',
+    run: () => {
+      const l = layout();
+      if (l.auxiliaryBarVisible && l.auxiliaryBarContainer === 'chat') { updateLayout({ auxiliaryBarVisible: false }); return; }
+      showAuxiliaryContainer('chat');
+      setTimeout(() => document.querySelector<HTMLTextAreaElement>('.chat-input')?.focus(), 0);
+    },
+  });
+  registerCommand({ id: 'workbench.action.chat.newChat', title: 'New Chat', category: 'Chat', run: () => { showAuxiliaryContainer('chat'); newChat(); } });
+  registerCommand({ id: 'workbench.action.chat.stop', title: 'Stop', category: 'Chat', enabled: () => !!chatState()?.busy, run: interrupt });
+  registerCommand({
+    id: 'workbench.action.chat.history', title: 'Show Chats...', category: 'Chat',
+    run: async () => {
+      const chats = await listChats();
+      const picked = await showQuickPick(chats.map(c => ({
+        label: c.title, description: when(c.updated), icon: c.id === activeChatId() ? 'comment-discussion' : 'comment', data: c.id,
+      })), chats.length ? 'Select a chat' : 'No saved chats yet');
+      if (picked) { showAuxiliaryContainer('chat'); openChat(picked.data as string); }
+    },
+  });
+  registerCommand({
+    id: 'workbench.action.chat.delete', title: 'Delete This Chat', category: 'Chat',
+    run: async () => {
+      if (await confirm(`Delete the chat '${chatState()?.title ?? 'New Chat'}'?`, 'Its messages are removed from this machine.', 'Delete')) {
+        await deleteChat(activeChatId());
+      }
+    },
+  });
+  registerKeybinding({ key: 'ctrl+alt+i', command: 'workbench.action.chat.open' });
+}

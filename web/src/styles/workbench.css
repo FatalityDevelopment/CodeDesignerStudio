@@ -153,6 +153,7 @@ kbd {
 .sash-horizontal::before { content: ''; position: absolute; left: 0; right: 0; top: -2px; height: 4px; }
 .sash-horizontal::after { left: 0; right: 0; top: -2px; height: 4px; }
 .sidebar-sash { border-left: 1px solid var(--vscode-sideBar-border); }
+.auxiliarybar-sash { border-right: 1px solid var(--vscode-sideBar-border); }
 body.sash-dragging-vertical { cursor: ew-resize; }
 body.sash-dragging-horizontal { cursor: ns-resize; }
 body[class*='sash-dragging'] iframe, body[class*='sash-dragging'] .xterm { pointer-events: none; }

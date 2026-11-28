@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { executeCommand } from '../../platform/commands';
-import { viewContainers } from '../../platform/contributions';
+import { activityBarActions, viewContainers } from '../../platform/contributions';
 import type { MenuEntries } from '../../platform/contextMenu';
 import { keybindingFor } from '../../platform/keybindings';
 import { layout, toggleSideBarContainer } from '../layout';
@@ -37,6 +37,11 @@ export function ActivityBar() {
         })}
       </div>
       <div className="activitybar-bottom">
+        {activityBarActions().map(a => (
+          <button key={a.id} className="activitybar-item" title={a.title} onClick={() => void executeCommand(a.command)}>
+            <Codicon name={a.icon} />
+          </button>
+        ))}
         <button className={`activitybar-item${manage ? ' checked' : ''}`} title="Manage"
           onPointerDown={e => {
             e.preventDefault();

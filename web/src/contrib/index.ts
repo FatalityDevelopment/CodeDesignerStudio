@@ -4,6 +4,8 @@
 import { setCommandErrorHandler } from '../platform/commands';
 import { settingsJsonSchema, startSettings, userSettingsPath } from '../platform/configuration';
 import { error, warn } from '../platform/notifications';
+import { activateAccounts } from './accounts/accountsEditor';
+import { activateChat } from './chat/chat';
 import { activateExplorer } from './explorer/explorer';
 import { activateFiles } from './files/files';
 import { loadMonaco } from './files/textFiles';
@@ -25,6 +27,8 @@ export function activateContributions(): void {
   activateMarkdown();
   activateOutput();
   activateTerminal();
+  activateChat();
+  activateAccounts();
   activateSettingsEditor();
   activateKeybindingsEditor();
   activateWelcome();

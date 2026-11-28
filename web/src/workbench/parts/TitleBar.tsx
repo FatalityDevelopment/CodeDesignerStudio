@@ -81,6 +81,7 @@ export function TitleBar() {
       <div className="titlebar-right">
         {toggle('workbench.action.toggleSidebarVisibility', 'layout-sidebar-left', l.sideBarVisible)}
         {toggle('workbench.action.togglePanel', 'layout-panel', l.panelVisible)}
+        {toggle('workbench.action.toggleAuxiliaryBar', 'layout-sidebar-right', l.auxiliaryBarVisible)}
       </div>
       {open && (
         <Menu entries={menuEntries(open.menu)} x={open.x} y={open.y} label={MENU_TITLES[open.menu]}

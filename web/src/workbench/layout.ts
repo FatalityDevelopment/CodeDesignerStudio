@@ -13,6 +13,10 @@ export interface LayoutState {
   panelHeight: number;
   panelMaximized: boolean;
   panelContainer: string | null;
+  /** The secondary side bar (right), where the chat lives, as in VS Code. */
+  auxiliaryBarVisible: boolean;
+  auxiliaryBarWidth: number;
+  auxiliaryBarContainer: string | null;
   /** Views the user collapsed (true) or expanded (false); others follow their view's default. */
   collapsedViews: Record<string, boolean>;
 }
@@ -28,6 +32,9 @@ export const DEFAULT_LAYOUT: LayoutState = {
   panelHeight: 240,
   panelMaximized: false,
   panelContainer: null,
+  auxiliaryBarVisible: false,
+  auxiliaryBarWidth: 380,
+  auxiliaryBarContainer: null,
   collapsedViews: {},
 };
 
@@ -50,6 +57,11 @@ export function toggleSideBarContainer(id: string): void {
   const l = layout();
   if (l.sideBarVisible && l.sideBarContainer === id) { updateLayout({ sideBarVisible: false }); }
   else { updateLayout({ sideBarVisible: true, sideBarContainer: id }); }
+}
+
+/** Shows a secondary side bar container (the chat). */
+export function showAuxiliaryContainer(id: string): void {
+  updateLayout({ auxiliaryBarVisible: true, auxiliaryBarContainer: id });
 }
 
 export function showPanelContainer(id: string): void {

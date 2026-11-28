@@ -11,7 +11,7 @@ import { signal, type WritableSignal } from '../base/signals';
 import { toDisposable, type Disposable } from '../base/disposable';
 import type { EditorInput } from '../workbench/editors';
 
-export type ContainerLocation = 'sidebar' | 'panel';
+export type ContainerLocation = 'sidebar' | 'panel' | 'auxiliarybar';
 
 export interface ViewContainer {
   id: string;
@@ -109,6 +109,22 @@ const editorTypes = registry<EditorType>();
 const menuItems = registry<MenuItem>();
 const statusItems = registry<StatusItem>();
 const editorTitleActions = registry<EditorTitleAction>();
+const activityActions = registry<ActivityAction>();
+
+/** A button at the bottom of the activity bar (Accounts, ...). */
+export interface ActivityAction {
+  id: string;
+  icon: string;
+  title: string;
+  command: string;
+  order: number;
+}
+
+export const registerActivityAction = activityActions.add;
+
+export function activityBarActions(): ActivityAction[] {
+  return [...activityActions.items()].sort((a, b) => a.order - b.order);
+}
 
 export const registerEditorTitleAction = editorTitleActions.add;
 

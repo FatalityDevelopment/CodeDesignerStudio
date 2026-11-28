@@ -70,7 +70,7 @@ export function toSafeHtml(html: string, baseFolder: string): string {
 }
 
 /** Colorizes the code blocks with Monaco's tokenizers, as VS Code's preview does with its grammars. */
-async function colorize(root: HTMLElement, cancelled: () => boolean): Promise<void> {
+export async function colorize(root: HTMLElement, cancelled: () => boolean): Promise<void> {
   const blocks = [...root.querySelectorAll<HTMLElement>('code[data-lang]')].filter(b => b.dataset.lang);
   if (!blocks.length) { return; }
   const monaco = await loadMonaco();

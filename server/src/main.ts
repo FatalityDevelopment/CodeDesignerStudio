@@ -1,5 +1,6 @@
 // The workbench's local server: integrated terminals over WebSockets, the shell profiles, the file system
-// (files.ts) and (once `npm run build` has run in web/) the built workbench itself. Listens on loopback only.
+// (files.ts), the AI chat (chat/: Claude Code sessions and the accounts) and, once `npm run build` has run in
+// web/, the built workbench itself. Listens on loopback only.
 //
 //   node src/main.ts [--port 5181]
 
@@ -11,6 +12,7 @@ import { WebSocketServer } from 'ws';
 import { isAllowedRequest, type Allowed } from './security.ts';
 import { attachTerminal, detectProfiles } from './terminal.ts';
 import { attachWatcher, handleFiles } from './files.ts';
+import { attachChat, handleChatRoutes } from './chat/routes.ts';
 
 const DEV_PORT = 5180;
 const portArg = process.argv.indexOf('--port');
@@ -53,6 +55,7 @@ const server = createServer(async (req, res) => {
   if (path === '/api/health') { json(res, 200, { ok: true }); return; }
   if (path === '/api/terminal/profiles') { json(res, 200, profiles); return; }
   if (await handleFiles(req, res, url)) { return; }
+  if (await handleChatRoutes(req, res, url)) { return; }
   if (path.startsWith('/api/')) { json(res, 404, { error: 'not found' }); return; }
   void serveStatic(req, res);
 });
@@ -61,7 +64,7 @@ const sockets = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
 
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', 'http://x');
-  const known = url.pathname === '/api/terminal' || url.pathname === '/api/fs/watch';
+  const known = ['/api/terminal', '/api/fs/watch', '/api/chat'].includes(url.pathname);
   if (!known || !isAllowedRequest(req.headers, allowed)) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
@@ -69,6 +72,7 @@ server.on('upgrade', (req, socket, head) => {
   }
   sockets.handleUpgrade(req, socket, head, ws => {
     if (url.pathname === '/api/fs/watch') { attachWatcher(ws, url.searchParams.get('path')); return; }
+    if (url.pathname === '/api/chat') { void attachChat(ws, url.searchParams.get('id')); return; }
     attachTerminal(ws, {
       profile: url.searchParams.get('profile'),
       cols: url.searchParams.get('cols'),
