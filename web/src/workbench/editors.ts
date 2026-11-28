@@ -246,6 +246,41 @@ export function cycleEditor(state: EditorState, delta: 1 | -1): EditorState {
   return activateEditor(state, group.id, next.key);
 }
 
+/** Every tab showing `key`, in any group, shows `input` instead (Save As of an untitled file). */
+export function replaceInput(state: EditorState, key: string, input: EditorInput): EditorState {
+  const next = editorKey(input);
+  return {
+    ...state,
+    groups: state.groups.map(g => {
+      if (!g.tabs.some(t => t.key === key)) { return g; }
+      // If the group already has the new one, the old tab just goes.
+      const tabs = g.tabs.some(t => t.key === next)
+        ? g.tabs.filter(t => t.key !== key)
+        : g.tabs.map(t => (t.key === key ? { ...t, key: next, input, dirty: false } : t));
+      const swap = (k: string) => (k === key ? next : k);
+      return { ...g, tabs, activeKey: g.activeKey && swap(g.activeKey), mru: [...new Set(g.mru.map(swap))] };
+    }),
+  };
+}
+
+/** Marks every tab showing `key` dirty or clean. */
+export function setDirtyByKey(state: EditorState, key: string, dirty: boolean): EditorState {
+  let changed = false;
+  const groups = state.groups.map(g => {
+    if (!g.tabs.some(t => t.key === key && t.dirty !== dirty)) { return g; }
+    changed = true;
+    return { ...g, tabs: g.tabs.map(t => (t.key === key ? { ...t, dirty, preview: dirty ? false : t.preview } : t)) };
+  });
+  return changed ? { ...state, groups } : state;
+}
+
+/** Tabs present before and in no group after: what a close removes for good. */
+export function closedTabs(before: EditorState, after: EditorState): EditorTab[] {
+  const remaining = new Set(allTabs(after).map(({ tab }) => tab.key));
+  const seen = new Set<string>();
+  return allTabs(before).map(({ tab }) => tab).filter(t => !remaining.has(t.key) && !seen.has(t.key) && seen.add(t.key));
+}
+
 export function allTabs(state: EditorState): Array<{ group: EditorGroup; tab: EditorTab }> {
   return state.groups.flatMap(group => group.tabs.map(tab => ({ group, tab })));
 }

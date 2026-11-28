@@ -2,6 +2,7 @@
 // with VS Code's command ids and default keys.
 
 import { registerCommand } from '../../platform/commands';
+import { getSetting, updateSetting } from '../../platform/configuration';
 import { registerMenuItem, viewContainers, type MenuId } from '../../platform/contributions';
 import { registerKeybinding } from '../../platform/keybindings';
 import { info } from '../../platform/notifications';
@@ -41,8 +42,8 @@ const ACTIONS: Action[] = [
     run: () => updateLayout({ panelVisible: true, panelMaximized: !layout().panelMaximized }),
     menu: { menu: 'view', group: '2_appearance', order: 3, title: 'Maximize Panel', checked: () => layout().panelVisible && layout().panelMaximized } },
   { id: 'workbench.action.toggleStatusbarVisibility', title: 'Toggle Status Bar Visibility', category: 'View',
-    run: () => updateLayout({ statusBarVisible: !layout().statusBarVisible }),
-    menu: { menu: 'view', group: '2_appearance', order: 4, title: 'Status Bar', checked: () => layout().statusBarVisible } },
+    run: () => updateSetting('workbench.statusBar.visible', !getSetting<boolean>('workbench.statusBar.visible')),
+    menu: { menu: 'view', group: '2_appearance', order: 4, title: 'Status Bar', checked: () => getSetting<boolean>('workbench.statusBar.visible') } },
   { id: 'workbench.action.resetLayout', title: 'Reset View Locations', category: 'View', run: resetLayout,
     menu: { menu: 'view', group: '2_appearance', order: 9, title: 'Reset Layout' } },
   { id: 'workbench.action.focusSideBar', title: 'Focus into Primary Side Bar', category: 'View',

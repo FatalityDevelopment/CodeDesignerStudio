@@ -1,0 +1,147 @@
+// Settings, as VS Code's configuration: features register their settings (a schema per key, grouped under a
+// title), the user's values live in settings.json in the user data folder (JSON with comments), and every read
+// falls back to the default when the user's value is missing or of the wrong kind. The Settings editor and the
+// settings.json editor both edit that file; changes made in either apply at once.
+
+import { signal } from '../base/signals';
+import { toDisposable, type Disposable } from '../base/disposable';
+import { parseJsonc, setJsoncProperty } from '../base/jsonc';
+import { environment, fs, watchFolder, dirname } from './fileSystem';
+
+export type SettingType = 'boolean' | 'number' | 'integer' | 'string' | 'array' | 'object';
+
+export interface SettingSchema {
+  type: SettingType;
+  default: unknown;
+  description: string;
+  enum?: Array<string | number>;
+  enumDescriptions?: string[];
+  minimum?: number;
+  maximum?: number;
+  /** For arrays: the element type. */
+  items?: { type: 'string' | 'number' };
+  /** Position within its group; settings without one follow, by key. */
+  order?: number;
+  /** Shown in Commonly Used. */
+  common?: boolean;
+}
+
+export interface ConfigurationNode {
+  /** The table of contents entry: 'editor', 'terminal', ... */
+  id: string;
+  title: string;
+  order: number;
+  properties: Record<string, SettingSchema>;
+}
+
+const nodes = signal<ConfigurationNode[]>([]);
+/** The user's settings as parsed from settings.json. */
+export const userSettings = signal<Record<string, unknown>>({});
+/** Why settings.json could not be read, if it could not. */
+export const settingsError = signal<string | null>(null);
+let settingsPath: string | null = null;
+
+export function registerConfiguration(node: ConfigurationNode): Disposable {
+  nodes.update(list => [...list, node]);
+  return toDisposable(() => nodes.update(list => list.filter(n => n !== node)));
+}
+
+export function configurationNodes(): ConfigurationNode[] {
+  return [...nodes()].sort((a, b) => a.order - b.order);
+}
+
+export function settingSchema(key: string): SettingSchema | undefined {
+  for (const node of nodes()) { if (key in node.properties) { return node.properties[key]; } }
+  return undefined;
+}
+
+/** Whether a value fits its schema (so a typo in settings.json falls back to the default instead of breaking). */
+export function isValidSetting(schema: SettingSchema, value: unknown): boolean {
+  switch (schema.type) {
+    case 'boolean': return typeof value === 'boolean';
+    case 'number':
+    case 'integer':
+      return typeof value === 'number' && Number.isFinite(value) && (schema.type === 'number' || Number.isInteger(value))
+        && (schema.minimum === undefined || value >= schema.minimum) && (schema.maximum === undefined || value <= schema.maximum)
+        && (!schema.enum || schema.enum.includes(value));
+    case 'string': return typeof value === 'string' && (!schema.enum || schema.enum.includes(value));
+    case 'array': return Array.isArray(value) && (!schema.items || value.every(v => typeof v === schema.items!.type));
+    case 'object': return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+}
+
+/** A setting's value: the user's when valid, else the default. Reactive (reads signals). */
+export function getSetting<T>(key: string): T {
+  const schema = settingSchema(key);
+  const value = userSettings()[key];
+  if (!schema) { return value as T; }
+  return (value !== undefined && isValidSetting(schema, value) ? value : schema.default) as T;
+}
+
+export function isModified(key: string): boolean {
+  return userSettings()[key] !== undefined;
+}
+
+export async function userSettingsPath(): Promise<string> {
+  settingsPath ??= (await environment()).settingsPath;
+  return settingsPath;
+}
+
+async function readText(path: string): Promise<string> {
+  return new TextDecoder().decode((await fs.read(path)).bytes);
+}
+
+/** Reloads settings.json; a malformed file keeps the last good values and reports the error. */
+export async function reloadSettings(): Promise<void> {
+  const path = await userSettingsPath();
+  try {
+    const parsed = parseJsonc(await readText(path));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) { throw new Error('settings.json must hold an object'); }
+    userSettings.set(parsed as Record<string, unknown>);
+    settingsError.set(null);
+  } catch (err) {
+    settingsError.set(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** Sets a setting in settings.json (undefined resets it to the default), keeping the rest of the file's text. */
+export async function updateSetting(key: string, value: unknown): Promise<void> {
+  const path = await userSettingsPath();
+  const schema = settingSchema(key);
+  // Writing the default is the same as resetting, as in VS Code's UI.
+  const next = schema && JSON.stringify(value) === JSON.stringify(schema.default) ? undefined : value;
+  const text = setJsoncProperty(await readText(path), key, next);
+  await fs.write(path, new TextEncoder().encode(text));
+  userSettings.update(s => {
+    const copy = { ...s };
+    if (next === undefined) { delete copy[key]; } else { copy[key] = next; }
+    return copy;
+  });
+}
+
+let started = false;
+
+/** Loads settings.json and follows changes to it (from its editor or outside the app). */
+export async function startSettings(): Promise<void> {
+  if (started) { return; }
+  started = true;
+  const path = await userSettingsPath();
+  await reloadSettings();
+  watchFolder(dirname(path), changes => {
+    if (changes.some(c => c.path.toLowerCase() === path.toLowerCase())) { void reloadSettings(); }
+  });
+}
+
+/** A JSON schema of every registered setting, for completions and checks in settings.json. */
+export function settingsJsonSchema(): object {
+  const properties: Record<string, object> = {};
+  for (const node of nodes()) {
+    for (const [key, s] of Object.entries(node.properties)) {
+      properties[key] = {
+        type: s.type, default: s.default, description: s.description, enum: s.enum, enumDescriptions: s.enumDescriptions,
+        minimum: s.minimum, maximum: s.maximum, items: s.items,
+      };
+    }
+  }
+  return { type: 'object', properties, additionalProperties: true };
+}

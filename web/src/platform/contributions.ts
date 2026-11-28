@@ -45,7 +45,21 @@ export interface ViewAction {
 export interface EditorType {
   /** Matches EditorInput.typeId. */
   typeId: string;
-  render: (input: EditorInput) => ReactNode;
+  /** `groupId` lets an editor keep per-group view state (scroll, cursor). */
+  render: (input: EditorInput, groupId: number) => ReactNode;
+  /** Saves a dirty editor; false when the user cancelled (closing then stops). */
+  save?: (input: EditorInput) => Promise<boolean>;
+  /** Drops a dirty editor's changes. */
+  revert?: (input: EditorInput) => Promise<void>;
+}
+
+/** A button in the editor group's title for editors it applies to (Open Preview to the Side, ...). */
+export interface EditorTitleAction {
+  command: string;
+  icon: string;
+  title: string;
+  when: (input: EditorInput) => boolean;
+  order: number;
 }
 
 /** The title bar's menus, in order. */
@@ -94,6 +108,13 @@ const views = registry<View>();
 const editorTypes = registry<EditorType>();
 const menuItems = registry<MenuItem>();
 const statusItems = registry<StatusItem>();
+const editorTitleActions = registry<EditorTitleAction>();
+
+export const registerEditorTitleAction = editorTitleActions.add;
+
+export function titleActionsFor(input: EditorInput): EditorTitleAction[] {
+  return editorTitleActions.items().filter(a => a.when(input)).sort((a, b) => a.order - b.order);
+}
 
 export const registerViewContainer = containers.add;
 export const registerView = views.add;

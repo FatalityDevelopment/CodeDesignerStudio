@@ -3,7 +3,9 @@
 
 import { useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
-import { editorType } from '../../platform/contributions';
+import { executeCommand } from '../../platform/commands';
+import { getSetting } from '../../platform/configuration';
+import { editorType, titleActionsFor } from '../../platform/contributions';
 import { showContextMenu } from '../../platform/contextMenu';
 import { keybindingFor } from '../../platform/keybindings';
 import type { EditorGroup, EditorTab } from '../editors';
@@ -22,7 +24,7 @@ function Tab({ group, tab, active, groupActive }: { group: EditorGroup; tab: Edi
       className={`tab${active ? ' active' : ''}${active && groupActive ? ' focused' : ''}${tab.preview ? ' preview' : ''}${tab.dirty ? ' dirty' : ''}${dropSide ? ` drop-${dropSide}` : ''}`}
       onClick={() => service.activateEditor(group.id, tab.key)}
       onDoubleClick={() => service.pinEditor(group.id, tab.key)}
-      onAuxClick={e => { if (e.button === 1) { e.preventDefault(); service.closeEditor(group.id, tab.key); } }}
+      onAuxClick={e => { if (e.button === 1) { e.preventDefault(); void service.closeEditor(group.id, tab.key); } }}
       onContextMenu={e => showContextMenu(e, [
         { label: 'Close', keybinding: keybindingFor('workbench.action.closeActiveEditor'), run: () => service.closeEditor(group.id, tab.key) },
         { label: 'Close Others', run: () => service.closeOtherEditors(group.id, tab.key) },
@@ -63,7 +65,7 @@ function Tab({ group, tab, active, groupActive }: { group: EditorGroup; tab: Edi
       {tab.input.icon && <Codicon name={tab.input.icon} className="tab-icon" />}
       <span className="tab-label">{tab.input.title}</span>
       <button className="tab-close" title="Close" aria-label={`Close ${tab.input.title}`}
-        onClick={e => { e.stopPropagation(); service.closeEditor(group.id, tab.key); }}>
+        onClick={e => { e.stopPropagation(); void service.closeEditor(group.id, tab.key); }}>
         <Codicon name={tab.dirty ? 'circle-filled' : 'close'} />
       </button>
     </div>
@@ -95,6 +97,7 @@ function Group({ group, active, single }: { group: EditorGroup; active: boolean;
   const tab = group.tabs.find(t => t.key === group.activeKey);
   const type = tab ? editorType(tab.input.typeId) : undefined;
   const [dropping, setDropping] = useState(false);
+  const showTabs = getSetting<boolean>('workbench.editor.showTabs');
   return (
     <div className={`editor-group${active ? ' active' : ''}`} onPointerDownCapture={() => { if (!active) { service.activateGroup(group.id); } }}>
       {group.tabs.length > 0 && (
@@ -108,12 +111,18 @@ function Group({ group, active, single }: { group: EditorGroup; active: boolean;
               const from = JSON.parse(raw) as { group: number; key: string };
               service.moveEditor(from.group, from.key, group.id);
             }}>
-            {group.tabs.map(t => <Tab key={t.key} group={group} tab={t} active={t.key === group.activeKey} groupActive={active} />)}
+            {(showTabs ? group.tabs : group.tabs.filter(t => t.key === group.activeKey))
+              .map(t => <Tab key={t.key} group={group} tab={t} active={t.key === group.activeKey} groupActive={active} />)}
           </div>
           <div className="editor-actions">
+            {tab && titleActionsFor(tab.input).map(a => (
+              <button key={a.command} className="action" title={a.title} onClick={() => void executeCommand(a.command, tab.input)}>
+                <Codicon name={a.icon} />
+              </button>
+            ))}
             <button className="action" title={`Split Editor Right (${keybindingFor('workbench.action.splitEditor') ?? ''})`}
               onClick={() => service.splitGroup(group.id)}><Codicon name="split-horizontal" /></button>
-            <button className="action" title="Close All" onClick={() => service.closeGroupEditors(group.id)}><Codicon name="close-all" /></button>
+            <button className="action" title="Close All" onClick={() => void service.closeGroupEditors(group.id)}><Codicon name="close-all" /></button>
           </div>
         </div>
       )}
@@ -139,7 +148,7 @@ function Group({ group, active, single }: { group: EditorGroup; active: boolean;
         }}>
         {tab
           ? (type
-            ? <ViewBoundary key={tab.key} name={tab.input.title}>{type.render(tab.input)}</ViewBoundary>
+            ? <ViewBoundary key={tab.key} name={tab.input.title}>{type.render(tab.input, group.id)}</ViewBoundary>
             : <div className="editor-placeholder">No editor is registered for “{tab.input.typeId}”.</div>)
           : (single && <Watermark />)}
       </div>
