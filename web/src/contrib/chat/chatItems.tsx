@@ -110,19 +110,23 @@ function ToolCard({ item }: { item: Extract<ChatItem, { kind: 'tool' }> }) {
   const d = describeTool(item.name, item.input);
   const diff = item.name === 'Edit' || item.name === 'MultiEdit' || item.name === 'Write' ? editDiff(item.input) : null;
   const status = item.status === 'running' ? 'loading codicon-modifier-spin' : item.status === 'error' ? 'error' : 'check';
+  // Claude Code answers a denied approval with "The user declined this action."
+  const denied = item.status === 'error' && /declined|denied|rejected|doesn't want to proceed/i.test(item.result ?? '');
   return (
     <div className={`chat-tool ${item.status}${item.parent ? ' nested' : ''}`}>
       <button className="chat-tool-header" onClick={() => setOpen(!open)} aria-expanded={open}>
         <Codicon name={open ? 'chevron-down' : 'chevron-right'} />
         <Codicon name={d.icon} />
-        <span className="chat-tool-verb">{d.verb}</span>
+        {/* "Wrote" would say it happened: a tool that did not run goes by its name ("Write new.txt · denied"). */}
+        <span className="chat-tool-verb">{item.status === 'error' && !item.name.startsWith('mcp__') ? item.name : d.verb}</span>
         {d.target && <code className="chat-tool-target" title={d.target}>{d.target}</code>}
+        {item.status === 'error' && <span className="chat-tool-failed">{denied ? 'denied' : 'failed'}</span>}
         {!!item.resultTokens && item.resultTokens >= 50 && (
           <span className={`chat-tool-tokens${item.resultTokens >= 10_000 ? ' large' : ''}`} title="About how many tokens the result added to the context">≈{formatTokens(item.resultTokens)}</span>
         )}
         <Codicon name={status} className="chat-tool-status" />
       </button>
-      {d.path && (item.name !== 'Read' || open) && (
+      {d.path && item.status !== 'error' && (item.name !== 'Read' || open) && (
         <button className="link-button chat-tool-open" onClick={() => openFile(d.path!, { pinned: true })}>Open {d.target}</button>
       )}
       {diff && !open && item.status !== 'error' && (

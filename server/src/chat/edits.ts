@@ -14,6 +14,11 @@ export interface ChangedFile {
   /** What the file held before (null: Claude created it). */
   original: string | null;
   status: 'changed' | 'kept' | 'undone';
+  /**
+   * Whether an edit to it ran. Claude Code runs the snapshot hook before asking for approval, so a denied (or
+   * failed) edit leaves a snapshot of a file that did not change; only applied files are shown and restored.
+   */
+  applied: boolean;
 }
 
 export interface Turn {
@@ -49,9 +54,17 @@ export class EditTracker {
     const turn = this.current;
     if (!turn || turn.files.has(key(path))) { return false; }
     // Claimed before reading, so a hook and the stream noticing the same edit save it once.
-    const entry: ChangedFile = { path, original: null, status: 'changed' };
+    const entry: ChangedFile = { path, original: null, status: 'changed', applied: false };
     turn.files.set(key(path), entry);
     entry.original = existsSync(path) ? await readFile(path, 'utf8').catch(() => null) : null;
+    return true;
+  }
+
+  /** An edit to the file ran this turn (its tool succeeded). True when that is news. */
+  applied(path: string): boolean {
+    const file = this.current?.files.get(key(path));
+    if (!file || file.applied) { return false; }
+    file.applied = true;
     return true;
   }
 
@@ -62,7 +75,7 @@ export class EditTracker {
   /** Puts a file back as it was before the turn (deleting it if Claude created it). */
   async undo(turnIndex: number, path: string): Promise<void> {
     const file = this.find(turnIndex, path);
-    if (!file || file.status === 'undone') { return; }
+    if (!file || !file.applied || file.status === 'undone') { return; }
     if (file.original === null) { await rm(file.path, { force: true }); } else { await writeFile(file.path, file.original); }
     file.status = 'undone';
   }
@@ -82,6 +95,7 @@ export class EditTracker {
     const restored = new Set<string>();
     for (let t = this.turns.length - 1; t >= from; t--) {
       for (const file of this.turns[t].files.values()) {
+        if (!file.applied) { continue; }
         if (file.original === null) { await rm(file.path, { force: true }); } else { await writeFile(file.path, file.original); }
         file.status = 'undone';
         restored.add(file.path);
@@ -92,6 +106,6 @@ export class EditTracker {
 
   /** The panel's view of a turn: its files and their state. */
   summary(turnIndex: number): Array<{ path: string; status: ChangedFile['status']; created: boolean }> {
-    return [...(this.turns[turnIndex]?.files.values() ?? [])].map(f => ({ path: f.path, status: f.status, created: f.original === null }));
+    return [...(this.turns[turnIndex]?.files.values() ?? [])].filter(f => f.applied).map(f => ({ path: f.path, status: f.status, created: f.original === null }));
   }
 }

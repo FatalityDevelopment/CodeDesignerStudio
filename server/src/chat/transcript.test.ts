@@ -127,3 +127,12 @@ test('a tool result counts the tokens of all of it, even when cut for the panel'
   t.ingest({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'big', content: 'x'.repeat(MAX_RESULT_CHARS * 2) }] } });
   assert.equal((t.get('big') as { resultTokens: number }).resultTokens, MAX_RESULT_CHARS / 2);
 });
+
+test('a hook run shows its matcher, and what it printed once (as Claude Code sends it: output and stdout)', () => {
+  const t = new Transcript();
+  t.ingest({
+    type: 'system', subtype: 'hook_response', hook_id: 'h9', hook_name: 'PostToolUse:Edit', hook_event: 'PostToolUse',
+    output: 'hook-ran\n', stdout: 'hook-ran\n', stderr: '', exit_code: 0, outcome: 'success',
+  });
+  assert.deepEqual(t.get('hook:h9'), { kind: 'hook', id: 'hook:h9', event: 'PostToolUse', name: 'Edit', status: 'done', output: 'hook-ran\n' });
+});

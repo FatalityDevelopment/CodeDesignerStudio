@@ -89,10 +89,14 @@ function hookItem(line: Json, previous: ChatItem | undefined): ChatItem | null {
   if (/callback|cds-/i.test(name) || line.hook_type === 'callback') { return null; }
   const event = String(line.hook_event ?? line.hook_event_name ?? line.event ?? (previous?.kind === 'hook' ? previous.event : 'hook'));
   const id = String(line.hook_id ?? `${event}:${name}`);
-  const output = [line.output, line.stdout, line.stderr].filter(v => typeof v === 'string' && v.trim()).join('\n') || (previous?.kind === 'hook' ? previous.output : undefined);
+  // `output` is what the hook printed (stdout and stderr together); older CLIs send only stdout and stderr.
+  const printed = typeof line.output === 'string' ? [line.output] : [line.stdout, line.stderr];
+  const output = printed.filter(v => typeof v === 'string' && v.trim()).join('\n') || (previous?.kind === 'hook' ? previous.output : undefined);
   const failed = (typeof line.exit_code === 'number' && line.exit_code !== 0) || line.outcome === 'error' || line.outcome === 'blocked';
   const status = line.subtype === 'hook_response' ? (failed ? 'error' : 'done') : 'running';
-  return { kind: 'hook', id: `hook:${id}`, event, name: name || event, status, ...(output ? { output: clip(output) } : {}) };
+  // Claude Code names a hook run by its event and matcher ("PostToolUse:Edit"); the card shows the event already.
+  const shown = name.startsWith(`${event}:`) ? name.slice(event.length + 1) : name;
+  return { kind: 'hook', id: `hook:${id}`, event, name: shown || event, status, ...(output ? { output: clip(output) } : {}) };
 }
 
 export class Transcript {
