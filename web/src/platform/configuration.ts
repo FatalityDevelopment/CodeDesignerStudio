@@ -104,19 +104,32 @@ export async function reloadSettings(): Promise<void> {
   }
 }
 
-/** Sets a setting in settings.json (undefined resets it to the default), keeping the rest of the file's text. */
-export async function updateSetting(key: string, value: unknown): Promise<void> {
-  const path = await userSettingsPath();
+// settings.json is rewritten one change at a time, so quick changes (two checkboxes) do not overwrite each other.
+let writes: Promise<void> = Promise.resolve();
+/** While our own changes are being saved, the file is behind the UI: its change events are ours, not news. */
+let pendingWrites = 0;
+
+/**
+ * Sets a setting (undefined resets it to the default): at once for the UI, then in settings.json, keeping the rest
+ * of the file's text. If the file cannot be written, the settings are reloaded from it.
+ */
+export function updateSetting(key: string, value: unknown): Promise<void> {
   const schema = settingSchema(key);
   // Writing the default is the same as resetting, as in VS Code's UI.
   const next = schema && JSON.stringify(value) === JSON.stringify(schema.default) ? undefined : value;
-  const text = setJsoncProperty(await readText(path), key, next);
-  await fs.write(path, new TextEncoder().encode(text));
   userSettings.update(s => {
     const copy = { ...s };
     if (next === undefined) { delete copy[key]; } else { copy[key] = next; }
     return copy;
   });
+  pendingWrites++;
+  const write = writes.then(async () => {
+    const path = await userSettingsPath();
+    const text = setJsoncProperty(await readText(path), key, next);
+    await fs.write(path, new TextEncoder().encode(text));
+  }).finally(() => { pendingWrites--; });
+  writes = write.catch(() => reloadSettings());
+  return write;
 }
 
 let started = false;
@@ -128,7 +141,7 @@ export async function startSettings(): Promise<void> {
   const path = await userSettingsPath();
   await reloadSettings();
   watchFolder(dirname(path), changes => {
-    if (changes.some(c => c.path.toLowerCase() === path.toLowerCase())) { void reloadSettings(); }
+    if (pendingWrites === 0 && changes.some(c => c.path.toLowerCase() === path.toLowerCase())) { void reloadSettings(); }
   });
 }
 

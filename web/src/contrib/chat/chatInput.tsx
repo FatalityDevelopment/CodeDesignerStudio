@@ -3,6 +3,7 @@
 // pickers with Send / Stop.
 
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Codicon } from '../../base/Codicon';
 import { getSetting, updateSetting } from '../../platform/configuration';
 import { showContextMenu } from '../../platform/contextMenu';
@@ -75,8 +76,11 @@ function AgentPicker() {
 
 /** Which tools Claude may use in new chats (chat.disabledTools lists the ones it may not). */
 function ToolsPicker() {
-  const [open, setOpen] = useState(false);
+  // Where the popover sits: drawn over the whole window (side bars clip their contents), above the button.
+  const [at, setAt] = useState<{ left: number; bottom: number } | null>(null);
+  const open = at !== null;
   const box = useRef<HTMLDivElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
   const disabled = getSetting<string[]>('chat.disabledTools') ?? [];
   const known = chatState()?.tools?.length ? chatState()!.tools! : BUILT_IN_TOOLS;
   const all = [...new Set([...known, ...disabled])];
@@ -84,25 +88,49 @@ function ToolsPicker() {
 
   useEffect(() => {
     if (!open) { return; }
-    const close = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) { setOpen(false); } };
-    window.addEventListener('pointerdown', close);
-    return () => window.removeEventListener('pointerdown', close);
+    const outside = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (!box.current?.contains(target) && !popover.current?.contains(target)) { setAt(null); }
+    };
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { setAt(null); } };
+    const close = () => setAt(null);
+    window.addEventListener('pointerdown', outside);
+    window.addEventListener('keydown', escape);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('pointerdown', outside);
+      window.removeEventListener('keydown', escape);
+      window.removeEventListener('resize', close);
+    };
   }, [open]);
 
-  const set = (names: string[], off: boolean) => {
-    const next = new Set(disabled);
-    for (const n of names) { if (off) { next.add(n); } else { next.delete(n); } }
+  const toggle = () => {
+    if (open) { setAt(null); return; }
+    const r = box.current!.getBoundingClientRect();
+    const width = Math.min(280, window.innerWidth - 16);
+    setAt({ left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)), bottom: window.innerHeight - r.top + 6 });
+  };
+
+  /**
+   * A click flips the tools from what the setting holds now (not what this render or the checkbox saw: clicks can
+   * come faster than renders): all on turns them off, anything off turns them all on.
+   */
+  const flip = (names: string[]) => {
+    const next = new Set(getSetting<string[]>('chat.disabledTools') ?? []);
+    const allOn = names.every(n => !next.has(n));
+    for (const n of names) { if (allOn) { next.add(n); } else { next.delete(n); } }
     void updateSetting('chat.disabledTools', [...next].sort());
   };
 
   return (
     <div className="chat-tools-picker" ref={box}>
-      <button className={`action${disabled.length ? ' chat-tools-limited' : ''}`} onClick={() => setOpen(!open)} aria-expanded={open}
+      <button className={`action${disabled.length ? ' chat-tools-limited' : ''}`} onClick={toggle} aria-expanded={open}
         title={disabled.length ? `Tools (${disabled.length} turned off)` : 'Tools'}>
         <Codicon name="tools" />{disabled.length > 0 && <span className="chat-tools-count">{all.length - disabled.length}</span>}
       </button>
-      {open && (
-        <div className="chat-tools-popover" role="dialog" aria-label="Tools">
+      {at && createPortal(
+        <div className="chat-tools-popover" role="dialog" aria-label="Tools" ref={popover}
+          style={{ left: at.left, bottom: at.bottom, maxHeight: Math.min(360, Math.max(160, window.innerHeight - at.bottom - 16)) }}>
           <div className="chat-tools-title">Tools Claude may use <span className="muted">· applies from the next message</span></div>
           {groups.map(g => {
             const offCount = g.tools.filter(t => disabled.includes(t.name)).length;
@@ -110,19 +138,20 @@ function ToolsPicker() {
               <div key={g.group} className="chat-tools-group">
                 <label className="chat-tools-group-label">
                   <input type="checkbox" checked={offCount === 0} ref={el => { if (el) { el.indeterminate = offCount > 0 && offCount < g.tools.length; } }}
-                    onChange={e => set(g.tools.map(t => t.name), !e.target.checked)} />
+                    onChange={() => flip(g.tools.map(t => t.name))} />
                   <Codicon name={g.group === 'Built-in' ? 'tools' : 'plug'} /> {g.group}
                 </label>
                 {g.tools.map(t => (
                   <label key={t.name} className="chat-tools-item" title={t.name}>
-                    <input type="checkbox" checked={!disabled.includes(t.name)} onChange={e => set([t.name], !e.target.checked)} />
+                    <input type="checkbox" checked={!disabled.includes(t.name)} onChange={() => flip([t.name])} />
                     {t.label}
                   </label>
                 ))}
               </div>
             );
           })}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
