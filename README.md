@@ -25,6 +25,15 @@ debugger and its memory regions.
   machine with your own Claude Code sign-in, or with an Anthropic API key. Replies stream in as Markdown; each
   tool call is a card (diffs for edits, output for commands); edits and commands ask first (Allow / Always Allow /
   Deny). With `ps2Emulator.path` set it also gets Ps2Emulator's debugger tools. Chats are saved and resume.
+- **Models:** the chat's picker lists Claude Code's models with the exact model each runs (Opus ·
+  claude-opus-5-5), and only the effort levels that model supports; the chat header shows the model in use and
+  its MCP servers' status.
+- **MCP Servers:** Claude Code's servers by scope (user, this folder private, this folder shared) plus
+  Code Designer's own (Ps2Emulator), each checked live (connected with its tools, failed with why, needs sign-in);
+  Add Server registers a local command or a URL in Claude Code's configuration; Remove.
+- **Agents & Skills:** Claude Code's agents, skills and CLAUDE.md files for you and the open folder (built-in and
+  plugin ones read-only), new ones from a template, edited in the editor; the chat runs as an agent and offers
+  skills as `/name`.
 - **Accounts** (activity bar): Claude Code's sign-in status with Sign In / Sign Out, the API key (kept by the local
   server, shown masked), and which one the chat uses.
 

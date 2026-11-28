@@ -38,6 +38,8 @@ export class Transcript {
   /** Claude Code's session id (from its init message), for --resume. */
   sessionId: string | null = null;
   model: string | null = null;
+  /** The MCP servers Claude Code connected to, as its init message reports them. */
+  mcpServers: Array<{ name: string; status: string }> = [];
   private currentMessage = new Map<string | null, string>();
   private streamed = new Set<string>();
   private counter = 0;
@@ -72,6 +74,9 @@ export class Transcript {
         if (line.subtype === 'init') {
           this.sessionId = line.session_id ?? this.sessionId;
           this.model = line.model ?? this.model;
+          if (Array.isArray(line.mcp_servers)) {
+            this.mcpServers = line.mcp_servers.filter((s: any) => typeof s?.name === 'string').map((s: any) => ({ name: s.name, status: String(s.status ?? 'unknown') }));
+          }
         } else if (line.subtype === 'api_retry') {
           changed.push(this.upsert({ kind: 'notice', id: this.nextId('retry'), level: 'info', text: `The API is busy; retrying (attempt ${line.attempt ?? '?'}).` }));
         }

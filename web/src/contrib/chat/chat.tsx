@@ -27,8 +27,12 @@ export function activateChat(): void {
         description: 'Which account the chat uses. Manage both in Accounts.',
       },
       'chat.claude.model': {
-        type: 'string', default: 'default', enum: ['default', 'opus', 'sonnet', 'haiku', 'fable'], order: 2,
-        description: 'The model the chat uses. Default is Claude Code\'s own choice for your account.',
+        type: 'string', default: 'default', order: 2,
+        description: 'The model the chat uses: one Claude Code offers (the chat\'s model picker lists them with the exact model each runs, e.g. opus = claude-opus-5-5), or a full model name. default is Claude Code\'s own choice for your account.',
+      },
+      'chat.claude.agent': {
+        type: 'string', default: '', order: 2.5,
+        description: 'Run the chat as this Claude Code agent (Agents & Skills lists them). Empty runs plain Claude.',
       },
       'chat.claude.effort': {
         type: 'string', default: 'default', enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'], order: 3,
@@ -63,6 +67,8 @@ export function activateChat(): void {
     actions: [
       { command: 'workbench.action.chat.newChat', icon: 'add', title: 'New Chat' },
       { command: 'workbench.action.chat.history', icon: 'history', title: 'Show Chats...' },
+      { command: 'workbench.action.chat.customizations', icon: 'hubot', title: 'Agents & Skills' },
+      { command: 'workbench.mcp.listServer', icon: 'plug', title: 'MCP Servers' },
       { command: 'workbench.action.openAccounts', icon: 'account', title: 'Accounts' },
     ],
   });

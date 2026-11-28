@@ -15,8 +15,12 @@ import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
 import { anthropicKeySummary, isPlausibleAnthropicKey, setAnthropicKey } from './accounts.ts';
-import { claudeLogout, claudeStatus } from './claudeCli.ts';
+import { claudeLoginWindow, claudeLogout, claudeStatus } from './claudeCli.ts';
 import { chatSession, deleteChat, isChatId, listChats, parseOptions } from './session.ts';
+import { claudeCapabilities } from './capabilities.ts';
+import { createCustomization, listCustomizations } from './customizations.ts';
+import { addMcpServer, listMcpServers, redact, removeMcpServer, validateNew, type McpServerConfig } from '../mcp/config.ts';
+import { checkMcpServer } from '../mcp/health.ts';
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -57,9 +61,78 @@ export async function handleChatRoutes(req: IncomingMessage, res: ServerResponse
         await setAnthropicKey(null);
         json(res, 200, await anthropicKeySummary());
         return true;
+      case 'POST /api/accounts/claude/login':
+        json(res, 200, { started: claudeLoginWindow(url.searchParams.get('claudePath')) });
+        return true;
       case 'POST /api/accounts/claude/logout':
         json(res, 200, { ok: await claudeLogout(url.searchParams.get('claudePath')) });
         return true;
+      case 'GET /api/claude/capabilities': {
+        const q = url.searchParams;
+        try {
+          json(res, 200, await claudeCapabilities({
+            claudePath: q.get('claudePath') || null, cwd: q.get('cwd') || null,
+            auth: q.get('auth') === 'apiKey' ? 'apiKey' : 'subscription', refresh: q.get('refresh') === '1',
+          }));
+        } catch (err) { json(res, 503, { error: (err as Error).message }); }
+        return true;
+      }
+      case 'GET /api/claude/customizations':
+        json(res, 200, await listCustomizations(url.searchParams.get('cwd') || null));
+        return true;
+      case 'POST /api/claude/customizations/create': {
+        const b = await readJson(req);
+        const kind = b.kind === 'agent' || b.kind === 'skill' || b.kind === 'instructions' ? b.kind : null;
+        const scope = b.scope === 'project' ? 'project' : 'user';
+        if (!kind) { json(res, 400, { error: 'Unknown kind.' }); return true; }
+        try {
+          json(res, 200, { path: await createCustomization(kind, scope, typeof b.cwd === 'string' ? b.cwd : null, String(b.name ?? ''), String(b.description ?? '')) });
+        } catch (err) { json(res, 400, { error: (err as Error).message }); }
+        return true;
+      }
+      case 'GET /api/mcp/servers':
+        json(res, 200, (await listMcpServers(url.searchParams.get('cwd') || null)).map(redact));
+        return true;
+      case 'POST /api/mcp/check': {
+        const b = await readJson(req);
+        let server: McpServerConfig | undefined;
+        if (b.server && typeof b.server === 'object') {
+          // A server the app defines itself (Ps2Emulator), not in Claude Code's configuration.
+          const s = b.server as McpServerConfig;
+          server = { ...s, scope: 'user', name: String(s.name ?? 'server') };
+          const problem = validateNew(server);
+          if (problem) { json(res, 400, { error: problem }); return true; }
+        } else {
+          server = (await listMcpServers(typeof b.cwd === 'string' ? b.cwd : null)).find(s => s.name === b.name && s.scope === b.scope);
+        }
+        if (!server) { json(res, 404, { error: 'No such server.' }); return true; }
+        json(res, 200, await checkMcpServer(server));
+        return true;
+      }
+      case 'POST /api/mcp/add': {
+        const b = await readJson(req);
+        const s = (b.server ?? {}) as McpServerConfig;
+        const server: McpServerConfig = s.type === 'stdio'
+          ? { name: String(s.name ?? ''), scope: s.scope, type: 'stdio', command: String(s.command ?? ''), args: Array.isArray(s.args) ? s.args.map(String) : [], env: s.env ?? {} }
+          : { name: String(s.name ?? ''), scope: s.scope, type: s.type, url: String(s.url ?? ''), headers: s.headers ?? {} };
+        const problem = validateNew(server);
+        if (problem) { json(res, 400, { error: problem }); return true; }
+        try {
+          await addMcpServer(server, typeof b.cwd === 'string' ? b.cwd : null, typeof b.claudePath === 'string' && b.claudePath ? b.claudePath : null);
+          json(res, 200, {});
+        } catch (err) { json(res, 400, { error: (err as Error).message }); }
+        return true;
+      }
+      case 'POST /api/mcp/remove': {
+        const b = await readJson(req);
+        const scope = (['user', 'local', 'project'] as const).find(x => x === b.scope);
+        if (!scope || typeof b.name !== 'string') { json(res, 400, { error: 'Name and scope are needed.' }); return true; }
+        try {
+          await removeMcpServer(b.name, scope, typeof b.cwd === 'string' ? b.cwd : null, typeof b.claudePath === 'string' && b.claudePath ? b.claudePath : null);
+          json(res, 200, {});
+        } catch (err) { json(res, 400, { error: (err as Error).message }); }
+        return true;
+      }
       case 'GET /api/chats':
         json(res, 200, await listChats());
         return true;
