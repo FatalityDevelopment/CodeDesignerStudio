@@ -18,7 +18,7 @@ export type ChatItem =
   | { kind: 'notice'; id: string; level: 'info' | 'error'; text: string };
 
 export interface ChatSummary { id: string; title: string; updated: number }
-export interface ChatState { id: string; title: string; busy: boolean; model: string | null }
+export interface ChatState { id: string; title: string; busy: boolean; model: string | null; mcpServers?: Array<{ name: string; status: string }> }
 
 export const items = signal<ChatItem[]>([]);
 export const chatState = signal<ChatState | null>(null);
@@ -93,6 +93,7 @@ export function chatOptions() {
     model: getSetting<string>('chat.claude.model'),
     effort: getSetting<string>('chat.claude.effort'),
     permissionMode: getSetting<string>('chat.claude.permissionMode'),
+    agent: getSetting<string>('chat.claude.agent') || null,
     claudePath: getSetting<string>('chat.claude.path') || null,
     mcpServers,
   };

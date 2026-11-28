@@ -1,7 +1,7 @@
 // Finding the Claude Code CLI and asking it about its login. The CLI is run directly (no shell), so arguments and
 // the user's text never pass through command-line quoting.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -64,6 +64,21 @@ export async function claudeStatus(explicit?: string | null): Promise<ClaudeStat
     account: str(parsed.email) ?? str(parsed.emailAddress) ?? str(parsed.orgName) ?? str(parsed.organizationName),
     subscription: str(parsed.subscriptionType) ?? str(parsed.subscription),
   };
+}
+
+/**
+ * Starts `claude auth login` in a console window of its own (Windows), so the sign-in survives the page reloading
+ * or this server restarting while the browser redirect is still to come. False where that is not possible.
+ */
+export function claudeLoginWindow(explicit?: string | null): boolean {
+  const path = findClaudeCli(explicit);
+  if (!path || process.platform !== 'win32') { return false; }
+  // `start` opens a new console; the empty first argument is its window title.
+  const child = spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/c', 'start', '"Claude Code sign-in"', `"${path}"`, 'auth', 'login'], {
+    detached: true, stdio: 'ignore', windowsVerbatimArguments: true,
+  });
+  child.unref();
+  return true;
 }
 
 export async function claudeLogout(explicit?: string | null): Promise<boolean> {

@@ -98,9 +98,12 @@ function AccountsEditor() {
                       await fetch(`/api/accounts/claude/logout?${new URLSearchParams({ claudePath: getSetting<string>('chat.claude.path') })}`, { method: 'POST' });
                       refresh();
                     }}>Sign Out</button>
-                  : <button className="button" onClick={() => {
-                      void newTerminal(undefined, undefined, `& "${claude.path}" auth login`);
-                      info('Finish signing in in the browser window Claude Code opens, then come back here.');
+                  : <button className="button" onClick={async () => {
+                      // Its own console window: the sign-in outlives this page reloading while the browser redirect is pending.
+                      const res = await fetch(`/api/accounts/claude/login?${new URLSearchParams({ claudePath: getSetting<string>('chat.claude.path') })}`, { method: 'POST' });
+                      const started = res.ok && (await res.json()).started;
+                      if (!started) { void newTerminal(undefined, undefined, `& "${claude.path}" auth login`); }
+                      info('Finish signing in in the browser window Claude Code opens, then come back here: this page checks again.');
                     }}>Sign In</button>}
                 <UseFor value="subscription" label="your Claude subscription" />
               </div>

@@ -13,6 +13,7 @@ import {
 } from './chatService';
 import { describeTool, editDiff, permissionQuestion } from './toolDisplay';
 import { workspaceFolder } from '../files/workspace';
+import { capabilities, ensureCapabilities, modelChoices, skillCommands } from './claudeInfo';
 
 function Markdown({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -124,7 +125,6 @@ function Item({ item }: { item: ChatItem }) {
   }
 }
 
-const MODELS: Array<[string, string]> = [['default', 'Default model'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['fable', 'Fable']];
 const MODES: Array<[string, string]> = [['ask', 'Ask before acting'], ['acceptEdits', 'Accept edits'], ['auto', 'Auto'], ['plan', 'Plan only']];
 
 function Picker({ setting, options, title }: { setting: string; options: Array<[string, string]>; title: string }) {
@@ -133,6 +133,86 @@ function Picker({ setting, options, title }: { setting: string; options: Array<[
       onChange={e => void updateSetting(setting, e.target.value)}>
       {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>
+  );
+}
+
+/** Claude Code's models, each shown with the exact model it runs (Opus · claude-opus-5-5). */
+function ModelPicker() {
+  const current = getSetting<string>('chat.claude.model') || 'default';
+  const models = modelChoices(current);
+  const chosen = models.find(m => m.value === current);
+  return (
+    <select className="chat-picker" aria-label="Model" value={current}
+      title={chosen ? `${chosen.displayName}: ${chosen.resolvedModel}\n${chosen.description}` : 'Model'}
+      onChange={e => void updateSetting('chat.claude.model', e.target.value)}>
+      {!models.length && <option value={current}>{current === 'default' ? 'Default model' : current}</option>}
+      {models.map(m => <option key={m.value} value={m.value} title={m.description}>{m.displayName} · {m.resolvedModel}</option>)}
+    </select>
+  );
+}
+
+/** The effort levels the chosen model supports (none for models without effort). */
+function EffortPicker() {
+  const current = getSetting<string>('chat.claude.model') || 'default';
+  const levels = modelChoices(current).find(m => m.value === current)?.effortLevels ?? [];
+  if (!levels.length) { return null; }
+  const effort = getSetting<string>('chat.claude.effort');
+  return (
+    <select className="chat-picker" aria-label="Effort" title="How hard Claude thinks before answering" value={levels.includes(effort) ? effort : 'default'}
+      onChange={e => void updateSetting('chat.claude.effort', e.target.value)}>
+      <option value="default">Default effort</option>
+      {levels.map(l => <option key={l} value={l}>{l[0].toUpperCase() + l.slice(1)} effort</option>)}
+    </select>
+  );
+}
+
+function AgentPicker() {
+  const agents = capabilities()?.agents ?? [];
+  const current = getSetting<string>('chat.claude.agent');
+  if (!agents.length && !current) { return null; }
+  return (
+    <select className="chat-picker" aria-label="Agent" title={agents.find(a => a.name === current)?.description ?? 'Run the chat as an agent'} value={current}
+      onChange={e => void updateSetting('chat.claude.agent', e.target.value)}>
+      <option value="">No agent</option>
+      {!agents.some(a => a.name === current) && current && <option value={current}>{current}</option>}
+      {agents.map(a => <option key={a.name} value={a.name}>{a.name}</option>)}
+    </select>
+  );
+}
+
+/** The model the chat actually runs and its MCP servers' status, from Claude Code's start-up report. */
+function ChatHeader() {
+  const state = chatState();
+  if (!state?.model && !state?.mcpServers?.length) { return null; }
+  const servers = state.mcpServers ?? [];
+  const failed = servers.filter(s => s.status !== 'connected');
+  return (
+    <div className="chat-header">
+      {state.model && <span className="chat-header-model" title="The model this chat runs"><Codicon name="sparkle" /> {state.model}</span>}
+      {servers.length > 0 && (
+        <button className={`chat-header-mcp${failed.length ? ' failed' : ''}`} onClick={() => void executeCommand('workbench.mcp.listServer')}
+          title={servers.map(s => `${s.name}: ${s.status}`).join('\n')}>
+          <Codicon name="plug" /> {servers.length - failed.length}/{servers.length} MCP
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** `/` at the start of the message: the skills and commands that match. */
+function SlashSuggestions({ text, onPick }: { text: string; onPick: (command: string) => void }) {
+  const match = /^\/([\w:-]*)$/.exec(text);
+  if (!match) { return null; }
+  const found = skillCommands().filter(c => c.name.toLowerCase().startsWith(match[1].toLowerCase())).slice(0, 12);
+  if (!found.length) { return null; }
+  return (
+    <ul className="chat-slash" role="listbox">
+      {found.map(c => (
+        <li key={c.name} role="option" aria-selected={false} onPointerDown={e => { e.preventDefault(); onPick(c.name); }}>
+          <code>/{c.name}</code><span className="muted">{c.description}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -163,6 +243,7 @@ export function ChatView() {
   const code = activeCode();
 
   useEffect(ensureChatOpen, []);
+  useEffect(ensureCapabilities, []);
 
   useLayoutEffect(() => {
     if (follow.current && scroller.current) { scroller.current.scrollTop = scroller.current.scrollHeight; }
@@ -185,6 +266,7 @@ export function ChatView() {
 
   return (
     <div className="chat-view">
+      <ChatHeader />
       <div className="chat-list" ref={scroller}
         onScroll={e => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 30; }}>
         {list.length === 0 ? <Welcome /> : list.map((item, i) => (repeatsNextError(item, list[i + 1]) ? null : <Item key={item.id} item={item} />))}
@@ -198,6 +280,7 @@ export function ChatView() {
             <span>{code.input.title}</span>
           </button>
         )}
+        <SlashSuggestions text={text} onPick={name => { setText(`/${name} `); input.current?.focus(); }} />
         <div className="chat-input-box">
           <textarea ref={input} className="chat-input" rows={Math.min(8, Math.max(2, text.split('\n').length))} value={text}
             placeholder={connected() ? 'Ask Claude… (Enter to send, Shift+Enter for a new line)' : 'Connecting to the Code Designer server…'}
@@ -205,7 +288,9 @@ export function ChatView() {
             onChange={e => setText(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
           <div className="chat-input-toolbar">
-            <Picker setting="chat.claude.model" options={MODELS} title="Model" />
+            <ModelPicker />
+            <EffortPicker />
+            <AgentPicker />
             <Picker setting="chat.claude.permissionMode" options={MODES} title="What Claude may do without asking" />
             <Picker setting="chat.claude.account" options={[['subscription', 'Claude subscription'], ['apiKey', 'API key']]} title="Account" />
             <span className="chat-input-spacer" />

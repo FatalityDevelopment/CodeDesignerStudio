@@ -6,6 +6,9 @@ import { settingsJsonSchema, startSettings, userSettingsPath } from '../platform
 import { error, warn } from '../platform/notifications';
 import { activateAccounts } from './accounts/accountsEditor';
 import { activateChat } from './chat/chat';
+import { followCapabilities } from './chat/claudeInfo';
+import { activateCustomizations } from './customizations/customizationsEditor';
+import { activateMcp } from './mcp/mcpEditor';
 import { activateExplorer } from './explorer/explorer';
 import { activateFiles } from './files/files';
 import { loadMonaco } from './files/textFiles';
@@ -29,11 +32,14 @@ export function activateContributions(): void {
   activateTerminal();
   activateChat();
   activateAccounts();
+  activateMcp();
+  activateCustomizations();
   activateSettingsEditor();
   activateKeybindingsEditor();
   activateWelcome();
   // After every container is registered.
   activateContainerCommands();
+  followCapabilities();
 
   // Settings load from settings.json (through the server); until then, defaults apply.
   void startSettings()

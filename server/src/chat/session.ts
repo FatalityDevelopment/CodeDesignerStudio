@@ -24,12 +24,14 @@ export interface ChatOptions {
   effort: string;
   /** 'ask' asks before edits and commands; the others are Claude Code's permission modes. */
   permissionMode: 'ask' | 'acceptEdits' | 'auto' | 'plan';
+  /** A Claude Code agent to run the conversation as (its name), or none. */
+  agent: string | null;
   claudePath: string | null;
   mcpServers: Record<string, McpServer>;
 }
 
 export const DEFAULT_OPTIONS: ChatOptions = {
-  cwd: null, auth: 'subscription', model: 'default', effort: 'default', permissionMode: 'ask', claudePath: null, mcpServers: {},
+  cwd: null, auth: 'subscription', model: 'default', effort: 'default', permissionMode: 'ask', agent: null, claudePath: null, mcpServers: {},
 };
 
 const ID = /^[a-z0-9-]{8,64}$/;
@@ -49,6 +51,7 @@ export function claudeArgs(options: ChatOptions, resume: string | null): string[
   if (options.permissionMode !== 'ask') { args.push('--permission-mode', options.permissionMode); }
   if (options.model && options.model !== 'default') { args.push('--model', options.model); }
   if (options.effort && options.effort !== 'default') { args.push('--effort', options.effort); }
+  if (options.agent) { args.push('--agent', options.agent); }
   if (Object.keys(options.mcpServers).length) { args.push('--mcp-config', JSON.stringify({ mcpServers: options.mcpServers })); }
   if (resume) { args.push('--resume', resume); }
   return args;
@@ -90,7 +93,7 @@ export class ChatSession {
   }
 
   private state() {
-    return { id: this.id, title: this.title, busy: this.busy, model: this.transcript.model };
+    return { id: this.id, title: this.title, busy: this.busy, model: this.transcript.model, mcpServers: this.transcript.mcpServers };
   }
 
   private broadcast(message: object): void {
@@ -298,7 +301,8 @@ export async function deleteChat(id: string): Promise<void> {
 /** Parses and checks the options a panel sends with a message. */
 export function parseOptions(raw: unknown): ChatOptions {
   const o = (raw ?? {}) as Partial<ChatOptions>;
-  const text = (v: unknown, fallback: string) => (typeof v === 'string' && /^[\w.:-]{1,64}$/.test(v) ? v : fallback);
+  // Model names may carry a context suffix: claude-fable-5-2[1m].
+  const text = (v: unknown, fallback: string) => (typeof v === 'string' && /^[\w.:-]{1,64}(\[\w+\])?$/.test(v) ? v : fallback);
   const mcpServers: Record<string, McpServer> = {};
   for (const [name, server] of Object.entries(o.mcpServers ?? {})) {
     if (/^[\w-]{1,32}$/.test(name) && typeof server?.command === 'string' && Array.isArray(server.args) && server.args.every(a => typeof a === 'string')) {
@@ -311,6 +315,7 @@ export function parseOptions(raw: unknown): ChatOptions {
     model: text(o.model, 'default'),
     effort: text(o.effort, 'default'),
     permissionMode: (['ask', 'acceptEdits', 'auto', 'plan'] as const).includes(o.permissionMode as never) ? o.permissionMode! : 'ask',
+    agent: typeof o.agent === 'string' && /^[\w-]{1,64}$/.test(o.agent) ? o.agent : null,
     claudePath: typeof o.claudePath === 'string' && o.claudePath ? o.claudePath : null,
     mcpServers,
   };
