@@ -25,13 +25,17 @@ test('a file is saved once per turn, then undone, kept, or restored across turns
     assert.equal(await t.snapshot(a), true);
     assert.equal(await t.snapshot(a), false);
     await writeFile(a, 'v2');
+    assert.equal(t.applied(a), true);
+    assert.equal(t.applied(a), false);
     assert.equal(await t.snapshot(created), true);
     await writeFile(created, 'made');
+    t.applied(created);
     assert.deepEqual(t.summary(0), [{ path: a, status: 'changed', created: false }, { path: created, status: 'changed', created: true }]);
 
     t.startTurn('u2');
     await t.snapshot(a);
     await writeFile(a, 'v3');
+    t.applied(a);
 
     // Undo in the latest turn goes back to that turn's start.
     await t.undo(1, a);
@@ -45,6 +49,25 @@ test('a file is saved once per turn, then undone, kept, or restored across turns
     assert.equal(await readFile(a, 'utf8'), 'v1');
     assert.equal(existsSync(created), false);
     assert.deepEqual(await t.restoreTo('missing'), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a denied edit (snapshotted before the approval) is not listed, undone or restored', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cds-edits-'));
+  try {
+    const a = join(dir, 'a.txt');
+    await writeFile(a, 'v1');
+    const t = new EditTracker();
+    t.startTurn('u1');
+    await t.snapshot(a);
+    // Denied: the file never changes, and the user edits it by hand afterwards.
+    await writeFile(a, 'by hand');
+    assert.deepEqual(t.summary(0), []);
+    await t.undo(0, a);
+    assert.deepEqual(await t.restoreTo('u1'), []);
+    assert.equal(await readFile(a, 'utf8'), 'by hand');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

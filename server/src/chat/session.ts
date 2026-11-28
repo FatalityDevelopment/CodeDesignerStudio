@@ -212,7 +212,8 @@ export class ChatSession {
       if (item.kind !== 'tool' || !EDIT_TOOLS.has(item.name)) { continue; }
       const path = editedPath(item.name, item.input, this.cwd);
       if (path && item.status === 'running') { void this.edits.snapshot(path); }
-      if (item.status !== 'running') { this.emitEdits(this.edits.turns.length - 1); }
+      // The card lists a file once an edit to it has run (not when it was only snapshotted: it may be denied).
+      if (path && item.status === 'done' && this.edits.applied(path)) { this.emitEdits(this.edits.turns.length - 1); }
     }
     if (line.type === 'system' && line.subtype === 'init') { this.broadcast({ type: 'state', state: this.state() }); }
     if (line.type === 'result') {
@@ -281,7 +282,7 @@ export class ChatSession {
       if (request.callback_id === SNAPSHOT_HOOK) {
         const input = request.input ?? {};
         const path = editedPath(String(input.tool_name ?? ''), input.tool_input, this.cwd);
-        if (path && await this.edits.snapshot(path)) { this.emitEdits(this.edits.turns.length - 1); }
+        if (path) { await this.edits.snapshot(path); }
       }
     } finally {
       // An empty answer lets the tool run.
