@@ -1,0 +1,22 @@
+{
+  "name": "code-designer-studio-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The workbench's local host: integrated terminals (a pseudo-terminal per tab over a WebSocket) and, in production, the built web app.",
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc -p ."
+  },
+  "engines": { "node": ">=23.6" },
+  "dependencies": {
+    "@lydell/node-pty": "1.1.0",
+    "ws": "8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "@types/ws": "8.5.13",
+    "typescript": "5.8.3"
+  }
+}
