@@ -1,6 +1,7 @@
 // Agents, skills and instruction files, as Claude Code reads them, so what is made here is what the chat uses:
 //   agents        ~/.claude/agents/<name>.md            <folder>/.claude/agents/<name>.md
 //   skills        ~/.claude/skills/<name>/SKILL.md      <folder>/.claude/skills/<name>/SKILL.md
+//   commands      ~/.claude/commands/<name>.md          <folder>/.claude/commands/<name>.md   (/name in the chat)
 //   instructions  ~/.claude/CLAUDE.md                   <folder>/CLAUDE.md, <folder>/.claude/CLAUDE.md
 // Agents and skills are Markdown with YAML front matter (name, description, ...).
 
@@ -12,7 +13,7 @@ import { join } from 'node:path';
 export type Scope = 'user' | 'project';
 
 export interface Customization {
-  kind: 'agent' | 'skill' | 'instructions';
+  kind: 'agent' | 'skill' | 'command' | 'instructions';
   scope: Scope;
   name: string;
   description: string;
@@ -69,12 +70,31 @@ async function skillsIn(dir: string, scope: Scope): Promise<Customization[]> {
   return found.filter((c): c is NonNullable<typeof c> => c !== null);
 }
 
+/** Custom slash commands: <name>.md in commands/, and one folder deep (commands/<group>/<name>.md). */
+async function commandsIn(dir: string, scope: Scope): Promise<Customization[]> {
+  const out: Customization[] = [];
+  const scan = async (folder: string, depth: number) => {
+    let entries;
+    try { entries = await readdir(folder, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const path = join(folder, e.name);
+      if (e.isDirectory() && depth === 0 && !e.name.startsWith('.')) { await scan(path, 1); }
+      else if (e.isFile() && e.name.endsWith('.md')) {
+        const fm = frontMatter(await readFile(path, 'utf8').catch(() => ''));
+        out.push({ kind: 'command', scope, name: e.name.replace(/\.md$/, ''), description: fm.description ?? '', path });
+      }
+    }
+  };
+  await scan(dir, 0);
+  return out;
+}
+
 export async function listCustomizations(cwd: string | null): Promise<Customization[]> {
   const out: Customization[] = [];
   for (const scope of ['user', 'project'] as Scope[]) {
     const root = roots(scope, cwd);
     if (!root) { continue; }
-    out.push(...await agentsIn(join(root, 'agents'), scope), ...await skillsIn(join(root, 'skills'), scope));
+    out.push(...await agentsIn(join(root, 'agents'), scope), ...await skillsIn(join(root, 'skills'), scope), ...await commandsIn(join(root, 'commands'), scope));
   }
   const instructions: Array<[Scope, string, string]> = [['user', join(homedir(), '.claude', 'CLAUDE.md'), 'Your instructions (every folder)']];
   if (cwd) {
@@ -98,6 +118,11 @@ export function agentTemplate(name: string, description: string): string {
     + 'You are a specialist for this task. Describe here what the agent does, how it works and what it returns.\n';
 }
 
+export function commandTemplate(description: string): string {
+  return `---\ndescription: ${yamlString(description)}\nargument-hint: [what to work on]\n---\n\n`
+    + 'Write the prompt this command sends. $ARGUMENTS is replaced by what follows the command.\n';
+}
+
 export function skillTemplate(name: string, description: string): string {
   const title = name.split('-').map(w => w[0]?.toUpperCase() + w.slice(1)).join(' ');
   return `---\nname: ${name}\ndescription: ${yamlString(description)}\n---\n\n# ${title}\n\n`
@@ -119,6 +144,9 @@ export async function createCustomization(kind: Customization['kind'], scope: Sc
     if (kind === 'agent') {
       path = join(root, 'agents', `${name}.md`);
       content = agentTemplate(name, description.trim());
+    } else if (kind === 'command') {
+      path = join(root, 'commands', `${name}.md`);
+      content = commandTemplate(description.trim());
     } else {
       path = join(root, 'skills', name, 'SKILL.md');
       content = skillTemplate(name, description.trim());

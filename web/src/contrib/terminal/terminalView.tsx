@@ -4,7 +4,7 @@
 import { useEffect, useRef } from 'react';
 import '@xterm/xterm/css/xterm.css';
 import { Codicon } from '../../base/Codicon';
-import { registerCommand } from '../../platform/commands';
+import { executeCommand, registerCommand } from '../../platform/commands';
 import { registerMenuItem, registerView, registerViewContainer } from '../../platform/contributions';
 import { showContextMenu } from '../../platform/contextMenu';
 import { registerKeybinding } from '../../platform/keybindings';
@@ -28,7 +28,19 @@ function TerminalHost({ id }: { id: number }) {
     observer.observe(el);
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [id]);
-  return <div className="terminal-host" ref={host} onPointerDown={() => focusTerminal(id)} />;
+  const menu = (e: React.MouseEvent) => {
+    const term = terminals().find(t => t.id === id)?.term;
+    const selection = term?.getSelection() ?? '';
+    showContextMenu(e, [
+      { label: 'Copy', disabled: !selection, run: () => void navigator.clipboard?.writeText(selection) },
+      { label: 'Paste', run: () => void navigator.clipboard?.readText().then(text => term?.paste(text)) },
+      null,
+      { label: 'Ask Claude about Selection', disabled: !selection, run: () => void executeCommand('chat.terminal.askAboutSelection', selection) },
+      null,
+      { label: 'Clear', run: () => clearTerminal(id) },
+    ]);
+  };
+  return <div className="terminal-host" ref={host} onPointerDown={() => focusTerminal(id)} onContextMenu={menu} />;
 }
 
 function TerminalView() {

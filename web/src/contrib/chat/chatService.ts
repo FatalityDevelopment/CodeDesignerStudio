@@ -14,11 +14,66 @@ export type ChatItem =
   | { kind: 'thinking'; id: string; text: string; parent: string | null }
   | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error'; result?: string; parent: string | null }
   | { kind: 'permission'; id: string; toolName: string; input: unknown; status: 'pending' | 'allowed' | 'denied' }
-  | { kind: 'result'; id: string; isError: boolean; text?: string; costUsd?: number; durationMs?: number; turns?: number }
+  | {
+    kind: 'result'; id: string; isError: boolean; text?: string; costUsd?: number; durationMs?: number; turns?: number;
+    inputTokens?: number; outputTokens?: number;
+  }
+  | { kind: 'hook'; id: string; event: string; name: string; status: 'running' | 'done' | 'error'; output?: string }
+  | {
+    kind: 'edits'; id: string; turn: number; userItemId: string;
+    files: Array<{ path: string; status: 'changed' | 'kept' | 'undone'; created: boolean }>;
+  }
   | { kind: 'notice'; id: string; level: 'info' | 'error'; text: string };
 
 export interface ChatSummary { id: string; title: string; updated: number }
-export interface ChatState { id: string; title: string; busy: boolean; model: string | null; mcpServers?: Array<{ name: string; status: string }> }
+export interface ChatState {
+  id: string; title: string; busy: boolean; model: string | null;
+  mcpServers?: Array<{ name: string; status: string }>;
+  /** The tools Claude Code offers in this chat, as its start-up report lists them. */
+  tools?: string[];
+}
+
+/** Something attached to the next message: a file, the editor's selection, or a pasted image. */
+export interface Attachment {
+  kind: 'file' | 'selection' | 'image';
+  path: string;
+  label: string;
+  /** For a selection: its lines and text. */
+  lines?: [number, number];
+  text?: string;
+  language?: string;
+}
+
+export const attachments = signal<Attachment[]>([]);
+
+export function attach(a: Attachment): void {
+  attachments.update(list => [...list.filter(x => !(x.kind === a.kind && x.path === a.path && x.text === a.text)), a]);
+}
+
+export function detach(a: Attachment): void {
+  attachments.update(list => list.filter(x => x !== a));
+}
+
+/** Saves a pasted image where Claude can read it. */
+export async function uploadImage(blob: Blob): Promise<string> {
+  const res = await fetch('/api/chat/attachment', { method: 'POST', body: blob, headers: { 'Content-Type': blob.type } });
+  const body = await res.json();
+  if (!res.ok) { throw new Error(body.error ?? 'The image could not be attached.'); }
+  return body.path as string;
+}
+
+/** The message as sent: the text, then what is attached, said so Claude reads it. */
+export function composeMessage(text: string, attached: Attachment[]): string {
+  if (!attached.length) { return text; }
+  const parts = [text];
+  const files = attached.filter(a => a.kind === 'file' || a.kind === 'image').map(a => a.path);
+  if (files.length) { parts.push(`Attached (read these): ${files.join(', ')}`); }
+  for (const a of attached.filter(x => x.kind === 'selection')) {
+    const fence = a.text?.includes('```') ? '````' : '```';
+    parts.push(`Selected in ${a.path}${a.lines ? ` (lines ${a.lines[0]}-${a.lines[1]})` : ''}:\n${fence}${a.language ?? ''}\n${a.text ?? ''}\n${fence}`);
+  }
+  return parts.join('\n\n');
+}
 
 export const items = signal<ChatItem[]>([]);
 export const chatState = signal<ChatState | null>(null);
@@ -94,6 +149,7 @@ export function chatOptions() {
     effort: getSetting<string>('chat.claude.effort'),
     permissionMode: getSetting<string>('chat.claude.permissionMode'),
     agent: getSetting<string>('chat.claude.agent') || null,
+    disallowedTools: getSetting<string[]>('chat.disabledTools'),
     claudePath: getSetting<string>('chat.claude.path') || null,
     mcpServers,
   };
@@ -107,6 +163,20 @@ function post(message: object): boolean {
 
 export function sendMessage(text: string): boolean {
   return post({ type: 'send', text, options: chatOptions() });
+}
+
+/** Review of a turn's changed files: keep or undo one (or all, without a path). */
+export function keepEdits(turn: number, path?: string): void { post({ type: 'keep', turn, path }); }
+export function undoEdits(turn: number, path?: string): void { post({ type: 'undo', turn, path }); }
+/** Puts every file Claude changed since a message back as it was before it. */
+export function restoreTo(userItemId: string): void { post({ type: 'restore', id: userItemId }); }
+
+/** A file's content before a turn changed it (null: Claude created the file). */
+export async function originalContent(chatId: string, turn: number, path: string): Promise<string | null> {
+  const res = await fetch(`/api/chat/original?${new URLSearchParams({ id: chatId, turn: String(turn), path })}`);
+  const body = await res.json();
+  if (!res.ok) { throw new Error(body.error ?? 'The earlier content is not known.'); }
+  return body.original as string | null;
 }
 
 export function interrupt(): void {

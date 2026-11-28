@@ -13,6 +13,7 @@ import { userDataDir } from '../files.ts';
 import { anthropicKey } from './accounts.ts';
 import { findClaudeCli } from './claudeCli.ts';
 import { Transcript, type ChatItem } from './transcript.ts';
+import { EDIT_TOOLS, EditTracker, editedPath } from './edits.ts';
 
 export interface McpServer { command: string; args: string[] }
 
@@ -26,15 +27,18 @@ export interface ChatOptions {
   permissionMode: 'ask' | 'acceptEdits' | 'auto' | 'plan';
   /** A Claude Code agent to run the conversation as (its name), or none. */
   agent: string | null;
+  /** Tools Claude may not use in this chat (built-in or mcp__server__tool names). */
+  disallowedTools: string[];
   claudePath: string | null;
   mcpServers: Record<string, McpServer>;
 }
 
 export const DEFAULT_OPTIONS: ChatOptions = {
-  cwd: null, auth: 'subscription', model: 'default', effort: 'default', permissionMode: 'ask', agent: null, claudePath: null, mcpServers: {},
+  cwd: null, auth: 'subscription', model: 'default', effort: 'default', permissionMode: 'ask', agent: null, disallowedTools: [], claudePath: null, mcpServers: {},
 };
 
 const ID = /^[a-z0-9-]{8,64}$/;
+const SNAPSHOT_HOOK = 'cds-snapshot';
 const chatsDir = () => join(userDataDir(), 'chats');
 
 export interface ChatSummary { id: string; title: string; updated: number }
@@ -47,11 +51,14 @@ export function claudeArgs(options: ChatOptions, resume: string | null): string[
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     // Approvals come to us over the control channel.
     '--permission-prompt-tool', 'stdio',
+    // Hooks the user configured show in the chat as they run.
+    '--include-hook-events',
   ];
   if (options.permissionMode !== 'ask') { args.push('--permission-mode', options.permissionMode); }
   if (options.model && options.model !== 'default') { args.push('--model', options.model); }
   if (options.effort && options.effort !== 'default') { args.push('--effort', options.effort); }
   if (options.agent) { args.push('--agent', options.agent); }
+  if (options.disallowedTools.length) { args.push('--disallowedTools', ...options.disallowedTools); }
   if (Object.keys(options.mcpServers).length) { args.push('--mcp-config', JSON.stringify({ mcpServers: options.mcpServers })); }
   if (resume) { args.push('--resume', resume); }
   return args;
@@ -76,6 +83,8 @@ export class ChatSession {
   private readonly alwaysAllow = new Set<string>();
   private stderr = '';
   private requestCounter = 0;
+  readonly edits = new EditTracker();
+  private cwd: string | null = null;
 
   constructor(id: string, saved?: Saved) {
     this.id = id;
@@ -93,7 +102,7 @@ export class ChatSession {
   }
 
   private state() {
-    return { id: this.id, title: this.title, busy: this.busy, model: this.transcript.model, mcpServers: this.transcript.mcpServers };
+    return { id: this.id, title: this.title, busy: this.busy, model: this.transcript.model, mcpServers: this.transcript.mcpServers, tools: this.transcript.tools };
   }
 
   private broadcast(message: object): void {
@@ -139,6 +148,7 @@ export class ChatSession {
       delete env.ANTHROPIC_AUTH_TOKEN;
     }
     const cwd = options.cwd && existsSync(options.cwd) ? options.cwd : process.env.USERPROFILE ?? process.env.HOME ?? '.';
+    this.cwd = cwd;
     let proc: ChildProcessWithoutNullStreams;
     try {
       proc = spawn(path, claudeArgs(options, this.transcript.sessionId), { cwd, env, windowsHide: true });
@@ -174,7 +184,11 @@ export class ChatSession {
         this.setBusy(false);
       }
     });
-    this.write({ type: 'control_request', request_id: this.requestId(), request: { subtype: 'initialize', hooks: null } });
+    // A PreToolUse hook on file edits saves each file before Claude changes it, for review and checkpoints.
+    this.write({
+      type: 'control_request', request_id: this.requestId(),
+      request: { subtype: 'initialize', hooks: { PreToolUse: [{ matcher: [...EDIT_TOOLS].join('|'), hookCallbackIds: [SNAPSHOT_HOOK] }] } },
+    });
     return true;
   }
 
@@ -185,7 +199,15 @@ export class ChatSession {
   private handle(line: Record<string, any>): void {
     if (line.type === 'control_request') { this.controlRequest(line.request_id, line.request ?? {}); return; }
     if (line.type === 'control_response' || line.type === 'control_cancel_request') { return; }
-    this.emit(this.transcript.ingest(line));
+    const changed = this.transcript.ingest(line);
+    this.emit(changed);
+    // Failing a hook callback, the edit is noticed in the stream, before Claude Code runs the tool.
+    for (const item of changed) {
+      if (item.kind !== 'tool' || !EDIT_TOOLS.has(item.name)) { continue; }
+      const path = editedPath(item.name, item.input, this.cwd);
+      if (path && item.status === 'running') { void this.edits.snapshot(path); }
+      if (item.status !== 'running') { this.emitEdits(this.edits.turns.length - 1); }
+    }
     if (line.type === 'system' && line.subtype === 'init') { this.broadcast({ type: 'state', state: this.state() }); }
     if (line.type === 'result') {
       this.updated = Date.now();
@@ -199,6 +221,7 @@ export class ChatSession {
   }
 
   private controlRequest(requestId: string, request: Record<string, any>): void {
+    if (request.subtype === 'hook_callback') { void this.hookCallback(requestId, request); return; }
     if (request.subtype !== 'can_use_tool') {
       this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error: `Unsupported request: ${request.subtype}` } });
       return;
@@ -210,6 +233,48 @@ export class ChatSession {
       return;
     }
     this.emit([this.transcript.upsert({ kind: 'permission', id: requestId, toolName, input, status: 'pending' })]);
+  }
+
+  private async hookCallback(requestId: string, request: Record<string, any>): Promise<void> {
+    try {
+      if (request.callback_id === SNAPSHOT_HOOK) {
+        const input = request.input ?? {};
+        const path = editedPath(String(input.tool_name ?? ''), input.tool_input, this.cwd);
+        if (path && await this.edits.snapshot(path)) { this.emitEdits(this.edits.turns.length - 1); }
+      }
+    } finally {
+      // An empty answer lets the tool run.
+      this.respond(requestId, {});
+    }
+  }
+
+  /** The changed-files card of a turn. */
+  emitEdits(turn: number): void {
+    const t = this.edits.turns[turn];
+    if (!t || !t.files.size) { return; }
+    this.emit([this.transcript.upsert({ kind: 'edits', id: `edits:${t.userItemId}`, turn, userItemId: t.userItemId, files: this.edits.summary(turn) })]);
+  }
+
+  async keep(turn: number, path: string | null): Promise<void> {
+    for (const f of this.edits.summary(turn)) { if (!path || f.path === path) { this.edits.keep(turn, f.path); } }
+    this.emitEdits(turn);
+  }
+
+  async undo(turn: number, path: string | null): Promise<void> {
+    for (const f of this.edits.summary(turn)) { if ((!path || f.path === path) && f.status !== 'undone') { await this.edits.undo(turn, f.path); } }
+    this.emitEdits(turn);
+  }
+
+  /** Restores the files to before a message: every change since, in any turn. */
+  async restore(userItemId: string): Promise<void> {
+    const restored = await this.edits.restoreTo(userItemId);
+    this.edits.turns.forEach((_, i) => this.emitEdits(i));
+    this.notice('info', restored.length ? `Restored ${restored.length} file${restored.length === 1 ? '' : 's'} to before that message.` : 'No files had changed since that message.');
+  }
+
+  /** The content a file had before a turn changed it, for the diff (undefined: not known here). */
+  original(turn: number, path: string): string | null | undefined {
+    return this.edits.find(turn, path)?.original;
   }
 
   /** The user's answer to an approval request. */
@@ -230,7 +295,9 @@ export class ChatSession {
     if (this.title === 'New Chat') {
       this.title = text.replace(/\s+/g, ' ').trim().slice(0, 60) || 'New Chat';
     }
-    this.emit([this.transcript.upsert({ kind: 'user', id: this.transcript.nextId('user'), text })]);
+    const userItem = this.transcript.upsert({ kind: 'user', id: this.transcript.nextId('user'), text });
+    this.edits.startTurn(userItem.id);
+    this.emit([userItem]);
     this.setBusy(true);
     if (!(await this.start(options))) { this.setBusy(false); void this.save(); return; }
     this.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: this.transcript.sessionId ?? '' });
@@ -316,6 +383,7 @@ export function parseOptions(raw: unknown): ChatOptions {
     effort: text(o.effort, 'default'),
     permissionMode: (['ask', 'acceptEdits', 'auto', 'plan'] as const).includes(o.permissionMode as never) ? o.permissionMode! : 'ask',
     agent: typeof o.agent === 'string' && /^[\w-]{1,64}$/.test(o.agent) ? o.agent : null,
+    disallowedTools: Array.isArray(o.disallowedTools) ? o.disallowedTools.filter((t): t is string => typeof t === 'string' && /^[\w.:*()-]{1,128}$/.test(t)) : [],
     claudePath: typeof o.claudePath === 'string' && o.claudePath ? o.claudePath : null,
     mcpServers,
   };

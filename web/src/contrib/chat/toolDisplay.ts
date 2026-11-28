@@ -62,3 +62,24 @@ export function editDiff(input: unknown): Array<{ kind: '-' | '+'; text: string 
   if (typeof i.content === 'string') { return lines(i.content, '+'); }
   return null;
 }
+
+/** Groups tool names as VS Code's tools picker: built-in, then each MCP server's (mcp__server__tool). */
+export function groupTools(tools: string[]): Array<{ group: string; tools: Array<{ name: string; label: string }> }> {
+  const groups = new Map<string, Array<{ name: string; label: string }>>();
+  for (const name of tools) {
+    const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+    const group = mcp ? mcp[1] : 'Built-in';
+    if (!groups.has(group)) { groups.set(group, []); }
+    groups.get(group)!.push({ name, label: mcp ? mcp[2] : name });
+  }
+  return [...groups].map(([group, list]) => ({ group, tools: list })).sort((a, b) => (a.group === 'Built-in' ? -1 : b.group === 'Built-in' ? 1 : a.group.localeCompare(b.group)));
+}
+
+/** The user messages after which Claude changed files (a restore point each), from the edits cards. */
+export function restorePoints(list: ReadonlyArray<{ kind: string; userItemId?: string; files?: Array<{ status: string }> }>): Set<string> {
+  const points = new Set<string>();
+  for (const item of list) {
+    if (item.kind === 'edits' && item.userItemId && item.files?.some(f => f.status === 'changed' || f.status === 'kept')) { points.add(item.userItemId); }
+  }
+  return points;
+}
