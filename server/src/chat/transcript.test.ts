@@ -35,7 +35,7 @@ test('a tool call shows while running, gets its input, then its result', () => {
   assert.deepEqual(t.get('tu1'), { kind: 'tool', id: 'tu1', name: 'Bash', input: {}, status: 'running', parent: null });
   t.ingest({ type: 'assistant', message: { id: 'm3', content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'ls' } }] } });
   t.ingest({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: [{ type: 'text', text: 'a.txt' }] }] } });
-  assert.deepEqual(t.get('tu1'), { kind: 'tool', id: 'tu1', name: 'Bash', input: { command: 'ls' }, status: 'done', result: 'a.txt', parent: null });
+  assert.deepEqual(t.get('tu1'), { kind: 'tool', id: 'tu1', name: 'Bash', input: { command: 'ls' }, status: 'done', result: 'a.txt', parent: null, resultTokens: 2 });
 });
 
 test('failed tools are errors, and long results are cut', () => {
@@ -94,4 +94,36 @@ test('init lists the chat\'s tools', () => {
   const t = new Transcript();
   t.ingest({ type: 'system', subtype: 'init', tools: ['Bash', 'Edit', 'mcp__filmcraft__render'] });
   assert.deepEqual(t.tools, ['Bash', 'Edit', 'mcp__filmcraft__render']);
+});
+
+test('the turn result splits input into uncached, cache read and cache write, with the context size and window', () => {
+  const t = new Transcript();
+  t.ingest({ type: 'assistant', message: { id: 'a1', usage: { input_tokens: 5, cache_read_input_tokens: 9000, cache_creation_input_tokens: 1000, output_tokens: 200 }, content: [] } });
+  // A subagent's requests do not fill the main context.
+  t.ingest({ type: 'assistant', parent_tool_use_id: 'task', message: { id: 's1', usage: { input_tokens: 50000, output_tokens: 1 }, content: [] } });
+  t.ingest({
+    type: 'result', is_error: false,
+    usage: { input_tokens: 15, cache_read_input_tokens: 18000, cache_creation_input_tokens: 1000, output_tokens: 300 },
+    modelUsage: {
+      'claude-opus-5-5': { inputTokens: 15, cacheReadInputTokens: 18000, cacheCreationInputTokens: 1000, outputTokens: 300, costUSD: 0.05, contextWindow: 200000 },
+      'claude-haiku-5-5': { inputTokens: 50000, outputTokens: 1, costUSD: 0.01, contextWindow: 200000 },
+    },
+  });
+  const r = t.items.at(-1) as Record<string, unknown>;
+  assert.equal(r.uncachedTokens, 15);
+  assert.equal(r.cacheReadTokens, 18000);
+  assert.equal(r.cacheWriteTokens, 1000);
+  assert.equal(r.contextTokens, 10205);
+  assert.equal(r.contextWindow, 200000);
+  assert.deepEqual(r.models, [
+    { model: 'claude-opus-5-5', inputTokens: 19015, outputTokens: 300, costUsd: 0.05 },
+    { model: 'claude-haiku-5-5', inputTokens: 50000, outputTokens: 1, costUsd: 0.01 },
+  ]);
+});
+
+test('a tool result counts the tokens of all of it, even when cut for the panel', () => {
+  const t = new Transcript();
+  t.ingest({ type: 'assistant', message: { id: 'm9', content: [{ type: 'tool_use', id: 'big', name: 'mcp__ps2__dump', input: {} }] } });
+  t.ingest({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'big', content: 'x'.repeat(MAX_RESULT_CHARS * 2) }] } });
+  assert.equal((t.get('big') as { resultTokens: number }).resultTokens, MAX_RESULT_CHARS / 2);
 });

@@ -11,6 +11,7 @@
 //   GET  /api/mcp/servers                    Claude Code's MCP servers;  POST /api/mcp/check, …/add, …/remove
 //   POST /api/chat/attachment                a pasted image, saved for Claude to read
 //   GET  /api/chat/original?id=&turn=&path=  a file's content before a turn changed it (for the diff)
+//   POST /api/chat/usage?id=                 {options}: what fills the chat's context, and session usage
 //   GET  /api/chats                          saved chats, newest first
 //   POST /api/chats/delete?id=
 //   WS   /api/chat?id=                       one chat: snapshot, then items and state as they change;
@@ -192,6 +193,14 @@ export async function handleChatRoutes(req: IncomingMessage, res: ServerResponse
         const original = (await chatSession(id)).original(Number(q.get('turn')), String(q.get('path') ?? ''));
         if (original === undefined) { json(res, 404, { error: 'The content before this change is no longer known (the server restarted).' }); return true; }
         json(res, 200, { original });
+        return true;
+      }
+      case 'POST /api/chat/usage': {
+        const id = url.searchParams.get('id');
+        if (!isChatId(id)) { json(res, 400, { error: 'bad chat id' }); return true; }
+        const b = await readJson(req);
+        try { json(res, 200, await (await chatSession(id)).usage(parseOptions(b.options))); }
+        catch (err) { json(res, 503, { error: (err as Error).message }); }
         return true;
       }
       case 'GET /api/chats':

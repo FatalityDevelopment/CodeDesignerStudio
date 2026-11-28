@@ -13,6 +13,7 @@ import { askAboutCode, askAboutTerminalText, attachSelection, CODE_ACTIONS, inli
 import { activeCode } from '../files/files';
 import { loadMonaco } from '../files/textFiles';
 import { ChatView } from './chatView';
+import { activateUsage } from './usageEditor';
 
 function when(ms: number): string {
   const minutes = Math.round((Date.now() - ms) / 60_000);
@@ -75,6 +76,7 @@ export function activateChat(): void {
     actions: [
       { command: 'workbench.action.chat.newChat', icon: 'add', title: 'New Chat' },
       { command: 'workbench.action.chat.history', icon: 'history', title: 'Show Chats...' },
+      { command: 'workbench.action.chat.usage', icon: 'dashboard', title: 'Token Usage' },
       { command: 'workbench.action.chat.customizations', icon: 'hubot', title: 'Agents & Skills' },
       { command: 'workbench.mcp.listServer', icon: 'plug', title: 'MCP Servers' },
       { command: 'workbench.action.openAccounts', icon: 'account', title: 'Accounts' },
@@ -129,6 +131,7 @@ export function activateChat(): void {
   });
   registerKeybinding({ key: 'ctrl+alt+i', command: 'workbench.action.chat.open' });
   activateChatDiff();
+  activateUsage();
   void loadMonaco().then(addEditorActions).catch(() => {});
 }
 

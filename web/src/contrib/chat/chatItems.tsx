@@ -16,6 +16,8 @@ import { newTerminal } from '../terminal/terminalView';
 import { activeChatId, answerPermission, keepEdits, restoreTo, undoEdits, type ChatItem } from './chatService';
 import { openChatDiff } from './chatDiff';
 import { describeTool, editDiff, permissionQuestion } from './toolDisplay';
+import { formatTokens } from './usage';
+import { openUsage } from './usageEditor';
 
 const SHELL_LANGUAGES = new Set(['', 'sh', 'bash', 'shell', 'powershell', 'ps1', 'pwsh', 'cmd', 'bat', 'console']);
 
@@ -115,6 +117,9 @@ function ToolCard({ item }: { item: Extract<ChatItem, { kind: 'tool' }> }) {
         <Codicon name={d.icon} />
         <span className="chat-tool-verb">{d.verb}</span>
         {d.target && <code className="chat-tool-target" title={d.target}>{d.target}</code>}
+        {!!item.resultTokens && item.resultTokens >= 50 && (
+          <span className={`chat-tool-tokens${item.resultTokens >= 10_000 ? ' large' : ''}`} title="About how many tokens the result added to the context">≈{formatTokens(item.resultTokens)}</span>
+        )}
         <Codicon name={status} className="chat-tool-status" />
       </button>
       {d.path && (item.name !== 'Read' || open) && (
@@ -247,10 +252,6 @@ function ErrorNotice({ text }: { text: string }) {
   );
 }
 
-function compact(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
-}
-
 /** Claude Code prints a failed turn's error as text too; the error notice right after it says the same. */
 export function repeatsNextError(item: ChatItem, next: ChatItem | undefined): boolean {
   return item.kind === 'text' && next?.kind === 'result' && next.isError && next.text?.trim() === item.text.trim();
@@ -270,12 +271,22 @@ export function Item({ item, changedUserItems }: { item: ChatItem; changedUserIt
       : <div className="chat-notice info"><Codicon name="info" /><span>{item.text}</span></div>;
     case 'result': {
       if (item.isError) { return <ErrorNotice text={item.text ?? 'The request failed.'} />; }
+      const cached = item.inputTokens && item.cacheReadTokens ? ` (${Math.round((item.cacheReadTokens / item.inputTokens) * 100)}% cached)` : '';
       const parts = [
         item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : '',
-        item.inputTokens !== undefined ? `${compact(item.inputTokens)} in · ${compact(item.outputTokens ?? 0)} out` : '',
+        item.inputTokens !== undefined ? `${formatTokens(item.inputTokens)} in${cached} · ${formatTokens(item.outputTokens ?? 0)} out` : '',
+        item.contextTokens !== undefined ? `context ${formatTokens(item.contextTokens)}${item.contextWindow ? ` / ${formatTokens(item.contextWindow)}` : ''}` : '',
         getSetting<string>('chat.claude.account') === 'apiKey' && item.costUsd !== undefined ? `$${item.costUsd.toFixed(4)}` : '',
       ].filter(Boolean);
-      return <div className="chat-result" title="Time, tokens read (cache included) and written">{parts.join(' · ')}</div>;
+      const split = item.uncachedTokens !== undefined
+        ? `\nUncached ${item.uncachedTokens.toLocaleString()} · cache read ${(item.cacheReadTokens ?? 0).toLocaleString()} · cache write ${(item.cacheWriteTokens ?? 0).toLocaleString()}`
+        : '';
+      return (
+        <button className="chat-result" onClick={openUsage}
+          title={`This turn: time, tokens read (cache included) and written, and the context after it.${split}\nClick for Token Usage`}>
+          {parts.join(' · ')}
+        </button>
+      );
     }
   }
 }

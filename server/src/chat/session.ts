@@ -14,6 +14,7 @@ import { anthropicKey } from './accounts.ts';
 import { findClaudeCli } from './claudeCli.ts';
 import { Transcript, type ChatItem } from './transcript.ts';
 import { EDIT_TOOLS, EditTracker, editedPath } from './edits.ts';
+import { parseContextUsage, parseUsage, type ContextUsage, type SessionUsage } from './usage.ts';
 
 export interface McpServer { command: string; args: string[] }
 
@@ -83,6 +84,8 @@ export class ChatSession {
   private readonly alwaysAllow = new Set<string>();
   private stderr = '';
   private requestCounter = 0;
+  /** Our control requests waiting for Claude Code's answer. */
+  private readonly waiting = new Map<string, { resolve: (answer: Record<string, any>) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   readonly edits = new EditTracker();
   private cwd: string | null = null;
 
@@ -177,6 +180,8 @@ export class ChatSession {
     proc.on('exit', code => {
       if (this.proc !== proc) { return; }
       this.proc = null;
+      for (const w of this.waiting.values()) { clearTimeout(w.timer); w.reject(new Error('Claude Code stopped')); }
+      this.waiting.clear();
       this.running = null;
       if (this.busy) {
         const detail = this.stderr.trim().split('\n').slice(-3).join('\n');
@@ -198,7 +203,8 @@ export class ChatSession {
 
   private handle(line: Record<string, any>): void {
     if (line.type === 'control_request') { this.controlRequest(line.request_id, line.request ?? {}); return; }
-    if (line.type === 'control_response' || line.type === 'control_cancel_request') { return; }
+    if (line.type === 'control_response') { this.answered(line.response ?? {}); return; }
+    if (line.type === 'control_cancel_request') { return; }
     const changed = this.transcript.ingest(line);
     this.emit(changed);
     // Failing a hook callback, the edit is noticed in the stream, before Claude Code runs the tool.
@@ -214,6 +220,41 @@ export class ChatSession {
       this.setBusy(false);
       void this.save();
     }
+  }
+
+  private answered(response: Record<string, any>): void {
+    const w = this.waiting.get(response.request_id);
+    if (!w) { return; }
+    this.waiting.delete(response.request_id);
+    clearTimeout(w.timer);
+    if (response.subtype === 'error') { w.reject(new Error(String(response.error ?? 'Claude Code refused the request'))); }
+    else { w.resolve(response.response ?? {}); }
+  }
+
+  /** Asks the running Claude Code something over the control channel. */
+  private query(request: Record<string, unknown>, timeoutMs = 30_000): Promise<Record<string, any>> {
+    if (!this.proc) { return Promise.reject(new Error('Claude Code is not running')); }
+    const id = this.requestId();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error('Claude Code did not answer')); }, timeoutMs);
+      this.waiting.set(id, { resolve, reject, timer });
+      this.write({ type: 'control_request', request_id: id, request });
+    });
+  }
+
+  /**
+   * What fills this chat's context and what the session has used, as /context and /usage show them. Starts
+   * Claude Code for the chat (resuming it) when it is not running; a running turn is asked as it is.
+   */
+  async usage(options: ChatOptions): Promise<{ context: ContextUsage; usage: SessionUsage }> {
+    if (!this.proc || (!this.busy && this.running !== JSON.stringify(options))) {
+      if (!(await this.start(options))) { throw new Error('Claude Code could not start'); }
+    }
+    const [context, usage] = await Promise.all([
+      this.query({ subtype: 'get_context_usage', detail: 'full' }),
+      this.query({ subtype: 'get_usage', skip_behaviors: true }),
+    ]);
+    return { context: parseContextUsage(context), usage: parseUsage(usage) };
   }
 
   private respond(requestId: string, response: object): void {
@@ -312,6 +353,8 @@ export class ChatSession {
     this.proc = null;
     this.running = null;
     if (proc) { proc.stdin.end(); proc.kill(); }
+    for (const w of this.waiting.values()) { clearTimeout(w.timer); w.reject(new Error('Claude Code stopped')); }
+    this.waiting.clear();
   }
 
   async save(): Promise<void> {
