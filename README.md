@@ -70,6 +70,11 @@ debugger and its memory regions.
   machine), Enable/Disable, and New Workspace. Install from Folder… adds a pack, and an installed pack can be
   uninstalled. A pack's script loads only once its console is used (an emulator for it connects, one of its
   workspaces opens, or a file it handles opens).
+- **Installing emulators:** the emulator catalog (`catalog/catalog.json`, plus any in `console.catalogs`) says
+  where each emulator is released. A pack's page has Install, Update and Uninstall, shows emulators found on this
+  machine (Use This), and Check for Emulator Updates marks consoles with a newer release. Downloads are checked
+  against their published SHA-256. Private releases (PX86) use the GitHub sign-in in Accounts (a saved token, or
+  the GitHub CLI's). Starting a workspace whose emulator is not set up offers to install it or point at it.
 - **Console workspaces:** one file per game, with an extension per console (`.cdps2`, `.cdn64`, `.cdsnes`,
   `.cdnes`, `.cdgba`, `.cdgbc`, `.cdgb`, `.cdnds`, `.cdps1`, `.cdgc`). Each holds how the emulator starts,
   the game, BIOS and firmware, the memory cards and other media, controller bindings, and the editors to open.

@@ -77,3 +77,45 @@ export function deactivate() {}
 `setPath`), `target` (`status`, `description`, `call(service, method, request)` for CDP) and `subscribe`.
 Everything registered through `api` is taken back when the pack is disabled, reinstalled or uninstalled, without a
 reload.
+
+## Installing emulators: the catalog
+
+Packs say *which* emulators run a console; the catalog says *where to get them*. Studio ships
+`catalog/catalog.json`, and the setting `console.catalogs` adds more catalogs (files or https URLs). A later
+entry replaces an earlier one with the same id, so a team can point Studio at its own builds.
+
+```json
+{
+  "emulators": [
+    {
+      "id": "px86",
+      "name": "PX86",
+      "consoles": ["ps2", "n64", "snes"],
+      "source": { "type": "github", "repo": "FatalityDevelopment/PX86", "asset": "*win*x64*.zip", "private": true },
+      "program": "PX86.exe",
+      "detect": ["%LOCALAPPDATA%\\Programs\\PX86\\PX86.exe"]
+    },
+    {
+      "id": "myemu",
+      "name": "My build",
+      "consoles": ["gba"],
+      "source": { "type": "url", "url": "https://example.com/myemu-1.2.zip", "version": "1.2.0", "sha256": "<64 hex digits>" },
+      "program": "myemu.exe"
+    }
+  ]
+}
+```
+
+- **`github`** installs the latest release's `.zip` (`asset` is a file-name pattern; without one, the Windows x64
+  zip). GitHub's SHA-256 of the file is checked when it has one. Private repositories need a GitHub sign-in:
+  Accounts → GitHub uses a saved token, or else the GitHub CLI's sign-in (`gh auth login`).
+- **`url`** installs one fixed download; its `sha256` is required and checked.
+- **`program`** is found anywhere in the unpacked zip.
+- **`detect`** lists usual install places (`%VARIABLES%` expand); Studio also looks in `PATH`.
+
+Installs go to `%APPDATA%\CodeDesignerStudio\emulators\<id>\<version>\`, unpacked into a fresh folder and only
+moved into place once checked; Update replaces the old version, Uninstall removes Studio's copy (never one you
+pointed at with Use Existing…). Downloads are never run by the installer: the emulator starts from a workspace.
+
+**For releases to install,** publish a GitHub release whose assets include a Windows `.zip` with the program in
+it (for Ps2Emulator: a name matching `*windows*.zip` with `ps2.exe` inside).

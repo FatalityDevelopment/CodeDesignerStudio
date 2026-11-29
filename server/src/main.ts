@@ -1,6 +1,6 @@
 // The workbench's local server: integrated terminals over WebSockets, the shell profiles, the file system
 // (files.ts), the AI chat (chat/: Claude Code sessions and the accounts), the emulator connection (console/:
-// the Console Debug Protocol), the console packs (packs/) and, once `npm run build` has run in
+// the Console Debug Protocol), the console packs (packs/), installing emulators (emulators/) and, once `npm run build` has run in
 // web/, the built workbench itself. Listens on loopback only.
 //
 //   node src/main.ts [--port 5181]
@@ -16,6 +16,7 @@ import { attachWatcher, handleFiles } from './files.ts';
 import { attachChat, handleChatRoutes } from './chat/routes.ts';
 import { attachConsoleEvents, attachConsoleFrames, handleConsoleRoutes } from './console/routes.ts';
 import { handlePackRoutes } from './packs/routes.ts';
+import { handleEmulatorRoutes } from './emulators/routes.ts';
 
 const DEV_PORT = 5180;
 const portArg = process.argv.indexOf('--port');
@@ -58,6 +59,7 @@ const server = createServer(async (req, res) => {
   if (path === '/api/health') { json(res, 200, { ok: true }); return; }
   if (path === '/api/terminal/profiles') { json(res, 200, profiles); return; }
   if (await handleFiles(req, res, url)) { return; }
+  if (await handleEmulatorRoutes(req, res, url)) { return; }
   if (await handleChatRoutes(req, res, url)) { return; }
   if (await handleConsoleRoutes(req, res, url)) { return; }
   if (await handlePackRoutes(req, res, url)) { return; }
