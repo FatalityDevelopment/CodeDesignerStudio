@@ -1,0 +1,104 @@
+// The consoles Studio knows, and the emulators that run them: contributed by console packs (contrib/packs), read
+// by everything console-shaped (New Console Workspace, the workspace editor, launching). Nothing here names a
+// console: a console exists because a pack says so.
+
+import { signal } from '../base/signals';
+import { toDisposable, type Disposable } from '../base/disposable';
+import { getSetting, updateSetting } from './configuration';
+
+export interface FirmwareSpec {
+  /** The name workspaces keep it under, and ${firmware:<name>} fills ("bios", "nvram"). */
+  name: string;
+  /** The file dialog's title. */
+  title: string;
+  optional?: boolean;
+  /** A setting holding the usual file, offered to new workspaces. */
+  setting?: string;
+}
+
+export interface EmulatorSpec {
+  id: string;
+  name: string;
+  description?: string;
+  /** The setting holding its path; without one the path lives in console.emulatorPaths. */
+  pathSetting?: string;
+  /** Its program's file names (to recognise it when the user points at one). */
+  programs?: string[];
+  /** Arguments a new workspace starts it with. Placeholders as in ConsoleWorkspace.emulator. */
+  args: string[];
+}
+
+export interface ConsoleInfo {
+  id: string;
+  name: string;
+  /** Game file extensions, without dots. */
+  games: string[];
+  firmware: FirmwareSpec[];
+  /** In order of preference. */
+  emulators: EmulatorSpec[];
+  /** The pack it came from. */
+  packId: string;
+}
+
+export interface ContributedLaunch {
+  name: string;
+  program: string;
+  args: string[];
+  cwd?: string;
+}
+
+const consoleList = signal<ConsoleInfo[]>([]);
+const launches = signal<ContributedLaunch[]>([]);
+
+export function registerConsole(info: ConsoleInfo): Disposable {
+  consoleList.update(list => [...list, info]);
+  return toDisposable(() => consoleList.update(list => list.filter(c => c !== info)));
+}
+
+/** The consoles of the enabled packs, by name. Reactive. */
+export function consoles(): ConsoleInfo[] {
+  return [...consoleList()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function consoleInfo(id: string): ConsoleInfo | undefined {
+  return consoleList().find(c => c.id === id);
+}
+
+export function registerLaunchConfigurations(list: ContributedLaunch[]): Disposable {
+  launches.update(all => [...all, ...list]);
+  return toDisposable(() => launches.update(all => all.filter(l => !list.includes(l))));
+}
+
+/** The launch configurations the enabled packs bring. */
+export function contributedLaunchConfigurations(): ContributedLaunch[] {
+  return launches();
+}
+
+/** An emulator by id, from any console (PX86 runs many). */
+export function emulatorSpec(id: string): EmulatorSpec | undefined {
+  for (const c of consoleList()) {
+    const e = c.emulators.find(x => x.id === id);
+    if (e) { return e; }
+  }
+  return undefined;
+}
+
+/** Where an emulator is on this machine, or '' when not set. Reactive. */
+export function emulatorPath(id: string): string {
+  const spec = emulatorSpec(id);
+  if (spec?.pathSetting) { return getSetting<string>(spec.pathSetting) ?? ''; }
+  return getSetting<Record<string, string>>('console.emulatorPaths')?.[id] ?? '';
+}
+
+export async function setEmulatorPath(id: string, path: string | undefined): Promise<void> {
+  const spec = emulatorSpec(id);
+  if (spec?.pathSetting) { await updateSetting(spec.pathSetting, path || undefined); return; }
+  const paths = { ...(getSetting<Record<string, string>>('console.emulatorPaths') ?? {}) };
+  if (path) { paths[id] = path; } else { delete paths[id]; }
+  await updateSetting('console.emulatorPaths', Object.keys(paths).length ? paths : undefined);
+}
+
+/** Fills ${emulator:<id>} with that emulator's path. */
+export function fillEmulatorPaths(text: string): string {
+  return text.replace(/\$\{emulator:([\w-]+)\}/g, (_, id: string) => emulatorPath(id));
+}

@@ -3,6 +3,7 @@
 
 import { executeCommand } from '../../platform/commands';
 import { getSetting } from '../../platform/configuration';
+import { consoleInfo, consoles, emulatorPath, setEmulatorPath, type ConsoleInfo, type EmulatorSpec } from '../../platform/consoles';
 import { confirm } from '../../platform/dialogs';
 import { showFileDialog } from '../../platform/fileDialog';
 import { fs, joinPath } from '../../platform/fileSystem';
@@ -13,7 +14,7 @@ import { openFile } from '../files/files';
 import { workspaceFolder } from '../files/workspace';
 import { cdp, description, launch, refreshDescription, type TargetStatus } from './consoleService';
 import {
-  activeWorkspace, CONSOLES, fromWorkspacePath, newWorkspace, readWorkspace, setActiveWorkspace, toWorkspacePath,
+  activeWorkspace, fromWorkspacePath, newWorkspace, readWorkspace, setActiveWorkspace, toWorkspacePath,
   workspaceExtension, workspaceLaunch, writeWorkspace, type ConsoleWorkspace,
 } from './consoleWorkspace';
 import { LAYOUT_EDITORS } from './workspaceEditor';
@@ -22,16 +23,33 @@ async function exists(path: string): Promise<boolean> {
   return fs.stat(path).then(() => true, () => false);
 }
 
-/** New Console Workspace: a console, a name, the game and firmware; written beside the project and opened. */
-export async function createWorkspace(): Promise<void> {
-  const connectedConsole = description()?.system.id;
+/** Which of a console's emulators a new workspace uses: the only one, else asked (those set up first). */
+async function pickEmulator(info_: ConsoleInfo): Promise<EmulatorSpec | undefined | null> {
+  if (info_.emulators.length <= 1) { return info_.emulators[0]; }
+  const ready = (e: EmulatorSpec) => !!emulatorPath(e.id);
   const picked = await showQuickPick(
-    [...CONSOLES].sort((a, b) => (a.id === connectedConsole ? -1 : b.id === connectedConsole ? 1 : 0))
-      .map(c => ({ label: c.name, description: workspaceExtension(c.id), data: c })),
-    'Which console is this workspace for?',
+    [...info_.emulators].sort((a, b) => Number(ready(b)) - Number(ready(a)))
+      .map(e => ({ label: e.name, description: ready(e) ? emulatorPath(e.id) : 'not set up yet', detail: e.description, data: e })),
+    `Which emulator runs this ${info_.name} workspace?`,
   );
-  if (!picked) { return; }
-  const info_ = picked.data as typeof CONSOLES[number];
+  return picked ? picked.data as EmulatorSpec : null;
+}
+
+/** New Console Workspace: a console, a name, the game and firmware; written beside the project and opened. */
+export async function createWorkspace(consoleId?: string): Promise<void> {
+  const connectedConsole = description()?.system.id;
+  let info_ = consoleId ? consoleInfo(consoleId) : undefined;
+  if (!info_) {
+    const list = consoles();
+    if (!list.length) { warn('No console packs are enabled: turn one on in the Consoles view.'); return; }
+    const picked = await showQuickPick(
+      [...list].sort((a, b) => (a.id === connectedConsole ? -1 : b.id === connectedConsole ? 1 : 0))
+        .map(c => ({ label: c.name, description: workspaceExtension(c.id), data: c })),
+      'Which console is this workspace for?',
+    );
+    if (!picked) { return; }
+    info_ = picked.data as ConsoleInfo;
+  }
   const name = await showInputBox({ title: `Name the ${info_.name} workspace`, placeholder: 'SOCOM II', validate: v => (v.trim() ? undefined : 'Give it a name.') });
   if (!name?.trim()) { return; }
   const folder = workspaceFolder() ?? await showFileDialog({ title: 'Where should the workspace be kept?', folders: true, key: 'consoleWorkspace' });
@@ -39,17 +57,20 @@ export async function createWorkspace(): Promise<void> {
   const path = joinPath(folder, `${name.trim().replace(/[<>:"/\\|?*]+/g, '-')}${workspaceExtension(info_.id)}`);
   if (await exists(path) && !(await confirm(`${path} already exists. Replace it?`, undefined, 'Replace'))) { return; }
 
-  let program: string | undefined;
-  if (!info_.emulator.program) {
-    program = await showFileDialog({ title: `Choose the ${info_.name} emulator (PX86.exe…)`, filters: [{ label: 'Programs', extensions: ['exe'] }], key: 'emulatorProgram' });
-    if (!program) { return; }
+  const emulator = await pickEmulator(info_);
+  if (emulator === null) { return; }
+  // Where the emulator is, once per machine (kept in Settings, not in the workspace, so it can be shared).
+  if (emulator && !emulatorPath(emulator.id)) {
+    const program = await showFileDialog({ title: `Where is ${emulator.name} (${emulator.programs?.join(', ') ?? 'its program'})?`, filters: [{ label: 'Programs', extensions: ['exe'] }], key: `emulator:${emulator.id}` });
+    if (program) { await setEmulatorPath(emulator.id, program); }
+    else { warn(`${emulator.name} is not set up: set it in the Consoles view before starting.`); }
   }
-  const workspace: ConsoleWorkspace = newWorkspace(info_, name.trim(), program);
+  const workspace: ConsoleWorkspace = newWorkspace(info_, name.trim(), emulator);
   const game = await showFileDialog({ title: `Choose the ${info_.name} game`, filters: info_.games.length ? [{ label: 'Games', extensions: info_.games }] : undefined, key: `game:${info_.id}` });
   if (game) { workspace.game = toWorkspacePath(path, game); }
   for (const f of info_.firmware) {
-    // The PS2's are often set already (Settings: Ps2Emulator).
-    const known = info_.id === 'ps2' ? getSetting<string>(`ps2Emulator.${f.name}`) : '';
+    // Often set already (Settings: Ps2Emulator: BIOS).
+    const known = f.setting ? getSetting<string>(f.setting) : '';
     const file = known || await showFileDialog({ title: f.title, key: `firmware:${info_.id}:${f.name}` });
     if (file) { workspace.firmware![f.name] = toWorkspacePath(path, file); }
     else if (!f.optional) { warn(`No ${f.name} chosen: set it in the workspace before starting.`); }

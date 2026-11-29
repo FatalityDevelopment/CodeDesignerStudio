@@ -136,3 +136,19 @@
 .ws-layout { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .ws-layout label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
 .ws-layout input { accent-color: var(--vscode-button-background); margin: 0; }
+
+/* ── Consoles view (console packs) ───────────────────────────────────── */
+.packs-search { padding: 4px 12px 8px 20px; }
+.packs-search .input { width: 100%; box-sizing: border-box; }
+.packs-heading { padding: 6px 12px 2px 20px; font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--vscode-descriptionForeground); }
+.pack-row { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 20px; cursor: pointer; }
+.pack-row:hover { background: var(--vscode-list-hoverBackground); }
+.pack-row > .codicon { font-size: 24px; flex-shrink: 0; }
+.pack-row.disabled { opacity: 0.6; }
+.pack-row .action { visibility: hidden; }
+.pack-row:hover .action { visibility: visible; }
+.pack-text { flex: 1; min-width: 0; }
+.pack-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pack-name .muted { font-weight: normal; font-size: 12px; }
+.pack-sub { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pack-path { font-family: var(--vscode-editor-font-family); font-size: 12px; overflow-wrap: anywhere; }

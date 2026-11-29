@@ -29,21 +29,6 @@ import { breakpoints, refreshBreakpoints } from './debugModel';
 import { hex } from './cdp';
 import { getSetting } from '../../platform/configuration';
 
-/** Ps2Emulator launch configurations, from its settings; the game disc is picked each time. */
-const DEFAULT_LAUNCH = [
-  {
-    name: 'Ps2Emulator: BIOS and game disc',
-    program: '${config:ps2Emulator.path}',
-    args: ['bios', '${config:ps2Emulator.bios}', '--nvram', '${config:ps2Emulator.nvram}', '--disc', '${pickFile:Choose a game disc}',
-      '--debug-server', '0', '--port-file', '${portFile}'],
-  },
-  {
-    name: 'Ps2Emulator: BIOS only',
-    program: '${config:ps2Emulator.path}',
-    args: ['bios', '${config:ps2Emulator.bios}', '--nvram', '${config:ps2Emulator.nvram}', '--debug-server', '0', '--port-file', '${portFile}'],
-  },
-];
-
 function openGameView(): void {
   editors.openEditor({ typeId: GAME_VIEW, resource: 'console-game', title: 'Game', icon: 'device-desktop' });
 }
@@ -146,8 +131,8 @@ export function activateConsole(): void {
   registerConfiguration({
     id: 'console', title: 'Emulators', order: 14, properties: {
       'console.launchConfigurations': {
-        type: 'array', default: DEFAULT_LAUNCH, order: 1,
-        description: 'How emulators are started, as VS Code\'s launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it.',
+        type: 'array', default: [], order: 1,
+        description: 'How emulators are started, as VS Code\'s launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it. Until you set your own, the console packs\' launch configurations are used.',
       },
       'console.controllers': {
         type: 'object', default: {}, order: 2,
@@ -243,7 +228,7 @@ export function activateConsole(): void {
     id: 'console.setup', title: 'Console Setup (Controllers, Memory Cards, Accessories, Settings)', category: 'Run',
     run: arg => showSetup(typeof arg === 'string' ? arg as SetupTab : undefined),
   });
-  registerCommand({ id: 'console.newWorkspace', title: 'New Console Workspace…', category: 'Run', run: createWorkspace });
+  registerCommand({ id: 'console.newWorkspace', title: 'New Console Workspace…', category: 'Run', run: (id?: unknown) => createWorkspace(typeof id === 'string' ? id : undefined) });
   registerCommand({
     id: 'console.saveWorkspaceSetup', title: 'Save Current Setup to the Console Workspace', category: 'Run',
     enabled: () => !!activeWorkspace() && status().state === 'connected', run: saveWorkspaceSetup,

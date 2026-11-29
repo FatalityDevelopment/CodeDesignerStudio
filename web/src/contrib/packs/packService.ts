@@ -1,0 +1,208 @@
+// The pack loader. Every enabled pack's declarations (its console, emulators, settings, launch configurations)
+// apply as soon as the packs are listed; its script, if it has one, is imported only when one of its activation
+// events happens (an emulator for its console connects, one of its workspaces opens, a file it handles opens), so
+// packs for consoles you do not use never run. Disabling a pack takes all of it back without a reload.
+
+import * as React from 'react';
+import { effect, signal, untracked } from '../../base/signals';
+import { toDisposable, type Disposable } from '../../base/disposable';
+import { executeCommand, registerCommand } from '../../platform/commands';
+import { getSetting, registerConfiguration, updateSetting } from '../../platform/configuration';
+import {
+  registerConsole, registerLaunchConfigurations, emulatorPath, setEmulatorPath,
+} from '../../platform/consoles';
+import {
+  registerEditorType, registerFileEditor, registerStatusItem, registerView, registerViewContainer,
+} from '../../platform/contributions';
+import * as notifications from '../../platform/notifications';
+import { showQuickPick, showInputBox } from '../../platform/quickInput';
+import * as editors from '../../workbench/editorService';
+import { cdp, description, status } from '../console/consoleService';
+import { activeWorkspace } from '../console/consoleWorkspace';
+import {
+  activationEvents, configurationFromManifest, consoleFromManifest, matchesActivation, type InstalledPack,
+} from './manifest';
+
+export const DISABLED_SETTING = 'console.disabledPacks';
+
+/** Every pack the server lists, enabled or not. */
+export const packs = signal<InstalledPack[]>([]);
+export const packsError = signal<string | null>(null);
+/** Packs whose script has been imported and activated, and any that failed. */
+export const activated = signal<Record<string, 'active' | 'activating' | { error: string }>>({});
+
+interface Applied {
+  pack: InstalledPack;
+  /** Its declarations. */
+  declarations: Disposable[];
+  /** What its script registered. */
+  subscriptions: Disposable[];
+  deactivate?: () => void;
+}
+const applied = new Map<string, Applied>();
+/** Every activation event so far, so a pack enabled later still activates for what already happened. */
+const fired = new Set<string>();
+
+export function isPackEnabled(id: string): boolean {
+  return !(getSetting<string[]>(DISABLED_SETTING) ?? []).includes(id);
+}
+
+export async function setPackEnabled(id: string, enabled: boolean): Promise<void> {
+  const disabled = new Set(getSetting<string[]>(DISABLED_SETTING) ?? []);
+  if (enabled) { disabled.delete(id); } else { disabled.add(id); }
+  await updateSetting(DISABLED_SETTING, disabled.size ? [...disabled].sort() : undefined);
+}
+
+export async function refreshPacks(): Promise<void> {
+  try {
+    const res = await fetch('/api/packs');
+    if (!res.ok) { throw new Error(`The server did not list the packs (${res.status}).`); }
+    packs.set(await res.json());
+    packsError.set(null);
+  } catch (err) {
+    packsError.set((err as Error).message);
+  }
+}
+
+async function post(path: string, body: unknown): Promise<any> {
+  const res = await fetch(path, { method: 'POST', body: JSON.stringify(body) });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) { throw new Error(out.error ?? `${path} failed (${res.status})`); }
+  return out;
+}
+
+export async function installPackFrom(folder: string): Promise<InstalledPack> {
+  const pack = await post('/api/packs/install', { path: folder }) as InstalledPack;
+  // A reinstalled pack's new script loads in place of the old one.
+  takeBack(pack.id);
+  await refreshPacks();
+  return pack;
+}
+
+export async function uninstallPack(id: string): Promise<void> {
+  await post('/api/packs/uninstall', { id });
+  takeBack(id);
+  await refreshPacks();
+}
+
+// ------------------------------------------------------------------ applying packs
+
+function takeBack(id: string): void {
+  const a = applied.get(id);
+  if (!a) { return; }
+  applied.delete(id);
+  try { a.deactivate?.(); } catch (err) { console.error(`${id}: deactivate failed`, err); }
+  for (const d of [...a.subscriptions, ...a.declarations].reverse()) { d.dispose(); }
+  activated.update(s => { const { [id]: _, ...rest } = s; return rest; });
+}
+
+function apply(pack: InstalledPack, order: number): void {
+  const m = pack.manifest;
+  const declarations: Disposable[] = [registerConsole(consoleFromManifest(m))];
+  const config = configurationFromManifest(m, 30 + order);
+  if (config) { declarations.push(registerConfiguration(config)); }
+  if (m.contributes?.launchConfigurations?.length) { declarations.push(registerLaunchConfigurations(m.contributes.launchConfigurations)); }
+  applied.set(pack.id, { pack, declarations, subscriptions: [] });
+  for (const event of fired) {
+    if (matchesActivation(activationEvents(m), event)) { void activate(pack.id); break; }
+  }
+}
+
+/** Brings the applied packs in line with the list and the disabled setting. */
+function sync(): void {
+  const list = packs();
+  const disabled = new Set(getSetting<string[]>(DISABLED_SETTING) ?? []);
+  untracked(() => {
+    const wanted = list.filter(p => !p.problems.length && !disabled.has(p.id));
+    for (const [id, a] of applied) {
+      const next = wanted.find(p => p.id === id);
+      // Gone, disabled, or a different copy (reinstalled, or a user pack in place of the shipped one).
+      if (!next || next.dir !== a.pack.dir || next.manifest.version !== a.pack.manifest.version) { takeBack(id); }
+    }
+    wanted.forEach((p, i) => { if (!applied.has(p.id)) { apply(p, i); } });
+  });
+}
+
+/** Imports and activates a pack's script (once). */
+export async function activate(id: string): Promise<void> {
+  const a = applied.get(id);
+  if (!a?.pack.manifest.main || activated()[id]) { return; }
+  activated.update(s => ({ ...s, [id]: 'activating' }));
+  try {
+    const url = packUrl(id, a.pack.manifest.main);
+    const module = await import(/* @vite-ignore */ url);
+    if (applied.get(id) !== a) { return; } // disabled while it loaded
+    await module.activate?.(packApi(a));
+    a.deactivate = typeof module.deactivate === 'function' ? module.deactivate : undefined;
+    activated.update(s => ({ ...s, [id]: 'active' }));
+  } catch (err) {
+    const message = (err as Error).message ?? String(err);
+    activated.update(s => ({ ...s, [id]: { error: message } }));
+    notifications.error(`The ${a.pack.manifest.name} pack did not start: ${message}`);
+  }
+}
+
+/** Where a pack's file is served (its script, its pictures). */
+export function packUrl(id: string, file: string): string {
+  return `/api/packs/${encodeURIComponent(id)}/files/${file.split(/[\\/]/).map(encodeURIComponent).join('/')}`;
+}
+
+/** Records an activation event and activates the packs it wakes. */
+export function fireActivation(event: string): void {
+  if (fired.has(event)) { return; }
+  fired.add(event);
+  for (const [id, a] of applied) {
+    if (matchesActivation(activationEvents(a.pack.manifest), event)) { void activate(id); }
+  }
+}
+
+/**
+ * What a pack's script gets: the workbench's registries (everything it registers is taken back when the pack is
+ * disabled or uninstalled), the connection to the emulator, and React to draw with.
+ */
+function packApi(a: Applied) {
+  const track = <A extends unknown[]>(register: (...args: A) => Disposable) => (...args: A): Disposable => {
+    const d = register(...args);
+    a.subscriptions.push(d);
+    return d;
+  };
+  return {
+    pack: { id: a.pack.id, version: a.pack.manifest.version, dir: a.pack.dir, url: (file: string) => packUrl(a.pack.id, file) },
+    React,
+    h: React.createElement,
+    commands: { register: track(registerCommand), execute: executeCommand },
+    views: { registerContainer: track(registerViewContainer), register: track(registerView) },
+    editors: { registerType: track(registerEditorType), registerFileEditor: track(registerFileEditor), open: editors.openEditor },
+    statusBar: { register: track(registerStatusItem) },
+    settings: { get: getSetting, update: updateSetting },
+    notifications: { info: notifications.info, warn: notifications.warn, error: notifications.error },
+    input: { quickPick: showQuickPick, inputBox: showInputBox },
+    emulators: { path: emulatorPath, setPath: setEmulatorPath },
+    target: { status, description, call: cdp },
+    /** Adds something to take back with the pack. */
+    subscribe: (d: Disposable | (() => void)) => { a.subscriptions.push(typeof d === 'function' ? toDisposable(d) : d); },
+  };
+}
+
+export type PackApi = ReturnType<typeof packApi>;
+
+/** Lists the packs, applies them, and starts following what activates them. */
+export async function startPacks(): Promise<void> {
+  effect(sync);
+  // The connected console, the open workspace's console, and opened files.
+  effect(() => {
+    const id = status().state === 'connected' ? description()?.system.id : undefined;
+    if (id) { fireActivation(`onConsole:${id}`); }
+  });
+  effect(() => {
+    const ws = activeWorkspace();
+    if (ws) { fireActivation(`onWorkspace:${ws.workspace.console}`); }
+  });
+  effect(() => {
+    for (const input of editors.openInputs()) {
+      if (/^[a-z]:[\\/]|^\//i.test(input.resource)) { fireActivation(`onOpenFile:${input.resource}`); }
+    }
+  });
+  fireActivation('onStartup');
+  await refreshPacks();
+}

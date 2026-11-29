@@ -7,6 +7,7 @@ import { error, warn } from '../platform/notifications';
 import { activateAccounts } from './accounts/accountsEditor';
 import { activateChat } from './chat/chat';
 import { activateConsole } from './console/console';
+import { activatePacks } from './packs/packs';
 import { followCapabilities } from './chat/claudeInfo';
 import { activateCustomizations } from './customizations/customizationsEditor';
 import { activateMcp } from './mcp/mcpEditor';
@@ -32,6 +33,7 @@ export function activateContributions(): void {
   activateOutput();
   activateTerminal();
   activateConsole();
+  activatePacks();
   activateChat();
   activateAccounts();
   activateMcp();

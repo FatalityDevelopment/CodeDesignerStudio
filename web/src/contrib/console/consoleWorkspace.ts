@@ -5,6 +5,7 @@
 
 import { signal } from '../../base/signals';
 import { loadJson, saveJson } from '../../base/storage';
+import type { ConsoleInfo, EmulatorSpec } from '../../platform/consoles';
 import { basename, dirname, fs, isInside, joinPath, relativePath } from '../../platform/fileSystem';
 import type { LaunchConfig } from './consoleService';
 import type { PortBindings } from './inputMap';
@@ -18,8 +19,8 @@ export interface ConsoleWorkspace {
   name: string;
   /** How to start the emulator. Placeholders: ${game}, ${firmware:<name>} (and ${bios}, ${nvram} for
    * ${firmware:bios} / ${firmware:nvram}), ${workspaceDir}, ${portFile}, and the launch configuration's
-   * ${config:<setting>} and ${pickFile:<title>}. */
-  emulator: { program: string; args: string[]; cwd?: string };
+   * ${emulator:<id>} (where that emulator is on this machine), ${config:<setting>} and ${pickFile:<title>}. */
+  emulator: { id?: string; program: string; args: string[]; cwd?: string };
   game?: string;
   /** Firmware files by name: bios, nvram, arm9-bios… */
   firmware?: Record<string, string>;
@@ -29,48 +30,6 @@ export interface ConsoleWorkspace {
   controllers?: Record<string, PortBindings>;
   /** Editors to open after starting: game, disassembly, memory, setup. */
   layout?: { editors: string[] };
-}
-
-export interface ConsoleInfo {
-  id: string;
-  name: string;
-  /** The emulator a new workspace starts with: a program (often a setting) and arguments. */
-  emulator: { program: string; args: string[] };
-  /** Firmware names a new workspace asks for, with file dialog titles. */
-  firmware: Array<{ name: string; title: string; optional?: boolean }>;
-  /** Game file extensions, without dots. */
-  games: string[];
-}
-
-/** Consoles a workspace can be made for. PX86 consoles take the protocol's own flags (docs/px86-implementation-spec.md). */
-export const CONSOLES: ConsoleInfo[] = [
-  {
-    id: 'ps2', name: 'PlayStation 2',
-    emulator: {
-      program: '${config:ps2Emulator.path}',
-      args: ['bios', '${bios}', '--nvram', '${nvram}', '--disc', '${game}', '--debug-server', '0', '--port-file', '${portFile}'],
-    },
-    firmware: [{ name: 'bios', title: 'Choose the PS2 BIOS (scphNNNNN.bin)' }, { name: 'nvram', title: 'Choose the NVRAM file (scphNNNNN.nvm)', optional: true }],
-    games: ['iso', 'bin', 'cso'],
-  },
-  ...([
-    ['n64', 'Nintendo 64', ['z64', 'n64', 'v64']],
-    ['snes', 'Super Nintendo', ['sfc', 'smc']],
-    ['nes', 'Nintendo Entertainment System', ['nes']],
-    ['gba', 'Game Boy Advance', ['gba']],
-    ['gbc', 'Game Boy Color', ['gbc']],
-    ['gb', 'Game Boy', ['gb']],
-    ['nds', 'Nintendo DS', ['nds']],
-    ['ps1', 'PlayStation', ['cue', 'bin', 'iso']],
-    ['gc', 'GameCube', ['iso', 'gcm', 'rvz']],
-  ] as Array<[string, string, string[]]>).map(([id, name, games]): ConsoleInfo => ({
-    id, name, games, firmware: [],
-    emulator: { program: '', args: ['${game}', '-cdp', '0', '-cdp-port-file', '${portFile}'] },
-  })),
-];
-
-export function consoleInfo(id: string): ConsoleInfo | undefined {
-  return CONSOLES.find(c => c.id === id);
 }
 
 /** A console's workspace file extension: .cd<console id>. */
@@ -174,13 +133,18 @@ export async function restoreActiveWorkspace(): Promise<void> {
   if (workspace) { activeWorkspace.set({ path: remembered.path, workspace }); }
 }
 
-/** A new workspace for a console, as New Console Workspace writes it. */
-export function newWorkspace(info: ConsoleInfo, name: string, program?: string): ConsoleWorkspace {
+/** How a workspace starts an emulator its console's pack names. */
+export function workspaceEmulator(spec: EmulatorSpec): ConsoleWorkspace['emulator'] {
+  return { id: spec.id, program: `\${emulator:${spec.id}}`, args: [...spec.args] };
+}
+
+/** A new workspace for a console, as New Console Workspace writes it (with the console's first emulator by default). */
+export function newWorkspace(info: ConsoleInfo, name: string, emulator: EmulatorSpec | undefined = info.emulators[0]): ConsoleWorkspace {
   return {
     version: WORKSPACE_VERSION,
     console: info.id,
     name,
-    emulator: { program: program ?? info.emulator.program, args: [...info.emulator.args] },
+    emulator: emulator ? workspaceEmulator(emulator) : { program: '', args: ['${game}'] },
     firmware: {},
     storage: {},
     controllers: {},

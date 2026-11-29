@@ -1,0 +1,36 @@
+{
+  "id": "gbc",
+  "name": "Game Boy Color",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Game Boy Color: the SM83 at double speed. Through PX86.",
+  "console": {
+    "id": "gbc",
+    "name": "Game Boy Color",
+    "games": [
+      "gbc"
+    ],
+    "firmware": []
+  },
+  "emulators": [
+    {
+      "id": "px86",
+      "name": "PX86",
+      "description": "FatalityDevelopment's multi-console emulator (one core per console).",
+      "programs": [
+        "PX86.exe"
+      ],
+      "args": [
+        "${game}",
+        "-cdp",
+        "0",
+        "-cdp-port-file",
+        "${portFile}"
+      ]
+    }
+  ],
+  "activationEvents": [
+    "onConsole:gbc",
+    "onWorkspace:gbc"
+  ]
+}
