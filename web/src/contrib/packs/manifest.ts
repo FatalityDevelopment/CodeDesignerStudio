@@ -1,7 +1,7 @@
 // A console pack's console.json, as the workbench reads it (the server checks the required parts, server/src/packs).
 
 import type { ConfigurationNode, SettingSchema } from '../../platform/configuration';
-import type { ConsoleInfo, ContributedLaunch, EmulatorSpec, FirmwareSpec } from '../../platform/consoles';
+import type { ConsoleInfo, ContributedLaunch, ControllerArt, EmulatorSpec, FirmwareSpec } from '../../platform/consoles';
 
 export interface PackManifest {
   id: string;
@@ -27,6 +27,8 @@ export interface PackManifest {
      * opening one starts the script, which registers the editor type.
      */
     fileEditors?: Array<{ pattern: string; editor: string; icon?: string }>;
+    /** Controller pictures for Console Setup; `image` is a file in the pack. */
+    controllers?: ControllerArt[];
   };
 }
 
@@ -40,14 +42,15 @@ export interface InstalledPack {
   overrides?: boolean;
 }
 
-/** The console a pack describes, as the console registry keeps it. */
-export function consoleFromManifest(m: PackManifest): ConsoleInfo {
+/** The console a pack describes, as the console registry keeps it; fileUrl says where the pack's files load from. */
+export function consoleFromManifest(m: PackManifest, fileUrl: (file: string) => string = f => f): ConsoleInfo {
   return {
     id: m.console.id,
     name: m.console.name,
     games: m.console.games ?? [],
     firmware: m.console.firmware ?? [],
     emulators: (m.emulators ?? []).map(e => ({ ...e, args: [...e.args] })),
+    controllers: (m.contributes?.controllers ?? []).map(c => ({ ...c, image: fileUrl(c.image) })),
     packId: m.id,
   };
 }

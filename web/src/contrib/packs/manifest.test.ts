@@ -4,7 +4,7 @@ import {
   activationEvents, configurationFromManifest, consoleFromManifest, globMatches, matchesActivation, type PackManifest,
 } from './manifest';
 
-const ps2 = ps2Pack as PackManifest;
+const ps2 = ps2Pack as unknown as PackManifest;
 
 describe('console packs', () => {
   it('describe their console and its emulators', () => {
@@ -43,5 +43,18 @@ describe('console packs', () => {
       ...ps2, contributes: { configuration: { properties: { 'ps2.x': { type: 'boolean', default: false, description: 'x' } } } },
     }, 31);
     expect(node).toMatchObject({ id: 'pack.ps2', title: 'PlayStation 2', order: 31 });
+  });
+
+  it('draw the DualShock 2 with the control ids Ps2Emulator describes', () => {
+    // Ps2Emulator's Describe (crates/debug-server/src/cdp/describe.rs).
+    const buttons = ['l2', 'r2', 'l1', 'r1', 'triangle', 'circle', 'cross', 'square', 'select', 'l3', 'r3', 'start', 'up', 'right', 'down', 'left'];
+    const axes = ['l-stick-x', 'l-stick-y', 'r-stick-x', 'r-stick-y'];
+    const [art] = consoleFromManifest(ps2, file => `/api/packs/ps2/files/${file}`).controllers;
+    expect(art.image).toBe('/api/packs/ps2/files/art/dualshock2.svg');
+    expect(Object.keys(art.buttons).filter(id => !buttons.includes(id))).toEqual([]);
+    expect(art.sticks!.flatMap(st => [st.x, st.y]).filter(id => !axes.includes(id))).toEqual([]);
+    // Every button is on the picture, the stick presses on the sticks.
+    expect(buttons.filter(id => !(id in art.buttons) && !art.sticks!.some(st => st.press === id))).toEqual([]);
+    for (const [x, y] of Object.values(art.buttons)) { expect(x > 0 && x < 100 && y > 0 && y < 100).toBe(true); }
   });
 });

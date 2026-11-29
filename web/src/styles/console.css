@@ -158,3 +158,15 @@
 .pack-found code { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
 .packs-option { display: flex; align-items: center; gap: 6px; padding: 12px 12px 8px 20px; font-size: 12px; color: var(--vscode-descriptionForeground); }
 .packs-option input { margin: 0; accent-color: var(--vscode-button-background); }
+/* Console Setup: the controller's picture */
+.setup-picture { position: relative; width: min(100%, 520px); margin: 8px auto 12px; user-select: none; }
+.setup-picture img { width: 100%; height: 100%; display: block; }
+.setup-spot, .setup-stick { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; padding: 0; cursor: pointer;
+  border: 2px solid var(--vscode-focusBorder); background: color-mix(in srgb, var(--vscode-focusBorder) 18%, transparent); }
+.setup-spot { width: 18px; height: 18px; }
+.setup-stick { aspect-ratio: 1; transition: left 60ms linear, top 60ms linear; }
+.setup-spot.unbound { border-style: dashed; border-color: var(--vscode-descriptionForeground); background: transparent; }
+.setup-spot:hover, .setup-stick:hover { background: color-mix(in srgb, var(--vscode-focusBorder) 45%, transparent); }
+.setup-spot.active, .setup-stick.active { background: #89d185; border-color: #89d185; box-shadow: 0 0 8px #89d185; }
+.setup-spot.capturing, .setup-stick.capturing { background: var(--vscode-button-background); border-color: #fff; animation: setup-pulse 0.9s ease-in-out infinite; }
+@keyframes setup-pulse { 50% { transform: translate(-50%, -50%) scale(1.3); } }

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { signal } from '../../base/signals';
 import { getSetting } from '../../platform/configuration';
+import { controllerArt, type ControllerArt } from '../../platform/consoles';
 import { fileEditorFor } from '../../platform/contributions';
 import { showFileDialog } from '../../platform/fileDialog';
 import { error as showError, info } from '../../platform/notifications';
@@ -15,7 +16,7 @@ import {
   bindingsFor, controlValues, currentDevice, gamepadInputName, inputFor, isAxis, keyName, readGamepad, rebind,
   saveBindings, unbind, type PortBindings,
 } from './inputMap';
-import type { ExpansionSlot, InputPort, StorageSlot } from './cdp';
+import type { ExpansionSlot, InputDevice, InputPort, StorageSlot } from './cdp';
 import { activeWorkspace } from './consoleWorkspace';
 
 export const SETUP = 'console.setup';
@@ -38,6 +39,52 @@ async function run(what: string, work: () => Promise<unknown>): Promise<boolean>
 // ------------------------------------------------------------------ controllers
 
 type Capture = { control: string; kind: 'keyboard' | 'gamepad' } | null;
+
+/**
+ * The controller's picture from its console's pack: a dot on each control that lights up while it is pressed;
+ * clicking one binds it to the next key. Sticks show where they are pushed.
+ */
+function ControllerPicture({ art, device, bindings, live, capture, onPick }: {
+  art: ControllerArt; device: InputDevice; bindings: PortBindings; live: Record<string, number>; capture: Capture;
+  onPick: (control: string) => void;
+}) {
+  const control = (id: string) => device.controls.find(c => c.id === id);
+  const describe = (id: string) => {
+    const c = control(id);
+    const key = inputFor(bindings.keyboard, id);
+    const pad = inputFor(bindings.gamepad, id);
+    return `${c?.name ?? id}: ${key ? keyName(key) : 'no key'}, ${pad ? gamepadInputName(pad) : 'no gamepad input'}. Click to bind a key.`;
+  };
+  return (
+    <div className="setup-picture" style={{ aspectRatio: `${art.width} / ${art.height}` }}>
+      <img src={art.image} alt={`${device.name}`} draggable={false} />
+      {(art.sticks ?? []).filter(st => control(st.x) && control(st.y)).map(st => {
+        const axis = (id: string) => {
+          const c = control(id)!;
+          const centre = (c.min + c.max) / 2;
+          return Math.max(-1, Math.min(1, ((live[id] ?? centre) - centre) / ((c.max - c.min) / 2)));
+        };
+        const dx = axis(st.x) * st.radius * 0.6;
+        const dy = axis(st.y) * st.radius * 0.6 * (art.width / art.height);
+        const pressed = st.press ? (live[st.press] ?? 0) > 0 : false;
+        const moved = Math.abs(dx) + Math.abs(dy) > st.radius * 0.05;
+        return (
+          <button key={st.x} className={`setup-stick${moved || pressed ? ' active' : ''}${st.press && capture?.control === st.press ? ' capturing' : ''}`}
+            style={{ left: `${st.at[0] + dx}%`, top: `${st.at[1] + dy}%`, width: `${st.radius}%` }}
+            title={`${control(st.x)!.name} / ${control(st.y)!.name}${st.press ? `. ${describe(st.press)}` : ''}`}
+            onClick={() => { if (st.press && control(st.press)) { onPick(st.press); } }} />
+        );
+      })}
+      {Object.entries(art.buttons).filter(([id]) => control(id)).map(([id, [x, y]]) => {
+        const bound = !!(inputFor(bindings.keyboard, id) || inputFor(bindings.gamepad, id));
+        return (
+          <button key={id} className={`setup-spot${(live[id] ?? 0) > 0 ? ' active' : ''}${capture?.control === id ? ' capturing' : ''}${bound ? '' : ' unbound'}`}
+            style={{ left: `${x}%`, top: `${y}%` }} title={describe(id)} aria-label={control(id)!.name} onClick={() => onPick(id)} />
+        );
+      })}
+    </div>
+  );
+}
 
 function Controllers() {
   const d = description()!;
@@ -116,6 +163,7 @@ function Controllers() {
 
   if (!port || !device) { return <p className="setup-empty">This console describes no controller ports.</p>; }
   const pad = (navigator.getGamepads?.() ?? [])[padIndex];
+  const art = controllerArt(d.system.id, device.id);
 
   return (
     <div>
@@ -136,6 +184,8 @@ function Controllers() {
         <span className="spacer" />
         <button className="button secondary" onClick={() => { if (port) { void saveBindings(d.system.id, port.id, null); setBindings(bindingsFor(d.system.id, { ...port })); info('Defaults restored.'); } }}>Reset to Defaults</button>
       </div>
+      {art && <ControllerPicture art={art} device={device} bindings={bindings} live={live} capture={capture}
+        onPick={control => setCapture({ control, kind: 'keyboard' })} />}
       <table className="setup-table">
         <thead><tr><th>Control</th><th>Keyboard</th><th>Gamepad</th><th>Live</th></tr></thead>
         <tbody>

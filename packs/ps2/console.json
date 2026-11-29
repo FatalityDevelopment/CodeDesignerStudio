@@ -108,6 +108,94 @@
         "editor": "ps2.memoryCard",
         "icon": "save"
       }
+    ],
+    "controllers": [
+      {
+        "device": "dualshock2",
+        "image": "art/dualshock2.svg",
+        "width": 400,
+        "height": 250,
+        "buttons": {
+          "l2": [
+            24.25,
+            5.6
+          ],
+          "r2": [
+            75.75,
+            5.6
+          ],
+          "l1": [
+            24.25,
+            12.0
+          ],
+          "r1": [
+            75.75,
+            12.0
+          ],
+          "up": [
+            23.75,
+            29.2
+          ],
+          "down": [
+            23.75,
+            46.8
+          ],
+          "left": [
+            18.25,
+            38.0
+          ],
+          "right": [
+            29.25,
+            38.0
+          ],
+          "triangle": [
+            76.25,
+            29.2
+          ],
+          "cross": [
+            76.25,
+            46.8
+          ],
+          "square": [
+            70.75,
+            38.0
+          ],
+          "circle": [
+            81.75,
+            38.0
+          ],
+          "select": [
+            42.5,
+            37.6
+          ],
+          "start": [
+            56.75,
+            37.6
+          ]
+        },
+        "sticks": [
+          {
+            "x": "l-stick-x",
+            "y": "l-stick-y",
+            "press": "l3",
+            "at": [
+              37.5,
+              60
+            ],
+            "radius": 6
+          },
+          {
+            "x": "r-stick-x",
+            "y": "r-stick-y",
+            "press": "r3",
+            "at": [
+              62.5,
+              60
+            ],
+            "radius": 6
+          }
+        ]
+      }
     ]
   },
   "main": "main.js"

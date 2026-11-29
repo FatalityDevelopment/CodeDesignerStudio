@@ -28,6 +28,20 @@ export interface EmulatorSpec {
   args: string[];
 }
 
+/** A controller's picture, with where each control is on it (in percent of the picture). */
+export interface ControllerArt {
+  /** The input device it shows (as Describe names it), or "*" for the console's controller whatever its id. */
+  device: string;
+  /** Where the picture loads from. */
+  image: string;
+  width: number;
+  height: number;
+  /** Control id: [x %, y %]. */
+  buttons: Record<string, [number, number]>;
+  /** Analog sticks: their two axes, the button pressing them, the centre and radius (percent of the width). */
+  sticks?: Array<{ x: string; y: string; press?: string; at: [number, number]; radius: number }>;
+}
+
 export interface ConsoleInfo {
   id: string;
   name: string;
@@ -36,6 +50,8 @@ export interface ConsoleInfo {
   firmware: FirmwareSpec[];
   /** In order of preference. */
   emulators: EmulatorSpec[];
+  /** Pictures of its controllers. */
+  controllers: ControllerArt[];
   /** The pack it came from. */
   packId: string;
 }
@@ -62,6 +78,12 @@ export function consoles(): ConsoleInfo[] {
 
 export function consoleInfo(id: string): ConsoleInfo | undefined {
   return consoleList().find(c => c.id === id);
+}
+
+/** The picture of a console's input device: the one drawn for it, else the console's default ("*"). */
+export function controllerArt(consoleId: string, deviceId: string): ControllerArt | undefined {
+  const art = consoleInfo(consoleId)?.controllers ?? [];
+  return art.find(a => a.device === deviceId) ?? art.find(a => a.device === '*');
 }
 
 export function registerLaunchConfigurations(list: ContributedLaunch[]): Disposable {

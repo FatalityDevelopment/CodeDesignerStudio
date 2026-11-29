@@ -59,6 +59,8 @@ debugger and its memory regions.
 - **Console Setup** (gear in the Run side bar or the Game view), built from what the emulator describes:
   - **Controllers:** each port's device, and every control bound to a key or a gamepad button/stick (click, then
     press). A live test lights up as you press. Bindings are kept per console and port; the defaults fit every pad.
+    When the console's pack has a picture of the controller (PS2, N64, SNES), each control is a dot on it that
+    lights up while pressed (sticks move); click one, then press a key to bind it.
     In the Game view the keyboard plays port 1, and gamepad n plays port n.
   - **Memory Cards & Storage:** each slot's medium, with New (a fresh card), Insert, Eject and Save Now, swappable
     while playing. Ejecting saves a card to its own file, and Stop saves every card before ending the emulator.

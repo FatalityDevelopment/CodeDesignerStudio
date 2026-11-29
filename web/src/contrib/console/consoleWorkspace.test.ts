@@ -8,8 +8,8 @@ import {
 } from './consoleWorkspace';
 
 const FILE = 'C:\\games\\socom\\SOCOM II.cdps2';
-const ps2 = consoleFromManifest(ps2Pack as PackManifest);
-const n64 = consoleFromManifest(n64Pack as PackManifest);
+const ps2 = consoleFromManifest(ps2Pack as unknown as PackManifest);
+const n64 = consoleFromManifest(n64Pack as unknown as PackManifest);
 
 describe('console workspaces', () => {
   it('have one extension per console', () => {
