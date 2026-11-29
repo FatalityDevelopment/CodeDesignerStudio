@@ -31,6 +31,11 @@ export interface PackManifest {
     controllers?: ControllerArt[];
     /** Cheat formats the script registers; opening Convert Cheat Codes loads it ("onCheatFormats"). */
     cheatFormats?: Array<{ id: string; name: string }>;
+    /**
+     * Register maps (JSON files in the pack, as `ps2 hardware-map` writes them) whose registers fill in what an
+     * emulator's Describe leaves out. Fetched when a target for the pack's console connects.
+     */
+    hardwareMaps?: Array<{ file: string }>;
   };
 }
 

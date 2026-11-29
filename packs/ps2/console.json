@@ -197,6 +197,11 @@
         ]
       }
     ],
+    "hardwareMaps": [
+      {
+        "file": "knowledge/hardware.json"
+      }
+    ],
     "cheatFormats": [
       {
         "id": "ps2.raw",

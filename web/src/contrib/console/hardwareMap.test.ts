@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { IoRegister, Region } from './cdp';
-import { coverage, coverageText, decodeFields, fieldText, registerAt, valueOf } from './hardwareMap';
+import type { IoRegister, Region, TargetDescription } from './cdp';
+import {
+  coverage, coverageText, decodeFields, fieldText, registerAt, valueOf, withHardwareMaps, type HardwareMap,
+} from './hardwareMap';
+import ps2MapText from '../../../../packs/ps2/knowledge/hardware.json?raw';
 
 const chcr: IoRegister = {
   name: 'D2_CHCR', address: 0x1000a000, bits: 32, access: 'IO_ACCESS_READ_WRITE', description: 'GIF channel control',
@@ -47,5 +50,50 @@ describe('device registers from Describe', () => {
     expect(coverage(regions[0])).toEqual({ registers: 1, withFields: 1 });
     expect(coverageText(coverage(regions[1]))).toBe('1 register, 0 with fields');
     expect(coverageText(coverage(region('ram', 0, 16, [])))).toBe('');
+  });
+});
+
+describe('register maps from packs', () => {
+  const target = (regions: Region[]): TargetDescription => ({
+    system: { id: 'ps2', name: 'PlayStation 2', manufacturer: '', variant: '' }, cpus: [],
+    spaces: [{ id: 'ee', name: 'EE', kind: 'SPACE_KIND_CPU_BUS', size: 2 ** 32, base: 0, writable: true, big_endian: false, cpus: [], regions, watchable: false }],
+    screens: [], input_ports: [], storage: [], expansions: [], cheat_formats: [], capabilities: [], settings_schema_json: '', extensions: [], revision: 1,
+  });
+  const map = (blocks: Region[]): HardwareMap => ({ format: 1, system: 'ps2', source: 'PS2 pack', spaces: { ee: blocks } });
+  const gif = region('dma-gif', 0x1000a000, 0x1000, [chcr]);
+
+  it('add blocks inside the region holding them', () => {
+    const d = withHardwareMaps(target([region('ee-io', 0x10000000, 0x10000, [])]), [map([gif])]);
+    const io = d.spaces[0].regions[0];
+    expect(io.children.map(c => c.id)).toEqual(['dma-gif']);
+    expect(io.children[0].description).toBe(' (from the PS2 pack)');
+    expect(registerAt(d.spaces[0].regions, 0x1000a000)?.register.name).toBe('D2_CHCR');
+  });
+
+  it('keep what the emulator describes', () => {
+    const own = target(regions);
+    const d = withHardwareMaps(own, [map([region('other-gif', 0x1000a000, 0x1000, [{ ...chcr, name: 'MINE' }])])]);
+    expect(registerAt(d.spaces[0].regions, 0x1000a000)?.register.name).toBe('D2_CHCR');
+  });
+
+  it('fill a region of the same range, and place blocks nothing holds in order', () => {
+    const d = withHardwareMaps(target([region('gif', 0x1000a000, 0x1000, []), region('ram', 0, 0x100, [])]), [map([gif, region('gs', 0x12000000, 0x2000, [csr])])]);
+    expect(d.spaces[0].regions.map(r => r.id)).toEqual(['ram', 'gif', 'gs']);
+    expect(d.spaces[0].regions.find(r => r.id === 'gif')?.io_registers).toEqual([chcr]);
+  });
+
+  it('leave other consoles alone', () => {
+    const d = target([]);
+    expect(withHardwareMaps({ ...d, system: { ...d.system, id: 'n64' } }, [map([gif])]).spaces[0].regions).toEqual([]);
+  });
+
+  it('read the PS2 pack map', () => {
+    const ps2 = JSON.parse(ps2MapText) as HardwareMap;
+    expect(ps2.format).toBe(1);
+    const d = withHardwareMaps(target([region('ee-io', 0x10000000, 0x10000, [])]), [ps2]);
+    const hit = registerAt(d.spaces[0].regions, 0x1000a000);
+    expect(hit?.register.name).toBe('D2_CHCR');
+    expect(decodeFields(hit!.register, 0x100n).find(f => f.field.name === 'STR')?.value).toBe(1n);
+    expect(ps2.spaces.iop.flatMap(b => b.io_registers).find(r => r.name === 'I_STAT')?.address).toBe(0x1f801070);
   });
 });

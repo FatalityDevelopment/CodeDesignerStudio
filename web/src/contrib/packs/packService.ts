@@ -19,6 +19,7 @@ import * as notifications from '../../platform/notifications';
 import { showQuickPick, showInputBox } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { cdp, description, status } from '../console/consoleService';
+import { registerHardwareMap } from '../console/hardwareMap';
 import { activeWorkspace } from '../console/consoleWorkspace';
 import {
   activationEvents, configurationFromManifest, consoleFromManifest, globMatches, matchesActivation, type InstalledPack,
@@ -115,6 +116,9 @@ function apply(pack: InstalledPack, order: number): void {
       matches: path => globMatches(f.pattern, path),
       input: path => ({ typeId: f.editor, resource: path, title: basename(path), icon: f.icon ?? 'file-binary', description: path }),
     }));
+  }
+  for (const h of m.contributes?.hardwareMaps ?? []) {
+    declarations.push(registerHardwareMap({ system: m.console.id, url: packUrl(pack.id, h.file), from: `${m.name} pack` }));
   }
   applied.set(pack.id, { pack, declarations, subscriptions: [] });
   for (const event of fired) {
