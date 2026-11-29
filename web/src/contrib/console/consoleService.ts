@@ -2,13 +2,14 @@
 // (Target.Describe), events as they happen, CDP calls through the server, and launching from launch
 // configurations. Everything is console-neutral: what a console has comes from Describe.
 
-import { signal } from '../../base/signals';
+import { computed, effect, signal } from '../../base/signals';
 import { getSetting, isModified } from '../../platform/configuration';
 import { contributedLaunchConfigurations, fillEmulatorPaths } from '../../platform/consoles';
 import { showFileDialog } from '../../platform/fileDialog';
 import { appendToChannel } from '../../platform/output';
 import { workspaceFolder } from '../files/workspace';
 import type { TargetDescription } from './cdp';
+import { fetchHardwareMaps, hardwareMapsFor, withHardwareMaps } from './hardwareMap';
 
 export type TargetState = 'idle' | 'launching' | 'connected' | 'exited' | 'error';
 
@@ -33,7 +34,13 @@ export interface LaunchConfig {
 export const OUTPUT_CHANNEL = 'Emulator';
 
 export const status = signal<TargetStatus>({ state: 'idle', launched: false });
-export const description = signal<TargetDescription | null>(null);
+/** What the target describes, as it sent it. */
+const described = signal<TargetDescription | null>(null);
+/** What the target describes, with registers from the console's pack where the emulator listed none. */
+export const description = computed(() => {
+  const d = described();
+  return d && withHardwareMaps(d, hardwareMapsFor(d.system.id));
+});
 /** Whether the target is paused, and where (from Session events and calls). */
 export const paused = signal<{ reason: string; pcs: Record<string, number>; cpu?: string } | null>(null);
 /** Bumped on every pause, so views refresh what they show. */
@@ -73,8 +80,12 @@ async function post(path: string, body?: unknown): Promise<TargetStatus> {
 }
 
 export async function refreshDescription(): Promise<void> {
-  if (status().state !== 'connected') { description.set(null); return; }
-  try { description.set(await cdp<TargetDescription>('Target', 'Describe')); }
+  if (status().state !== 'connected') { described.set(null); return; }
+  try {
+    const d = await cdp<TargetDescription>('Target', 'Describe');
+    await fetchHardwareMaps(d.system.id);
+    described.set(d);
+  }
   catch (err) { appendToChannel(OUTPUT_CHANNEL, `Describe failed: ${(err as Error).message}`); }
 }
 
@@ -100,11 +111,18 @@ function onStatus(next: TargetStatus): void {
     void refreshDescription();
     void refreshPause();
   }
-  if (next.state !== 'connected') { description.set(null); paused.set(null); }
+  if (next.state !== 'connected') { described.set(null); paused.set(null); }
 }
 
 /** Follows the connection over the events socket, reconnecting if the server restarts. */
+let followingMaps = false;
+
 export function followConsole(): void {
+  if (!followingMaps) {
+    followingMaps = true;
+    // A pack enabled while a target is connected brings its map in then.
+    effect(() => { const d = described(); if (d) { void fetchHardwareMaps(d.system.id); } });
+  }
   if (socket) { return; }
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/console/events`);
   socket = ws;
