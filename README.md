@@ -47,6 +47,15 @@ debugger and its memory regions.
   (Shift+F5). The Game view streams the screen, with the keyboard as the first controller while it has focus
   (arrows, X C Z S, Q E 1 3, Enter, Right Shift; `console.keyboard` changes them). Emulator output goes to the
   Emulator output channel.
+- **Debugger:**
+  - **Disassembly editor:** any CPU's code as the emulator disassembles it. It follows the program counter, and you
+    can click the margin (or press F9) for breakpoints, click a branch target to go there (with Back), and right-click
+    for Run to Here.
+  - **Memory editor:** any memory space as hex and text, including 4 GiB address spaces. It has Go to, Live refresh
+    while running, typed edits in writable spaces, highlights for changed bytes, u8/u16/u32 at the cursor, and
+    break-on-read/write from the context menu.
+  - **Run side bar:** Registers (per CPU and group, changes since the last pause highlighted, double-click to edit),
+    Breakpoints (enable, hit counts, remove), and the Memory Map (every space and its regions, opening in Memory).
 - **Claude in the editor and terminal:** right-click code for Claude: Explain / Fix / Write Tests / Add
   Documentation / Review / Add Selection to Chat; Ctrl+I asks about the selection; the terminal's context menu has
   Ask Claude about Selection.

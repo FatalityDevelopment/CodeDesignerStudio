@@ -77,11 +77,15 @@ export async function refreshDescription(): Promise<void> {
   catch (err) { appendToChannel(OUTPUT_CHANNEL, `Describe failed: ${(err as Error).message}`); }
 }
 
-async function refreshPause(): Promise<void> {
+/**
+ * Reads the run state. `isNewPause` counts it as a pause the views refresh for; an event's pause already
+ * counted itself (counting twice would make every register look unchanged).
+ */
+async function refreshPause(isNewPause = true): Promise<void> {
   try {
     const s = await cdp<{ state: string; pause?: { reason: string; pcs: Record<string, number>; cpu: string } }>('Session', 'Status');
     paused.set(s.state === 'RUN_STATE_PAUSED' ? { reason: s.pause?.reason ?? '', pcs: s.pause?.pcs ?? {}, cpu: s.pause?.cpu } : null);
-    pauseCount.update(n => n + 1);
+    if (isNewPause) { pauseCount.update(n => n + 1); }
   } catch { /* the next event says */ }
 }
 
@@ -122,7 +126,7 @@ function onEvent(event: { kind?: string; paused?: { reason: string; pcs: Record<
       paused.set({ reason: event.paused!.reason, pcs: event.paused!.pcs, cpu: event.paused!.cpu });
       pauseCount.update(n => n + 1);
       // The event names the CPU that paused; the status has every CPU's program counter.
-      void refreshPause().then(() => {
+      void refreshPause(false).then(() => {
         const p = paused();
         if (p) { paused.set({ ...p, reason: event.paused!.reason, cpu: event.paused!.cpu || p.cpu }); }
       });
