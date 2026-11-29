@@ -22,6 +22,11 @@ export interface PackManifest {
     /** Settings, under the pack's name in Settings. */
     configuration?: { title?: string; properties: Record<string, SettingSchema> };
     launchConfigurations?: ContributedLaunch[];
+    /**
+     * Files the pack's script opens in its own editor ({pattern: "*.ps2", editor: "ps2.memoryCard"}). Declared here so
+     * opening one starts the script, which registers the editor type.
+     */
+    fileEditors?: Array<{ pattern: string; editor: string; icon?: string }>;
   };
 }
 

@@ -58,7 +58,10 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
 
 ## The script
 
-`main` is an ES module, loaded only when one of its activation events happens:
+`main` is an ES module, loaded only when one of its activation events happens. Shipped packs write it in
+TypeScript under `src/` (`src/main.ts`), tested with the workbench's tests, and `npm run build:packs` in `web/`
+bundles it into `main.js` (React comes from `api`, never bundled; `npm run build` fails when a `main.js` is out of
+date). The PS2 pack's script is the example: its memory card editor.
 
 - `onConsole:<id>`: an emulator for the console connects (always included);
 - `onWorkspace:<id>`: one of the console's workspaces is opened (always included);
@@ -74,8 +77,13 @@ export function deactivate() {}
 ```
 
 `api` has `pack` (`id`, `version`, `dir`, `url(file)` for its own files), `React` and `h`, `commands`, `views`,
-`editors`, `statusBar`, `settings`, `notifications`, `input` (quick pick, input box), `emulators` (`path`,
-`setPath`), `target` (`status`, `description`, `call(service, method, request)` for CDP) and `subscribe`.
+`editors`, `statusBar`, `settings`, `notifications`, `input` (quick pick, input box, confirm, file dialog), `files`
+(`read`, `write`, `stat`), `emulators` (`path`, `setPath`), `target` (`status`, `description`,
+`call(service, method, request)` for CDP) and `subscribe`.
+
+`contributes.fileEditors` (`[{"pattern": "*.ps2", "editor": "ps2.memoryCard"}]`) declares files the script opens
+in its own editor, so opening one loads the pack first; the script registers the editor type. Console Setup's
+Browse opens a slot's medium in such an editor.
 Everything registered through `api` is taken back when the pack is disabled, reinstalled or uninstalled, without a
 reload.
 

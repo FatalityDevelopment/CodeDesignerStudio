@@ -20,8 +20,11 @@ import * as editors from '../../workbench/editorService';
 import { cdp, description, status } from '../console/consoleService';
 import { activeWorkspace } from '../console/consoleWorkspace';
 import {
-  activationEvents, configurationFromManifest, consoleFromManifest, matchesActivation, type InstalledPack,
+  activationEvents, configurationFromManifest, consoleFromManifest, globMatches, matchesActivation, type InstalledPack,
 } from './manifest';
+import { confirm } from '../../platform/dialogs';
+import { showFileDialog } from '../../platform/fileDialog';
+import { basename, fs } from '../../platform/fileSystem';
 
 export const DISABLED_SETTING = 'console.disabledPacks';
 
@@ -105,6 +108,13 @@ function apply(pack: InstalledPack, order: number): void {
   const config = configurationFromManifest(m, 30 + order);
   if (config) { declarations.push(registerConfiguration(config)); }
   if (m.contributes?.launchConfigurations?.length) { declarations.push(registerLaunchConfigurations(m.contributes.launchConfigurations)); }
+  for (const f of m.contributes?.fileEditors ?? []) {
+    declarations.push(registerFileEditor({
+      id: `${pack.id}:${f.editor}`,
+      matches: path => globMatches(f.pattern, path),
+      input: path => ({ typeId: f.editor, resource: path, title: basename(path), icon: f.icon ?? 'file-binary', description: path }),
+    }));
+  }
   applied.set(pack.id, { pack, declarations, subscriptions: [] });
   for (const event of fired) {
     if (matchesActivation(activationEvents(m), event)) { void activate(pack.id); break; }
@@ -179,7 +189,12 @@ function packApi(a: Applied) {
     statusBar: { register: track(registerStatusItem) },
     settings: { get: getSetting, update: updateSetting },
     notifications: { info: notifications.info, warn: notifications.warn, error: notifications.error },
-    input: { quickPick: showQuickPick, inputBox: showInputBox },
+    input: { quickPick: showQuickPick, inputBox: showInputBox, confirm, file: showFileDialog },
+    files: {
+      read: async (path: string) => (await fs.read(path)).bytes,
+      write: (path: string, bytes: Uint8Array) => fs.write(path, bytes, { create: true }),
+      stat: fs.stat,
+    },
     emulators: { path: emulatorPath, setPath: setEmulatorPath },
     target: { status, description, call: cdp },
     /** Adds something to take back with the pack. */

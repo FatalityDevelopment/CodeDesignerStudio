@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { signal } from '../../base/signals';
 import { getSetting } from '../../platform/configuration';
+import { fileEditorFor } from '../../platform/contributions';
 import { showFileDialog } from '../../platform/fileDialog';
 import { error as showError, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
@@ -214,6 +215,12 @@ function StorageTab() {
             <button className="button secondary" disabled={!slot.current} title="Write the card to its file now" onClick={() => void run('Save', async () => { await cdp('Storage', 'Flush', { slot: slot.id }); info(`${slot.name} saved.`); })}>
               <Codicon name="save" /> Save Now
             </button>
+            {slot.current?.path && fileEditorFor(slot.current.path) && (
+              <button className="button secondary" title="See what is on it (saved first)" onClick={() => void run('Browse', async () => {
+                await cdp('Storage', 'Flush', { slot: slot.id });
+                editors.openEditor(fileEditorFor(slot.current!.path)!.input(slot.current!.path));
+              })}><Codicon name="list-tree" /> Browse</button>
+            )}
           </div>
         </section>
       ))}
