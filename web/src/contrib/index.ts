@@ -6,6 +6,7 @@ import { settingsJsonSchema, startSettings, userSettingsPath } from '../platform
 import { error, warn } from '../platform/notifications';
 import { activateAccounts } from './accounts/accountsEditor';
 import { activateChat } from './chat/chat';
+import { activateCheats } from './cheats/cheatConverter';
 import { activateConsole } from './console/console';
 import { activatePacks } from './packs/packs';
 import { followCapabilities } from './chat/claudeInfo';
@@ -34,6 +35,7 @@ export function activateContributions(): void {
   activateTerminal();
   activateConsole();
   activatePacks();
+  activateCheats();
   activateChat();
   activateAccounts();
   activateMcp();

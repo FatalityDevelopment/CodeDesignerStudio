@@ -20,7 +20,7 @@ describe('console packs', () => {
 
   it('wake on their console, their workspaces and the files they handle', () => {
     const events = activationEvents({ ...ps2, activationEvents: ['onOpenFile:*.ps2', 'onStartup'] });
-    expect(events).toEqual(['onConsole:ps2', 'onWorkspace:ps2', 'onOpenFile:*.ps2', 'onStartup']);
+    expect(events).toEqual(['onConsole:ps2', 'onWorkspace:ps2', 'onCheatFormats', 'onOpenFile:*.ps2', 'onStartup']);
     expect(matchesActivation(events, 'onConsole:ps2')).toBe(true);
     expect(matchesActivation(events, 'onConsole:n64')).toBe(false);
     expect(matchesActivation(events, 'onWorkspace:PS2')).toBe(true);

@@ -6,6 +6,7 @@
 import * as React from 'react';
 import { effect, signal, untracked } from '../../base/signals';
 import { toDisposable, type Disposable } from '../../base/disposable';
+import { registerCheatFormat } from '../../platform/cheats';
 import { executeCommand, registerCommand } from '../../platform/commands';
 import { getSetting, registerConfiguration, updateSetting } from '../../platform/configuration';
 import {
@@ -187,6 +188,7 @@ function packApi(a: Applied) {
     views: { registerContainer: track(registerViewContainer), register: track(registerView) },
     editors: { registerType: track(registerEditorType), registerFileEditor: track(registerFileEditor), open: editors.openEditor },
     statusBar: { register: track(registerStatusItem) },
+    cheats: { registerFormat: track(registerCheatFormat) },
     settings: { get: getSetting, update: updateSetting },
     notifications: { info: notifications.info, warn: notifications.warn, error: notifications.error },
     input: { quickPick: showQuickPick, inputBox: showInputBox, confirm, file: showFileDialog },
