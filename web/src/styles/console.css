@@ -64,6 +64,23 @@
 .disasm-label { color: var(--vscode-symbolIcon-functionForeground, #b180d7); font-weight: 600; }
 .disasm-symbol { color: var(--vscode-descriptionForeground); }
 
+/* Access Trace */
+.trace { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.trace-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, #2b2b2b); flex-wrap: wrap; }
+.trace-toolbar .button { display: inline-flex; align-items: center; gap: 4px; }
+.trace-ranges { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.trace-range { display: inline-flex; align-items: center; gap: 2px; padding: 1px 2px 1px 8px; border-radius: 10px; background: var(--vscode-badge-background, #4d4d4d); color: var(--vscode-badge-foreground, #fff); font-size: 12px; }
+.trace-note { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; color: var(--vscode-editorWarning-foreground, #cca700); }
+.trace-table { flex: 1; overflow: auto; font-family: var(--vscode-editor-font-family); font-size: 12px; }
+.trace-row { display: grid; grid-template-columns: 64px 40px 80px minmax(120px, 1.4fr) 44px minmax(120px, 1fr) 80px minmax(60px, 0.6fr); gap: 8px; align-items: center; height: 20px; padding: 0 10px; white-space: nowrap; }
+.trace-row > * { overflow: hidden; text-overflow: ellipsis; }
+.trace-row:hover { background: var(--vscode-list-hoverBackground); }
+.trace-head { position: sticky; top: 0; background: var(--vscode-editor-background); color: var(--vscode-descriptionForeground); font-family: var(--vscode-font-family); }
+.trace-row .link-button { font-family: inherit; font-size: inherit; padding: 0; text-align: left; }
+.trace-where { color: var(--vscode-symbolIcon-functionForeground, #b180d7); }
+.trace-store { color: #ce9178; }
+.trace-load { color: #4ec9b0; }
+
 /* ── Memory ──────────────────────────────────────────────────────────── */
 .memview-head, .memview-row { display: flex; align-items: center; height: 20px; white-space: pre; padding-left: 10px; }
 .memview-head { color: var(--vscode-descriptionForeground); border-bottom: 1px solid var(--vscode-widget-border); }

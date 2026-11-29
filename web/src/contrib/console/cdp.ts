@@ -128,6 +128,15 @@ export interface Module {
   source: string;
 }
 
+/** A Trace record; access traces fill `access`. */
+export interface TraceRecord {
+  index: number;
+  frame: number;
+  cpu: string;
+  pc: number;
+  access?: { address?: Address | null; length: number; write: boolean; value?: Value | null } | null;
+}
+
 export interface Instruction {
   address: number;
   bytes: string;

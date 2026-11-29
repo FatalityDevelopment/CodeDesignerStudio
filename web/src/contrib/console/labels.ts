@@ -4,6 +4,7 @@
 
 import { computed, signal } from '../../base/signals';
 import { toDisposable, type Disposable } from '../../base/disposable';
+import type { TargetDescription } from './cdp';
 
 /** The layers, highest first. */
 export const LAYERS = ['user', 'game', 'modules', 'sdk', 'os', 'hardware'] as const;
@@ -89,6 +90,15 @@ export function labelNear(space: string, address: number, limit = 0x1000): { lab
 /** "name" or "name+0x14". */
 export function labelText(near: { label: Label; offset: number }): string {
   return near.offset ? `${near.label.name}+0x${near.offset.toString(16)}` : near.label.name;
+}
+
+/**
+ * Where labels for a CPU's code addresses are kept: a memory space's addresses wrap at its size (IOP RAM's mirrors,
+ * KSEG addresses), so a label at an offset names every alias of it.
+ */
+export function labelAddress(d: TargetDescription, spaceId: string, address: number): number {
+  const space = d.spaces.find(s => s.id === spaceId);
+  return space?.kind === 'SPACE_KIND_MEMORY' && space.size > 0 ? address % space.size : address;
 }
 
 /** How many labels each layer has (for status text). */

@@ -5,6 +5,8 @@
 //   POST /api/console/attach        {address}: connect to an emulator already running (host:port)
 //   POST /api/console/stop          stop the launched emulator (after it saves its media), or detach
 //   POST /api/console/call          {service, method, request}: one CDP call; bytes are base64 both ways
+//   POST /api/console/collect       {service, method, request, limit?}: a server stream read to its end, as
+//                                   {items: [...]}
 //   WS   /api/console/events        {type:'status'|'output'|'event'} as they happen; send {type:'input', port,
 //                                   controls, pointers?} to set controller input
 //   WS   /api/console/frames?fps=   binary frames: width u32, height u32, frame u32 (little-endian), then RGBA
@@ -75,6 +77,18 @@ export async function handleConsoleRoutes(req: IncomingMessage, res: ServerRespo
         if (!SERVICES.includes(service) || typeof b.method !== 'string') { json(res, 400, { error: 'Unknown service or method.' }); return true; }
         try {
           json(res, 200, await target.call(service, b.method, b.request ?? {}));
+        } catch (error) {
+          json(res, httpStatus(statusCode(error)), { error: describeError(error), code: statusCode(error) });
+        }
+        return true;
+      }
+      case 'POST /api/console/collect': {
+        const b = await readJson(req);
+        const service = b.service as ServiceName;
+        if (!SERVICES.includes(service) || typeof b.method !== 'string') { json(res, 400, { error: 'Unknown service or method.' }); return true; }
+        try {
+          const limit = typeof b.limit === 'number' && b.limit > 0 ? Math.min(b.limit, 1_000_000) : 100_000;
+          json(res, 200, { items: await target.collect(service, b.method, b.request ?? {}, limit) });
         } catch (error) {
           json(res, httpStatus(statusCode(error)), { error: describeError(error), code: statusCode(error) });
         }

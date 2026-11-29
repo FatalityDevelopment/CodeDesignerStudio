@@ -11,8 +11,8 @@ import { error as showError, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
 import { CdpError, cdp, description, hasCapability, paused, pauseCount, status } from './consoleService';
 import { breakpoints, parseAddress, refreshBreakpoints, toggleBreakpoint } from './debugModel';
-import { fromBase64, hex, type Cpu, type Instruction, type TargetDescription } from './cdp';
-import { labelAt, labelNear, labelText } from './labels';
+import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
+import { labelAddress, labelAt, labelNear, labelText } from './labels';
 
 export const DISASSEMBLY = 'console.disassembly';
 const ROW = 20;
@@ -24,15 +24,6 @@ let serial = 0;
 export function showDisassembly(cpu?: string, address?: number): void {
   editors.openEditor({ typeId: DISASSEMBLY, resource: 'console-disassembly', title: 'Disassembly', icon: 'symbol-misc' });
   if (cpu !== undefined && address !== undefined) { disassemblyRequest.set({ cpu, address, serial: ++serial }); }
-}
-
-/**
- * Where labels for a CPU's code addresses are kept: a memory space's addresses wrap at its size (IOP RAM's mirrors,
- * KSEG addresses), so a label at an offset names every alias of it.
- */
-export function labelAddress(d: TargetDescription, spaceId: string, address: number): number {
-  const space = d.spaces.find(s => s.id === spaceId);
-  return space?.kind === 'SPACE_KIND_MEMORY' && space.size > 0 ? address % space.size : address;
 }
 
 function bytesHex(base64: string): string {

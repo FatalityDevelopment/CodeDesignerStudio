@@ -56,6 +56,14 @@ export async function cdp<T = any>(service: string, method: string, request: unk
   return body as T;
 }
 
+/** A CDP server stream read to its end (Trace.Records), at most `limit` messages. */
+export async function cdpCollect<T = any>(service: string, method: string, request: unknown = {}, limit?: number): Promise<T[]> {
+  const res = await fetch('/api/console/collect', { method: 'POST', body: JSON.stringify({ service, method, request, limit }) });
+  const body = await res.json().catch(() => ({ error: `${service}.${method} failed (${res.status})` }));
+  if (!res.ok) { throw new CdpError(body.error ?? `${service}.${method} failed`, body.code); }
+  return body.items as T[];
+}
+
 export class CdpError extends Error {
   readonly code?: number;
   constructor(message: string, code?: number) {
