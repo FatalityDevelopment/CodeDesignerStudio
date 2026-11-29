@@ -3,7 +3,7 @@
 //   GET  /api/console/status        the connection: idle, launching, connected (with Hello), exited, error
 //   POST /api/console/launch        {name, program, args, cwd}: start an emulator (args may hold ${portFile})
 //   POST /api/console/attach        {address}: connect to an emulator already running (host:port)
-//   POST /api/console/stop          stop the launched emulator, or detach
+//   POST /api/console/stop          stop the launched emulator (after it saves its media), or detach
 //   POST /api/console/call          {service, method, request}: one CDP call; bytes are base64 both ways
 //   WS   /api/console/events        {type:'status'|'output'|'event'} as they happen; send {type:'input', port,
 //                                   controls, pointers?} to set controller input
@@ -66,7 +66,7 @@ export async function handleConsoleRoutes(req: IncomingMessage, res: ServerRespo
         return true;
       }
       case 'POST /api/console/stop':
-        target.stop();
+        await target.shutdown();
         json(res, 200, target.status);
         return true;
       case 'POST /api/console/call': {

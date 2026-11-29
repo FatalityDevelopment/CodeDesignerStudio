@@ -192,6 +192,17 @@ class Target {
   }
 
   /** Stops a launched emulator, or detaches from an attached one. */
+  /**
+   * Stops a launched emulator after asking it to save its media (memory cards, cartridge saves): ending the
+   * process skips the saving it does on a normal exit. Emulators without Storage just stop.
+   */
+  async shutdown(): Promise<void> {
+    if (this.json && this.status.launched) {
+      await call(this.json.Storage, 'Flush', {}, 5000).catch(() => {});
+    }
+    this.stop();
+  }
+
   stop(): void {
     this.generation++;
     this.dropClients();

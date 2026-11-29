@@ -1,76 +1,34 @@
-// The game view: the target's screen, streamed (server/src/console: /api/console/frames), with the keyboard as
-// the first controller while the view has focus. Works for every emulator, since every CDP server streams
-// frames and describes its screens and controls.
+// The game view: the target's screen, streamed (server/src/console: /api/console/frames), played with the
+// keyboard (the first controller port, while the view has focus) and gamepads (gamepad n drives port n+1),
+// through the bindings of the controller screen. Works for every emulator: every CDP server streams frames and
+// describes its screens and controls.
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { executeCommand } from '../../platform/commands';
-import { getSetting } from '../../platform/configuration';
 import { cdp, description, hasCapability, paused, sendInput, status } from './consoleService';
-import type { InputPort } from './cdp';
+import { bindingsFor, controlValues, currentDevice, readGamepad } from './inputMap';
 
 export const GAME_VIEW = 'console.game';
 
 /** Width, height and frame number (u32 each) before the RGBA bytes; see server/src/console/routes.ts. */
 const HEADER = 12;
 
-/**
- * Keys (KeyboardEvent.code) to control ids. A key names several ids so one map serves every pad: the first
- * id the port's device has is used (X is the PlayStation's cross and Nintendo's A).
- */
-export const DEFAULT_KEYS: Record<string, string[]> = {
-  ArrowUp: ['up', 'dpad-up'],
-  ArrowDown: ['down', 'dpad-down'],
-  ArrowLeft: ['left', 'dpad-left'],
-  ArrowRight: ['right', 'dpad-right'],
-  KeyX: ['cross', 'a'],
-  KeyC: ['circle', 'b'],
-  KeyZ: ['square', 'y'],
-  KeyS: ['triangle', 'x'],
-  KeyQ: ['l1', 'l'],
-  KeyE: ['r1', 'r'],
-  Digit1: ['l2', 'zl', 'z'],
-  Digit3: ['r2', 'zr'],
-  Enter: ['start'],
-  ShiftRight: ['select'],
-  Backspace: ['select'],
-  KeyA: ['l3'],
-  KeyD: ['r3'],
-};
-
-/** The key map: the defaults, overridden by `console.keyboard` (code to control id, or a list of ids). */
-export function keyMap(): Record<string, string[]> {
-  const custom = getSetting<Record<string, unknown>>('console.keyboard') ?? {};
-  const map: Record<string, string[]> = { ...DEFAULT_KEYS };
-  for (const [code, ids] of Object.entries(custom)) {
-    if (typeof ids === 'string') { map[code] = [ids]; }
-    else if (Array.isArray(ids)) { map[code] = ids.filter((x): x is string => typeof x === 'string'); }
-  }
-  return map;
-}
-
-/** The control a key presses on a port's current device, if any. */
-export function controlFor(code: string, port: InputPort | undefined, map = keyMap()): string | undefined {
-  const device = port?.devices.find(d => d.id === port.current_device);
-  const ids = map[code];
-  if (!device || !ids) { return undefined; }
-  return ids.find(id => device.controls.some(c => c.id === id && c.kind === 'INPUT_CONTROL_KIND_BUTTON'));
-}
-
 function GameView() {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const host = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [frame, setFrame] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
-  const pressed = useRef(new Set<string>());
+  const [pads, setPads] = useState(0);
+  const keys = useRef(new Set<string>());
+  const sent = useRef<Record<string, string>>({});
   const s = status();
   const d = description();
   const isPaused = !!paused();
   const connected = s.state === 'connected';
   const screen = d?.screens[0];
-  const port = d?.input_ports[0];
+  const firstPort = d?.input_ports[0];
 
   // The frame stream, while connected.
   useEffect(() => {
@@ -100,22 +58,41 @@ function GameView() {
     return () => ws.close();
   }, [connected, s.address]);
 
-  // Input: the keys held now, as one state per change.
-  const sendState = () => {
-    if (!port) { return; }
-    const map = keyMap();
-    const controls: Record<string, number> = {};
-    for (const [code, ids] of Object.entries(map)) {
-      const id = controlFor(code, port, map);
-      if (id && ids.length) { controls[id] = Math.max(controls[id] ?? 0, pressed.current.has(code) ? 1 : 0); }
-    }
-    sendInput(port.id, controls);
-  };
-  const releaseAll = () => {
-    if (pressed.current.size) { pressed.current.clear(); sendState(); }
-  };
-  useEffect(() => releaseAll, []);
+  /** Sends each port's state when it changed: the keyboard (port 1) and the gamepad for each port. */
+  const push = useCallback(() => {
+    const target = description();
+    if (!target || status().state !== 'connected') { return; }
+    const gamepads = navigator.getGamepads?.() ?? [];
+    target.input_ports.forEach((port, i) => {
+      const device = currentDevice(port);
+      const pad = gamepads[i] ?? null;
+      if (!device || (i > 0 && !pad)) { return; }
+      const values = controlValues(device, bindingsFor(target.system.id, port), i === 0 ? keys.current : new Set(), pad ? readGamepad(pad) : null);
+      const text = JSON.stringify(values);
+      if (sent.current[port.id] !== text) {
+        sent.current[port.id] = text;
+        sendInput(port.id, values);
+      }
+    });
+  }, []);
 
+  // Gamepads: polled each animation frame while the view is open (the Gamepad API has no input events).
+  useEffect(() => {
+    if (!connected) { return; }
+    let frameId = 0;
+    const poll = () => {
+      setPads((navigator.getGamepads?.() ?? []).filter(Boolean).length);
+      push();
+      frameId = requestAnimationFrame(poll);
+    };
+    frameId = requestAnimationFrame(poll);
+    return () => cancelAnimationFrame(frameId);
+  }, [connected, push]);
+
+  // Leaving the view lets go of everything held.
+  useEffect(() => () => { keys.current.clear(); push(); }, [push]);
+
+  const bound = (code: string) => !!d && !!firstPort && code in bindingsFor(d.system.id, firstPort).keyboard;
   const aspect = screen && screen.aspect_x && screen.aspect_y ? screen.aspect_x / screen.aspect_y : size ? size.width / size.height : 4 / 3;
 
   return (
@@ -123,9 +100,11 @@ function GameView() {
       <div className="game-toolbar">
         <span className="game-title">{d ? `${d.system.name}${d.game?.title ? ` · ${d.game.title}` : ''}` : 'Game'}</span>
         <span className="muted">{connected ? `${size ? `${size.width}×${size.height} · ` : ''}frame ${frame}` : s.state}</span>
+        {pads > 0 && <span className="muted" title="Gamepads connected: gamepad n plays controller port n"><Codicon name="game" /> {pads}</span>}
         <span className="spacer" />
         {connected && (
           <>
+            <button className="action" title="Controllers…" onClick={() => void executeCommand('console.setup', 'controllers')}><Codicon name="settings-gear" /></button>
             <button className="action" title={isPaused ? 'Continue (F5)' : 'Pause (F6)'} onClick={() => void executeCommand(isPaused ? 'console.resume' : 'console.pause')}>
               <Codicon name={isPaused ? 'debug-continue' : 'debug-pause'} />
             </button>
@@ -137,25 +116,25 @@ function GameView() {
           </>
         )}
       </div>
-      <div className="game-stage" ref={host}>
+      <div className="game-stage">
         {connected ? (
           <canvas
             ref={canvas}
             className={`game-canvas${focused ? ' focused' : ''}`}
             tabIndex={0}
             style={{ aspectRatio: String(aspect) }}
-            title={port ? `Click, then play with the keyboard as ${port.name} (arrows, X C Z S, Q E 1 3, Enter)` : undefined}
+            title={firstPort ? `Click, then play ${firstPort.name} with the keyboard (Controllers… changes the keys)` : undefined}
             onFocus={() => setFocused(true)}
-            onBlur={() => { setFocused(false); releaseAll(); }}
+            onBlur={() => { setFocused(false); keys.current.clear(); push(); }}
             onKeyDown={e => {
-              if (!controlFor(e.code, port)) { return; }
+              if (!bound(e.code)) { return; }
               e.preventDefault();
-              if (!pressed.current.has(e.code)) { pressed.current.add(e.code); sendState(); }
+              if (!keys.current.has(e.code)) { keys.current.add(e.code); push(); }
             }}
             onKeyUp={e => {
-              if (!pressed.current.delete(e.code)) { return; }
+              if (!keys.current.delete(e.code)) { return; }
               e.preventDefault();
-              sendState();
+              push();
             }}
           />
         ) : (

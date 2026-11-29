@@ -20,6 +20,7 @@ import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, promptBreakpoint, RegistersView } from './debugViews';
 import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
+import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
 import { breakpoints, refreshBreakpoints } from './debugModel';
 import { hex } from './cdp';
 import { getSetting } from '../../platform/configuration';
@@ -90,6 +91,7 @@ function TargetView() {
         <button className="action" title="Game" onClick={openGameView}><Codicon name="device-desktop" /></button>
         <button className="action" title="Disassembly" onClick={() => showDisassembly()}><Codicon name="symbol-misc" /></button>
         <button className="action" title="Memory" onClick={() => showMemory()}><Codicon name="database" /></button>
+        <button className="action" title="Console Setup: controllers, memory cards, accessories, settings" onClick={() => showSetup()}><Codicon name="settings-gear" /></button>
         <button className="action" title="Emulator output" onClick={() => getChannel(OUTPUT_CHANNEL).show()}><Codicon name="output" /></button>
       </div>
       <dl className="run-facts">
@@ -139,9 +141,9 @@ export function activateConsole(): void {
         type: 'array', default: DEFAULT_LAUNCH, order: 1,
         description: 'How emulators are started, as VS Code\'s launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it.',
       },
-      'console.keyboard': {
+      'console.controllers': {
         type: 'object', default: {}, order: 2,
-        description: 'Keys for the game view\'s first controller, as KeyboardEvent codes to control ids (or lists of them), over the defaults: arrows, X/C/Z/S (cross, circle, square, triangle or A, B, Y, X), Q/E (L1/R1), 1/3 (L2/R2), Enter (Start), Right Shift (Select).',
+        description: 'Controller bindings per console and port, as Console Setup > Controllers saves them: {"<console>": {"<port>": {"keyboard": {"KeyX": "cross"}, "gamepad": {"b0": "cross", "a0": "l-stick-x"}}}}. Without one a port uses the defaults: arrows, X/C/Z/S, Q/E, 1/3, Enter and Right Shift on the keyboard, and the standard gamepad layout.',
       },
     },
   });
@@ -154,6 +156,7 @@ export function activateConsole(): void {
     actions: [
       { command: 'console.start', icon: 'debug-start', title: 'Start Emulator…' },
       { command: 'console.openGame', icon: 'device-desktop', title: 'Game' },
+      { command: 'console.setup', icon: 'settings-gear', title: 'Console Setup' },
     ],
   });
   registerView({
@@ -176,6 +179,7 @@ export function activateConsole(): void {
   registerEditorType({ typeId: GAME_VIEW, render: renderGameView });
   registerEditorType({ typeId: DISASSEMBLY, render: renderDisassembly });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
+  registerEditorType({ typeId: SETUP, render: renderSetup });
 
   registerCommand({
     id: 'console.start', title: 'Start Emulator…', category: 'Run',
@@ -212,6 +216,10 @@ export function activateConsole(): void {
   registerCommand({ id: 'console.stepInto', title: 'Step Into', category: 'Run', enabled: () => !!paused(), run: step('STEP_KIND_INTO', 'Step Into') });
   registerCommand({ id: 'console.stepOut', title: 'Step Out', category: 'Run', enabled: () => !!paused(), run: step('STEP_KIND_OUT', 'Step Out') });
   registerCommand({ id: 'console.openGame', title: 'Show Game', category: 'Run', run: openGameView });
+  registerCommand({
+    id: 'console.setup', title: 'Console Setup (Controllers, Memory Cards, Accessories, Settings)', category: 'Run',
+    run: arg => showSetup(typeof arg === 'string' ? arg as SetupTab : undefined),
+  });
   registerCommand({ id: 'console.showDisassembly', title: 'Show Disassembly', category: 'Run', run: () => showDisassembly() });
   registerCommand({ id: 'console.showMemory', title: 'Show Memory', category: 'Run', run: () => showMemory() });
   registerCommand({

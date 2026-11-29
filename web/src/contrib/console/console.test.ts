@@ -1,28 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { valueHex } from './cdp';
-import { controlFor, DEFAULT_KEYS } from './gameView';
-import type { InputPort } from './cdp';
+import { fromBase64, valueHex, type InputPort, type Region } from './cdp';
 import { addressDigits, asciiOf, changedRegisters, parseAddress, typeNibble } from './debugModel';
 import { registerBytes } from './debugViews';
+import { bindingsFor, controlValues, defaultBindings, gamepadInputName, keyName, rebind, unbind } from './inputMap';
 import { regionAt } from './memoryEditor';
-import { fromBase64 } from './cdp';
-import type { Region } from './cdp';
 
-const port = (controls: string[]): InputPort => ({
-  id: 'port-1', name: 'Port 1', current_device: 'pad', accessory_slots: [],
-  devices: [{ id: 'pad', name: 'Pad', controls: controls.map(id => ({ id, name: id, kind: 'INPUT_CONTROL_KIND_BUTTON', min: 0, max: 1, pressure: false })) }],
-});
+describe('controller bindings', () => {
+  const pad = (controls: Array<[string, string, number?, number?]>): InputPort => ({
+    id: 'port-1', name: 'Port 1', current_device: 'pad', accessory_slots: [],
+    devices: [{ id: 'pad', name: 'Pad', controls: controls.map(([id, kind, min = 0, max = 1]) => ({ id, name: id, kind: `INPUT_CONTROL_KIND_${kind}`, min, max, pressure: false })) }],
+  });
+  const dualshock = pad([['cross', 'BUTTON'], ['start', 'BUTTON'], ['up', 'BUTTON'], ['l-stick-x', 'AXIS', 0, 255]]);
+  const snes = pad([['a', 'BUTTON'], ['b', 'BUTTON'], ['start', 'BUTTON'], ['up', 'BUTTON']]);
 
-describe('game view keys', () => {
-  it('press the first control the pad has, so one map serves every console', () => {
-    const dualshock = port(['cross', 'circle', 'up', 'start']);
-    const snes = port(['a', 'b', 'x', 'y', 'up', 'start']);
-    expect(controlFor('KeyX', dualshock, DEFAULT_KEYS)).toBe('cross');
-    expect(controlFor('KeyX', snes, DEFAULT_KEYS)).toBe('a');
-    expect(controlFor('ArrowUp', snes, DEFAULT_KEYS)).toBe('up');
-    expect(controlFor('KeyQ', snes, DEFAULT_KEYS)).toBeUndefined();
-    expect(controlFor('KeyP', dualshock, DEFAULT_KEYS)).toBeUndefined();
-    expect(controlFor('KeyX', undefined, DEFAULT_KEYS)).toBeUndefined();
+  it('default to the ids each pad has, so one map serves every console', () => {
+    expect(defaultBindings(dualshock.devices[0]).keyboard.KeyX).toBe('cross');
+    expect(defaultBindings(snes.devices[0]).keyboard.KeyX).toBe('a');
+    expect(defaultBindings(snes.devices[0]).keyboard.KeyQ).toBeUndefined();
+    expect(defaultBindings(dualshock.devices[0]).gamepad.a0).toBe('l-stick-x');
+    expect(bindingsFor('nothing-saved', dualshock).keyboard.Enter).toBe('start');
+  });
+
+  it('turn held keys and a gamepad into control values, axes in the control range', () => {
+    const device = dualshock.devices[0];
+    const bindings = defaultBindings(device);
+    expect(controlValues(device, bindings, new Set(['KeyX']), null)).toEqual({ cross: 1, start: 0, up: 0, 'l-stick-x': 127 });
+    const stick = controlValues(device, bindings, new Set(), { buttons: new Set([9]), axes: [-1, 0] });
+    expect(stick.start).toBe(1);
+    expect(stick['l-stick-x']).toBe(0);
+  });
+
+  it('rebind an input to one control at a time, and unbind', () => {
+    const bindings = defaultBindings(dualshock.devices[0]);
+    const moved = rebind(bindings, 'keyboard', 'KeyP', 'cross');
+    expect(moved.keyboard.KeyP).toBe('cross');
+    expect(moved.keyboard.KeyX).toBeUndefined();
+    expect(Object.values(unbind(moved, 'cross').keyboard)).not.toContain('cross');
+    expect(keyName('ArrowUp')).toBe('↑');
+    expect(keyName('KeyX')).toBe('X');
+    expect(gamepadInputName('a1-')).toBe('Axis 1 -');
+    expect(gamepadInputName('b9')).toBe('Button 9');
   });
 });
 

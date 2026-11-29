@@ -99,3 +99,29 @@
 .map-twisty { width: 16px; display: inline-flex; justify-content: center; border: 0; background: none; color: inherit; padding: 0; cursor: pointer; flex-shrink: 0; }
 .map-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-range { font-family: var(--vscode-editor-font-family); font-size: 11px; }
+
+/* ── Console Setup ───────────────────────────────────────────────────── */
+.setup-ports { display: flex; gap: 4px; margin-bottom: 12px; }
+.setup-row { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; flex-wrap: wrap; }
+.setup-row label { color: var(--vscode-descriptionForeground); }
+.setup-row .spacer { flex: 1; }
+.setup-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.setup-table th { text-align: left; font-weight: 600; color: var(--vscode-descriptionForeground); padding: 4px 8px; border-bottom: 1px solid var(--vscode-widget-border); }
+.setup-table td { padding: 3px 8px; border-bottom: 1px solid #ffffff0a; }
+.setup-table tr.active td:first-child { color: var(--vscode-focusBorder); font-weight: 600; }
+.setup-bind {
+  min-width: 120px; padding: 2px 10px; border: 1px solid var(--vscode-widget-border); border-radius: 4px; background: var(--vscode-input-background);
+  color: var(--vscode-foreground); font: inherit; font-family: var(--vscode-editor-font-family); cursor: pointer; text-align: left;
+}
+.setup-bind:hover { border-color: var(--vscode-focusBorder); }
+.setup-bind.capturing { border-color: var(--vscode-focusBorder); background: var(--vscode-inputOption-activeBackground, #2489db51); font-family: var(--vscode-font-family); }
+.setup-led { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #ffffff1a; }
+.setup-led.on { background: #89d185; box-shadow: 0 0 6px #89d185; }
+.setup-axis { width: 100px; }
+.setup-note { margin-top: 14px; font-size: 12px; }
+.setup-empty { color: var(--vscode-descriptionForeground); padding: 12px 0; }
+.setup-cards .account-card p code { font-family: var(--vscode-editor-font-family); }
+.setup-setting { padding: 8px 0; border-top: 1px solid #ffffff0a; }
+.setup-setting:first-of-type { border-top: 0; }
+.setup-setting-label { font-weight: 600; margin-bottom: 2px; }
+.setup-setting-description { font-size: 12px; margin-bottom: 6px; }
