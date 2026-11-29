@@ -5,10 +5,11 @@
 import { Codicon } from '../../base/Codicon';
 import { executeCommand, registerCommand } from '../../platform/commands';
 import { registerConfiguration } from '../../platform/configuration';
-import { registerEditorType, registerStatusItem, registerView, registerViewContainer } from '../../platform/contributions';
+import { registerEditorType, registerFileEditor, registerStatusItem, registerView, registerViewContainer } from '../../platform/contributions';
 import { registerKeybinding } from '../../platform/keybindings';
 import { error as showError, info } from '../../platform/notifications';
 import { getChannel } from '../../platform/output';
+import { showFileDialog } from '../../platform/fileDialog';
 import { showInputBox, showQuickPick } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { updateLayout } from '../../workbench/layout';
@@ -21,6 +22,9 @@ import { BreakpointsView, MemoryMapView, promptBreakpoint, RegistersView } from 
 import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
+import { activeWorkspace, restoreActiveWorkspace, workspaceConsole } from './consoleWorkspace';
+import { createWorkspace, saveWorkspaceSetup, startWorkspace } from './workspaceCommands';
+import { renderWorkspace, WORKSPACE_EDITOR, workspaceInput } from './workspaceEditor';
 import { breakpoints, refreshBreakpoints } from './debugModel';
 import { hex } from './cdp';
 import { getSetting } from '../../platform/configuration';
@@ -67,7 +71,11 @@ function TargetView() {
       <div className="run-empty">
         {s.error && <p className="run-error"><Codicon name="error" /> {s.error}</p>}
         <p>Start an emulator from a launch configuration, or attach to one that is running.</p>
-        <button className="button" onClick={() => void executeCommand('console.start')}><Codicon name="debug-start" /> Start Emulator…</button>
+        {activeWorkspace() && (
+          <button className="button" onClick={() => void executeCommand('console.start')}><Codicon name="debug-start" /> Start {activeWorkspace()!.workspace.name}</button>
+        )}
+        <button className={`button${activeWorkspace() ? ' secondary' : ''}`} onClick={() => void executeCommand('console.startConfiguration')}><Codicon name="debug-start" /> Start Emulator…</button>
+        <button className="button secondary" onClick={() => void executeCommand('console.newWorkspace')}><Codicon name="new-file" /> New Console Workspace…</button>
         <button className="button secondary" onClick={() => void executeCommand('console.attach')}>Attach…</button>
       </div>
     );
@@ -180,9 +188,24 @@ export function activateConsole(): void {
   registerEditorType({ typeId: DISASSEMBLY, render: renderDisassembly });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
   registerEditorType({ typeId: SETUP, render: renderSetup });
+  registerEditorType({ typeId: WORKSPACE_EDITOR, render: renderWorkspace });
+  registerFileEditor({ id: 'console.workspace', matches: path => workspaceConsole(path) !== undefined, input: workspaceInput });
 
   registerCommand({
-    id: 'console.start', title: 'Start Emulator…', category: 'Run',
+    id: 'console.start', title: 'Start', category: 'Run',
+    run: async () => {
+      // The open console workspace if there is one, else a launch configuration.
+      const ws = activeWorkspace();
+      if (!ws) { await executeCommand('console.startConfiguration'); return; }
+      updateLayout({ sideBarVisible: true, sideBarContainer: 'run' });
+      await guarded('Start', async () => {
+        const next = await startWorkspace(ws.path);
+        if (next?.state === 'error') { showError(next.error ?? 'The emulator did not start.'); getChannel(OUTPUT_CHANNEL).show(); }
+      });
+    },
+  });
+  registerCommand({
+    id: 'console.startConfiguration', title: 'Start Emulator from a Launch Configuration…', category: 'Run',
     run: async () => {
       const configs = launchConfigurations();
       if (!configs.length) { info('Add a launch configuration in Settings (Emulators: Launch Configurations).'); return; }
@@ -219,6 +242,18 @@ export function activateConsole(): void {
   registerCommand({
     id: 'console.setup', title: 'Console Setup (Controllers, Memory Cards, Accessories, Settings)', category: 'Run',
     run: arg => showSetup(typeof arg === 'string' ? arg as SetupTab : undefined),
+  });
+  registerCommand({ id: 'console.newWorkspace', title: 'New Console Workspace…', category: 'Run', run: createWorkspace });
+  registerCommand({
+    id: 'console.saveWorkspaceSetup', title: 'Save Current Setup to the Console Workspace', category: 'Run',
+    enabled: () => !!activeWorkspace() && status().state === 'connected', run: saveWorkspaceSetup,
+  });
+  registerCommand({
+    id: 'console.openWorkspace', title: 'Open Console Workspace…', category: 'Run',
+    run: async () => {
+      const path = await showFileDialog({ title: 'Open Console Workspace', key: 'consoleWorkspace', filters: [{ label: 'Console workspaces', extensions: ['cdps2', 'cdn64', 'cdsnes', 'cdnes', 'cdgba', 'cdgbc', 'cdgb', 'cdnds', 'cdps1', 'cdgc'] }] });
+      if (path) { editors.openEditor(workspaceInput(path)); }
+    },
   });
   registerCommand({ id: 'console.showDisassembly', title: 'Show Disassembly', category: 'Run', run: () => showDisassembly() });
   registerCommand({ id: 'console.showMemory', title: 'Show Memory', category: 'Run', run: () => showMemory() });
@@ -259,5 +294,17 @@ export function activateConsole(): void {
     visible: () => status().state === 'connected' || status().state === 'launching',
   });
 
+  registerStatusItem({
+    id: 'console.workspace', alignment: 'left', priority: 79, command: 'console.openActiveWorkspace',
+    icon: () => 'game', text: () => activeWorkspace()?.workspace.name ?? '',
+    tooltip: () => `Console workspace: ${activeWorkspace()?.path ?? ''}\nF5 starts it`,
+    visible: () => !!activeWorkspace() && status().state !== 'connected',
+  });
+  registerCommand({
+    id: 'console.openActiveWorkspace', title: 'Show the Console Workspace', category: 'Run', enabled: () => !!activeWorkspace(),
+    run: () => { const ws = activeWorkspace(); if (ws) { editors.openEditor(workspaceInput(ws.path)); } },
+  });
+
   followConsole();
+  void restoreActiveWorkspace();
 }

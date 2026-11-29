@@ -111,6 +111,17 @@ const statusItems = registry<StatusItem>();
 const editorTitleActions = registry<EditorTitleAction>();
 const activityActions = registry<ActivityAction>();
 
+/**
+ * An editor a kind of file opens in instead of the text editor (a console workspace opens in its own view).
+ * The text editor stays reachable through `fileInput`.
+ */
+export interface FileEditor {
+  id: string;
+  matches: (path: string) => boolean;
+  input: (path: string) => EditorInput;
+}
+const fileEditors = registry<FileEditor>();
+
 /** A button at the bottom of the activity bar (Accounts, ...). */
 export interface ActivityAction {
   id: string;
@@ -137,6 +148,12 @@ export const registerView = views.add;
 export const registerEditorType = editorTypes.add;
 export const registerMenuItem = menuItems.add;
 export const registerStatusItem = statusItems.add;
+export const registerFileEditor = fileEditors.add;
+
+/** The editor a file opens in, when a feature registered one for it. */
+export function fileEditorFor(path: string): FileEditor | undefined {
+  return fileEditors.items().find(e => e.matches(path));
+}
 
 export function viewContainers(location: ContainerLocation): ViewContainer[] {
   return containers.items().filter(c => c.location === location).sort((a, b) => a.order - b.order);
