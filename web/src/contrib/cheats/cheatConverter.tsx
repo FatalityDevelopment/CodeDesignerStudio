@@ -1,11 +1,11 @@
 // Convert Cheat Codes: paste a code list, pick (or let it detect) its format and the one wanted; the console packs
-// bring the formats (the PS2 pack: raw and CodeBreaker v1 and v7). Titles and descriptions are kept.
+// bring the formats (the PS2 pack: every device omniconvert knows). Titles and descriptions are kept.
 
 import { useMemo, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { loadJson, saveJson } from '../../base/storage';
 import { registerCommand } from '../../platform/commands';
-import { cheatFormats, convertCheats, detectCheatFormat } from '../../platform/cheats';
+import { cheatFormats, cheatOptions, convertCheats, detectCheatFormat, type CheatOption, type CheatOptionValues } from '../../platform/cheats';
 import { consoleInfo } from '../../platform/consoles';
 import { registerEditorType } from '../../platform/contributions';
 import { info } from '../../platform/notifications';
@@ -17,8 +17,34 @@ import { fireActivation } from '../packs/packService';
 const CONVERTER = 'cheats.converter';
 const AUTO = '';
 
-interface Remembered { console?: string; from?: string; to?: string; text?: string }
+interface Remembered { console?: string; from?: string; to?: string; text?: string; options?: CheatOptionValues }
 const remembered = loadJson<Remembered>('cheatConverter', {});
+
+/** One format option: a hex field, a number, a choice or a checkbox. */
+function OptionField({ option: o, value, onChange }: { option: CheatOption; value: number | boolean; onChange: (v: number | boolean) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  if (o.kind === 'boolean') {
+    return <label className="cheats-option" title={o.help}><input type="checkbox" checked={!!value} onChange={e => onChange(e.target.checked)} /> {o.label}</label>;
+  }
+  if (o.kind === 'select') {
+    return (
+      <label className="cheats-option" title={o.help}>{o.label}
+        <select className="select" value={Number(value)} onChange={e => onChange(Number(e.target.value))}>
+          {o.choices?.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </select>
+      </label>
+    );
+  }
+  const shown = draft ?? (o.kind === 'hex' ? Number(value).toString(16).toUpperCase().padStart(4, '0') : String(value));
+  const parse = (t: string) => (o.kind === 'hex' ? (/^[0-9a-f]{1,8}$/i.test(t.trim()) ? parseInt(t, 16) : NaN) : Number(t));
+  return (
+    <label className="cheats-option" title={o.help}>{o.label}
+      <input className={`input${Number.isNaN(parse(shown)) ? ' invalid' : ''}`} value={shown} spellCheck={false} size={o.kind === 'hex' ? 9 : 6}
+        onChange={e => { setDraft(e.target.value); const v = parse(e.target.value); if (!Number.isNaN(v)) { onChange(v); } }}
+        onBlur={() => setDraft(null)} />
+    </label>
+  );
+}
 
 function Converter() {
   const all = cheatFormats();
@@ -30,22 +56,29 @@ function Converter() {
   const [fromId, setFromId] = useState(remembered.from ?? AUTO);
   const [toId, setToId] = useState(remembered.to ?? '');
   const [text, setText] = useState(remembered.text ?? '');
+  const [values, setValues] = useState<CheatOptionValues>(remembered.options ?? {});
 
   const detected = useMemo(() => (text.trim() ? detectCheatFormat(text, current) : undefined), [text, current, formats.length]);
   const from = fromId === AUTO ? detected : formats.find(f => f.id === fromId);
   const to = formats.find(f => f.id === toId) ?? formats.find(f => f.raw) ?? formats[0];
   const result = useMemo(() => {
     if (!text.trim() || !from || !to) { return { output: '' }; }
-    try { return { output: convertCheats(text, from, to) }; } catch (err) { return { error: (err as Error).message }; }
-  }, [text, from, to]);
+    try { return { output: convertCheats(text, from, to, values) }; } catch (err) { return { error: (err as Error).message }; }
+  }, [text, from, to, values]);
 
-  const remember = (next: Partial<Remembered>) => saveJson('cheatConverter', { console: current, from: fromId, to: to?.id, text, ...next });
+  const remember = (next: Partial<Remembered>) => saveJson('cheatConverter', { console: current, from: fromId, to: to?.id, text, options: values, ...next });
+  const setOption = (id: string, value: number | boolean) => {
+    const next = { ...values, [id]: value };
+    setValues(next);
+    remember({ options: next });
+  };
+  const options = cheatOptions(from, to);
 
   if (!all.length) {
     return (
       <div className="accounts"><div className="accounts-inner">
         <h1>Convert Cheat Codes</h1>
-        <p className="muted">No console pack with cheat formats is enabled (the PS2 pack brings CodeBreaker's). Enable one in the Consoles view.</p>
+        <p className="muted">No console pack with cheat formats is enabled (the PS2 pack brings Action Replay, CodeBreaker and GameShark's). Enable one in the Consoles view.</p>
       </div></div>
     );
   }
@@ -59,6 +92,11 @@ function Converter() {
             {consoleIds.map(id => <option key={id} value={id}>{consoleInfo(id)?.name ?? id}</option>)}
           </select>
         </div>
+        {options.length > 0 && (
+          <div className="cheats-options">
+            {options.map(o => <OptionField key={o.id} option={o} value={values[o.id] ?? o.default} onChange={v => setOption(o.id, v)} />)}
+          </div>
+        )}
         <div className="cheats-panes">
           <div className="cheats-pane">
             <div className="cheats-bar">

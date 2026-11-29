@@ -87,10 +87,13 @@ export function deactivate() {}
 (`read`, `write`, `stat`), `emulators` (`path`, `setPath`), `target` (`status`, `description`,
 `call(service, method, request)` for CDP) and `subscribe`.
 
-`api.cheats.registerFormat({id, console, name, toRaw, fromRaw, detect, raw?})` adds a cheat code format to
-Convert Cheat Codes; formats of a console convert through its raw format. Declare them in
+`api.cheats.registerFormat({id, console, name, convert | toRaw/fromRaw, detect, options, raw?})` adds a cheat code
+format to Convert Cheat Codes. Formats convert straight to one another (`convert(text, toId, options)`, when the
+pack converts device to device, as the PS2's does) or through the console's raw format; `options` are fields the
+converter shows (hex, number, choice, checkbox). Declare them in
 `contributes.cheatFormats` (`[{"id": "ps2.cb7", "name": "CodeBreaker v7+"}]`) so opening the converter loads the
-pack. The PS2 pack's CodeBreaker v1/v7 are ported from cb2util and tested against its fixtures.
+pack. The PS2 pack's formats are ported from omniconvert and cb2util and tested against both (see
+`packs/ps2/src/cheats/omni/fixtures/README.md`).
 
 `contributes.fileEditors` (`[{"pattern": "*.ps2", "editor": "ps2.memoryCard"}]`) declares files the script opens
 in its own editor, so opening one loads the pack first; the script registers the editor type. Console Setup's

@@ -1534,6 +1534,14 @@ var CodeBreaker = class {
     this.mode = 2 /* V7 */;
     this.beefcodf = (addr & 1) === 1;
   }
+  /** Starts in v7 with the common key (BEEFC0DE 00000000) already applied, as "CodeBreaker V7 Common" lists do. */
+  setCommonV7() {
+    this.mode = 2 /* V7 */;
+    this.beefcode(true, 0);
+    this.v7Init = true;
+    this.beefcodf = false;
+    this.lines = 0;
+  }
   /** Encrypts the next code of a list (v1 until a beefcode, v7 after). */
   encrypt(addr, val) {
     const out = this.mode === 2 /* V7 */ ? this.cb7Encrypt(addr, val) : cb1Encrypt(addr, val);
@@ -1582,118 +1590,2667 @@ var CodeBreaker = class {
     return [a, v];
   }
 };
-var CODE = /^\s*([0-9A-Fa-f]{8})\s+([0-9A-Fa-f]{8})\s*$/;
-var TITLE = /^\s*".*"\s*$/;
-var hex = (n) => n.toString(16).toUpperCase().padStart(8, "0");
-function decryptCodeList(text) {
-  let cb = new CodeBreaker();
-  let beefcodf = false;
-  let fixBeef = 0;
-  const out = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (TITLE.test(line)) {
-      cb = new CodeBreaker();
-      beefcodf = false;
-      fixBeef = 0;
-      out.push(line);
-      continue;
+
+// ../packs/ps2/src/cheats/omni/ar2.ts
+var AR1_SEED = 84935960;
+var AR2_KEY_ADDR = 3735943886;
+var TABLES = [
+  [
+    0,
+    31,
+    155,
+    105,
+    165,
+    128,
+    144,
+    178,
+    215,
+    68,
+    236,
+    117,
+    59,
+    98,
+    12,
+    163,
+    166,
+    228,
+    31,
+    76,
+    5,
+    228,
+    68,
+    110,
+    217,
+    91,
+    52,
+    230,
+    8,
+    49,
+    145,
+    114
+  ],
+  [
+    0,
+    174,
+    243,
+    123,
+    18,
+    201,
+    131,
+    240,
+    169,
+    87,
+    80,
+    8,
+    4,
+    129,
+    2,
+    33,
+    150,
+    9,
+    15,
+    144,
+    195,
+    98,
+    39,
+    33,
+    59,
+    34,
+    78,
+    136,
+    245,
+    197,
+    117,
+    145
+  ],
+  [
+    0,
+    227,
+    162,
+    69,
+    64,
+    224,
+    9,
+    234,
+    66,
+    101,
+    28,
+    193,
+    235,
+    176,
+    105,
+    20,
+    1,
+    210,
+    142,
+    251,
+    250,
+    134,
+    9,
+    149,
+    27,
+    97,
+    20,
+    14,
+    153,
+    33,
+    236,
+    64
+  ],
+  [
+    0,
+    37,
+    109,
+    79,
+    197,
+    202,
+    4,
+    57,
+    58,
+    125,
+    13,
+    241,
+    67,
+    5,
+    113,
+    102,
+    130,
+    49,
+    33,
+    216,
+    254,
+    77,
+    194,
+    200,
+    204,
+    9,
+    160,
+    6,
+    73,
+    213,
+    241,
+    131
+  ]
+];
+var flip = (b) => (b << 4 | b >> 4) & 255;
+var bytesOf = (w) => [w & 255, w >>> 8 & 255, w >>> 16 & 255, w >>> 24];
+var wordOf = (b) => (b[0] & 255 | (b[1] & 255) << 8 | (b[2] & 255) << 16 | (b[3] & 255) << 24) >>> 0;
+function ar2Decrypt(code, type, seed) {
+  if (type === 7) {
+    if (seed & 1) {
+      type = 1;
+    } else {
+      return ~code >>> 0;
     }
-    const m = CODE.exec(line);
-    if (!m) {
-      out.push(line);
-      continue;
+  }
+  const t = (n, s = seed) => TABLES[n][s & 31];
+  const b = bytesOf(code);
+  switch (type) {
+    case 0:
+      b[3] ^= t(0);
+      b[2] ^= t(1);
+      b[1] ^= t(2);
+      b[0] ^= t(3);
+      break;
+    case 1:
+      b[3] = flip(b[3]) ^ t(0);
+      b[2] = flip(b[2]) ^ t(2);
+      b[1] = flip(b[1]) ^ t(3);
+      b[0] = flip(b[0]) ^ t(1);
+      break;
+    case 2:
+      b[3] += t(0);
+      b[2] += t(1);
+      b[1] += t(2);
+      b[0] += t(3);
+      break;
+    case 3:
+      b[3] -= t(3);
+      b[2] -= t(2);
+      b[1] -= t(1);
+      b[0] -= t(0);
+      break;
+    case 4:
+      b[3] = (b[3] ^ t(0)) + t(0);
+      b[2] = (b[2] ^ t(3)) + t(3);
+      b[1] = (b[1] ^ t(1)) + t(1);
+      b[0] = (b[0] ^ t(2)) + t(2);
+      break;
+    case 5:
+      b[3] = b[3] - t(1) & 255 ^ t(0);
+      b[2] = b[2] - t(2) & 255 ^ t(1);
+      b[1] = b[1] - t(3) & 255 ^ t(2);
+      b[0] = b[0] - t(0) & 255 ^ t(3);
+      break;
+    case 6:
+      b[3] += t(0);
+      b[2] -= t(1, seed + 1);
+      b[1] += t(2, seed + 2);
+      b[0] -= t(3, seed + 3);
+      break;
+    default:
+      break;
+  }
+  return wordOf(b);
+}
+function ar2Encrypt(code, type, seed) {
+  if (type === 7) {
+    if (seed & 1) {
+      type = 1;
+    } else {
+      return ~code >>> 0;
     }
-    const [a, v] = cb.decrypt(parseInt(m[1], 16), parseInt(m[2], 16));
-    if (beefcodf) {
-      beefcodf = false;
-      continue;
+  }
+  const t = (n, s = seed) => TABLES[n][s & 31];
+  const b = bytesOf(code);
+  switch (type) {
+    case 0:
+      b[3] ^= t(0);
+      b[2] ^= t(1);
+      b[1] ^= t(2);
+      b[0] ^= t(3);
+      break;
+    case 1:
+      b[3] = flip(b[3] ^ t(0));
+      b[2] = flip(b[2] ^ t(2));
+      b[1] = flip(b[1] ^ t(3));
+      b[0] = flip(b[0] ^ t(1));
+      break;
+    case 2:
+      b[3] -= t(0);
+      b[2] -= t(1);
+      b[1] -= t(2);
+      b[0] -= t(3);
+      break;
+    case 3:
+      b[3] += t(3);
+      b[2] += t(2);
+      b[1] += t(1);
+      b[0] += t(0);
+      break;
+    case 4:
+      b[3] = b[3] - t(0) & 255 ^ t(0);
+      b[2] = b[2] - t(3) & 255 ^ t(3);
+      b[1] = b[1] - t(1) & 255 ^ t(1);
+      b[0] = b[0] - t(2) & 255 ^ t(2);
+      break;
+    case 5:
+      b[3] = (b[3] ^ t(0)) + t(1);
+      b[2] = (b[2] ^ t(1)) + t(2);
+      b[1] = (b[1] ^ t(2)) + t(3);
+      b[0] = (b[0] ^ t(3)) + t(0);
+      break;
+    case 6:
+      b[3] -= t(0);
+      b[2] += t(1, seed + 1);
+      b[1] -= t(2, seed + 2);
+      b[0] += t(3, seed + 3);
+      break;
+    default:
+      break;
+  }
+  return wordOf(b);
+}
+var Ar2Seed = class {
+  bytes = [0, 0, 0, 0];
+  constructor(key = AR1_SEED) {
+    this.set(key);
+  }
+  /** Sets it from a DEADFACE code's value (big-endian bytes of the key). */
+  set(key) {
+    this.bytes = [key >>> 24, key >>> 16 & 255, key >>> 8 & 255, key & 255];
+  }
+  get() {
+    return (this.bytes[0] << 24 | this.bytes[1] << 16 | this.bytes[2] << 8 | this.bytes[3]) >>> 0;
+  }
+  decrypt(addr, val) {
+    return [ar2Decrypt(addr, this.bytes[0], this.bytes[1]), ar2Decrypt(val, this.bytes[2], this.bytes[3])];
+  }
+  encrypt(addr, val) {
+    return [ar2Encrypt(addr, this.bytes[0], this.bytes[1]), ar2Encrypt(val, this.bytes[2], this.bytes[3])];
+  }
+};
+function ar2BatchDecrypt(code, seed) {
+  for (let i = 0; i + 1 < code.length; i += 2) {
+    [code[i], code[i + 1]] = seed.decrypt(code[i], code[i + 1]);
+    if (code[i] === AR2_KEY_ADDR) {
+      seed.set(code[i + 1]);
+      code.splice(i, 2);
+      i -= 2;
     }
-    if (fixBeef) {
-      if (a === 1048574 || a === 1048575) {
-        fixBeef--;
+  }
+}
+function ar2BatchEncrypt(code, seed) {
+  let next = 4294967295;
+  for (let i = 0; i + 1 < code.length; i += 2) {
+    if (code[i] === AR2_KEY_ADDR) {
+      next = code[i + 1];
+    }
+    [code[i], code[i + 1]] = seed.encrypt(code[i], code[i + 1]);
+    if (next !== 4294967295) {
+      seed.set(next);
+    }
+  }
+}
+function ar1BatchDecrypt(code) {
+  const seed = new Ar2Seed(AR1_SEED);
+  for (let i = 0; i + 1 < code.length; i += 2) {
+    [code[i], code[i + 1]] = seed.decrypt(code[i], code[i + 1]);
+  }
+}
+function ar1BatchEncrypt(code) {
+  const seed = new Ar2Seed(AR1_SEED);
+  for (let i = 0; i + 1 < code.length; i += 2) {
+    [code[i], code[i + 1]] = seed.encrypt(code[i], code[i + 1]);
+  }
+}
+function ar2AddKeyCode(code, seed) {
+  let enable = false;
+  for (let i = 0; i < code.length && !enable; i += 2) {
+    if (code[i] === AR2_KEY_ADDR) {
+      return true;
+    }
+    const cmd = code[i] >>> 28;
+    if (cmd === 15 || cmd === 8) {
+      enable = true;
+    }
+  }
+  if (enable) {
+    code.unshift(AR2_KEY_ADDR, seed.get());
+    seed.set(AR1_SEED);
+  }
+  return enable;
+}
+
+// ../packs/ps2/src/cheats/omni/armaxTables.ts
+var GEN_TABLE0 = [
+  57,
+  49,
+  41,
+  33,
+  25,
+  17,
+  9,
+  1,
+  58,
+  50,
+  42,
+  34,
+  26,
+  18,
+  10,
+  2,
+  59,
+  51,
+  43,
+  35,
+  27,
+  19,
+  11,
+  3,
+  60,
+  52,
+  44,
+  36,
+  63,
+  55,
+  47,
+  39,
+  31,
+  23,
+  15,
+  7,
+  62,
+  54,
+  46,
+  38,
+  30,
+  22,
+  14,
+  6,
+  61,
+  53,
+  45,
+  37,
+  29,
+  21,
+  13,
+  5,
+  28,
+  20,
+  12,
+  4
+];
+var GEN_TABLE1 = [
+  128,
+  64,
+  32,
+  16,
+  8,
+  4,
+  2,
+  1
+];
+var GEN_TABLE2 = [
+  1,
+  2,
+  4,
+  6,
+  8,
+  10,
+  12,
+  14,
+  15,
+  17,
+  19,
+  21,
+  23,
+  25,
+  27,
+  28
+];
+var GEN_TABLE3 = [
+  14,
+  17,
+  11,
+  24,
+  1,
+  5,
+  3,
+  28,
+  15,
+  6,
+  21,
+  10,
+  23,
+  19,
+  12,
+  4,
+  26,
+  8,
+  16,
+  7,
+  27,
+  20,
+  13,
+  2,
+  41,
+  52,
+  31,
+  37,
+  47,
+  55,
+  30,
+  40,
+  51,
+  45,
+  33,
+  48,
+  44,
+  49,
+  39,
+  56,
+  34,
+  53,
+  46,
+  42,
+  50,
+  36,
+  29,
+  32
+];
+var CRC_TABLE0 = [
+  0,
+  4225,
+  8450,
+  12675,
+  16900,
+  21125,
+  25350,
+  29575,
+  33800,
+  38025,
+  42250,
+  46475,
+  50700,
+  54925,
+  59150,
+  63375
+];
+var CRC_TABLE1 = [
+  0,
+  4489,
+  8978,
+  12955,
+  17956,
+  22445,
+  25910,
+  29887,
+  35912,
+  40385,
+  44890,
+  48851,
+  51820,
+  56293,
+  59774,
+  63735
+];
+var GEN_SUB_TABLE = [
+  29,
+  46,
+  122,
+  133,
+  63,
+  171,
+  217,
+  70
+];
+var TABLE0 = [
+  16843776,
+  0,
+  65536,
+  16843780,
+  16842756,
+  66564,
+  4,
+  65536,
+  1024,
+  16843776,
+  16843780,
+  1024,
+  16778244,
+  16842756,
+  16777216,
+  4,
+  1028,
+  16778240,
+  16778240,
+  66560,
+  66560,
+  16842752,
+  16842752,
+  16778244,
+  65540,
+  16777220,
+  16777220,
+  65540,
+  0,
+  1028,
+  66564,
+  16777216,
+  65536,
+  16843780,
+  4,
+  16842752,
+  16843776,
+  16777216,
+  16777216,
+  1024,
+  16842756,
+  65536,
+  66560,
+  16777220,
+  1024,
+  4,
+  16778244,
+  66564,
+  16843780,
+  65540,
+  16842752,
+  16778244,
+  16777220,
+  1028,
+  66564,
+  16843776,
+  1028,
+  16778240,
+  16778240,
+  0,
+  65540,
+  66560,
+  0,
+  16842756
+];
+var TABLE1 = [
+  2148565024,
+  2147516416,
+  32768,
+  1081376,
+  1048576,
+  32,
+  2148532256,
+  2147516448,
+  2147483680,
+  2148565024,
+  2148564992,
+  2147483648,
+  2147516416,
+  1048576,
+  32,
+  2148532256,
+  1081344,
+  1048608,
+  2147516448,
+  0,
+  2147483648,
+  32768,
+  1081376,
+  2148532224,
+  1048608,
+  2147483680,
+  0,
+  1081344,
+  32800,
+  2148564992,
+  2148532224,
+  32800,
+  0,
+  1081376,
+  2148532256,
+  1048576,
+  2147516448,
+  2148532224,
+  2148564992,
+  32768,
+  2148532224,
+  2147516416,
+  32,
+  2148565024,
+  1081376,
+  32,
+  32768,
+  2147483648,
+  32800,
+  2148564992,
+  1048576,
+  2147483680,
+  1048608,
+  2147516448,
+  2147483680,
+  1048608,
+  1081344,
+  0,
+  2147516416,
+  32800,
+  2147483648,
+  2148532256,
+  2148565024,
+  1081344
+];
+var TABLE2 = [
+  520,
+  134349312,
+  0,
+  134348808,
+  134218240,
+  0,
+  131592,
+  134218240,
+  131080,
+  134217736,
+  134217736,
+  131072,
+  134349320,
+  131080,
+  134348800,
+  520,
+  134217728,
+  8,
+  134349312,
+  512,
+  131584,
+  134348800,
+  134348808,
+  131592,
+  134218248,
+  131584,
+  131072,
+  134218248,
+  8,
+  134349320,
+  512,
+  134217728,
+  134349312,
+  134217728,
+  131080,
+  520,
+  131072,
+  134349312,
+  134218240,
+  0,
+  512,
+  131080,
+  134349320,
+  134218240,
+  134217736,
+  512,
+  0,
+  134348808,
+  134218248,
+  131072,
+  134217728,
+  134349320,
+  8,
+  131592,
+  131584,
+  134217736,
+  134348800,
+  134218248,
+  520,
+  134348800,
+  131592,
+  8,
+  134348808,
+  131584
+];
+var TABLE3 = [
+  8396801,
+  8321,
+  8321,
+  128,
+  8396928,
+  8388737,
+  8388609,
+  8193,
+  0,
+  8396800,
+  8396800,
+  8396929,
+  129,
+  0,
+  8388736,
+  8388609,
+  1,
+  8192,
+  8388608,
+  8396801,
+  128,
+  8388608,
+  8193,
+  8320,
+  8388737,
+  1,
+  8320,
+  8388736,
+  8192,
+  8396928,
+  8396929,
+  129,
+  8388736,
+  8388609,
+  8396800,
+  8396929,
+  129,
+  0,
+  0,
+  8396800,
+  8320,
+  8388736,
+  8388737,
+  1,
+  8396801,
+  8321,
+  8321,
+  128,
+  8396929,
+  129,
+  1,
+  8192,
+  8388609,
+  8193,
+  8396928,
+  8388737,
+  8193,
+  8320,
+  8388608,
+  8396801,
+  128,
+  8388608,
+  8192,
+  8396928
+];
+var TABLE4 = [
+  256,
+  34078976,
+  34078720,
+  1107296512,
+  524288,
+  256,
+  1073741824,
+  34078720,
+  1074266368,
+  524288,
+  33554688,
+  1074266368,
+  1107296512,
+  1107820544,
+  524544,
+  1073741824,
+  33554432,
+  1074266112,
+  1074266112,
+  0,
+  1073742080,
+  1107820800,
+  1107820800,
+  33554688,
+  1107820544,
+  1073742080,
+  0,
+  1107296256,
+  34078976,
+  33554432,
+  1107296256,
+  524544,
+  524288,
+  1107296512,
+  256,
+  33554432,
+  1073741824,
+  34078720,
+  1107296512,
+  1074266368,
+  33554688,
+  1073741824,
+  1107820544,
+  34078976,
+  1074266368,
+  256,
+  33554432,
+  1107820544,
+  1107820800,
+  524544,
+  1107296256,
+  1107820800,
+  34078720,
+  0,
+  1074266112,
+  1107296256,
+  524544,
+  33554688,
+  1073742080,
+  524288,
+  0,
+  1074266112,
+  34078976,
+  1073742080
+];
+var TABLE5 = [
+  536870928,
+  541065216,
+  16384,
+  541081616,
+  541065216,
+  16,
+  541081616,
+  4194304,
+  536887296,
+  4210704,
+  4194304,
+  536870928,
+  4194320,
+  536887296,
+  536870912,
+  16400,
+  0,
+  4194320,
+  536887312,
+  16384,
+  4210688,
+  536887312,
+  16,
+  541065232,
+  541065232,
+  0,
+  4210704,
+  541081600,
+  16400,
+  4210688,
+  541081600,
+  536870912,
+  536887296,
+  16,
+  541065232,
+  4210688,
+  541081616,
+  4194304,
+  16400,
+  536870928,
+  4194304,
+  536887296,
+  536870912,
+  16400,
+  536870928,
+  541081616,
+  4210688,
+  541065216,
+  4210704,
+  541081600,
+  0,
+  541065232,
+  16,
+  16384,
+  541065216,
+  4210704,
+  16384,
+  4194320,
+  536887312,
+  0,
+  541081600,
+  536870912,
+  4194320,
+  536887312
+];
+var TABLE6 = [
+  2097152,
+  69206018,
+  67110914,
+  0,
+  2048,
+  67110914,
+  2099202,
+  69208064,
+  69208066,
+  2097152,
+  0,
+  67108866,
+  2,
+  67108864,
+  69206018,
+  2050,
+  67110912,
+  2099202,
+  2097154,
+  67110912,
+  67108866,
+  69206016,
+  69208064,
+  2097154,
+  69206016,
+  2048,
+  2050,
+  69208066,
+  2099200,
+  2,
+  67108864,
+  2099200,
+  67108864,
+  2099200,
+  2097152,
+  67110914,
+  67110914,
+  69206018,
+  69206018,
+  2,
+  2097154,
+  67108864,
+  67110912,
+  2097152,
+  69208064,
+  2050,
+  2099202,
+  69208064,
+  2050,
+  67108866,
+  69208066,
+  69206016,
+  2099200,
+  0,
+  2,
+  69208066,
+  0,
+  2099202,
+  69206016,
+  2048,
+  67108866,
+  67110912,
+  2048,
+  2097154
+];
+var TABLE7 = [
+  268439616,
+  4096,
+  262144,
+  268701760,
+  268435456,
+  268439616,
+  64,
+  268435456,
+  262208,
+  268697600,
+  268701760,
+  266240,
+  268701696,
+  266304,
+  4096,
+  64,
+  268697600,
+  268435520,
+  268439552,
+  4160,
+  266240,
+  262208,
+  268697664,
+  268701696,
+  4160,
+  0,
+  0,
+  268697664,
+  268435520,
+  268439552,
+  266304,
+  262144,
+  266304,
+  262144,
+  268701696,
+  4096,
+  64,
+  268697664,
+  4096,
+  266304,
+  268439552,
+  64,
+  268435520,
+  268697600,
+  268697664,
+  268435456,
+  262144,
+  268439616,
+  0,
+  268701760,
+  262208,
+  268435520,
+  268697600,
+  268439552,
+  268439616,
+  0,
+  268701760,
+  266240,
+  266240,
+  4160,
+  4160,
+  262208,
+  268435456,
+  268701696
+];
+
+// ../packs/ps2/src/cheats/omni/armax.ts
+var u322 = (n) => n >>> 0;
+var ARMAX_AR2_KEY = 67305993;
+var ALPHABET = "0123456789ABCDEFGHJKMNPQRTUVWXYZ";
+var rotl = (v, r) => u322(v << r | v >>> 32 - r);
+var rotr = (v, r) => u322(v >>> r | v << 32 - r);
+var byteswap = (v) => u322(v << 24 | v << 8 & 16711680 | v >>> 8 & 65280 | v >>> 24);
+var SEEDS = (() => {
+  const seeds = new Array(32).fill(0);
+  const array0 = GEN_TABLE0.map((g) => GEN_SUB_TABLE[g - 1 >> 3] & GEN_TABLE1[g - 1 & 7] ? 1 : 0);
+  for (let i = 0; i < 16; i++) {
+    const array1 = new Array(56);
+    const array2 = new Array(8).fill(0);
+    for (let j = 0; j < 56; j++) {
+      let t = GEN_TABLE2[i] + j & 255;
+      if (j > 27) {
+        if (t > 55) {
+          t -= 28;
+        }
+      } else if (t > 27) {
+        t -= 28;
+      }
+      array1[j] = array0[t];
+    }
+    for (let j = 0; j < 48; j++) {
+      if (!array1[GEN_TABLE3[j] - 1]) {
         continue;
       }
-      fixBeef = 0;
+      const t = Math.floor(j / 6);
+      array2[t] |= GEN_TABLE1[j - t * 6] >> 2;
     }
-    if (isBeefcode(a)) {
-      beefcodf = (a & 1) === 1;
-      fixBeef = 2;
-      continue;
-    }
-    beefcodf = false;
-    out.push(`${hex(a)} ${hex(v)}`);
+    seeds[i << 1] = u322(array2[0] << 24 | array2[2] << 16 | array2[4] << 8 | array2[6]);
+    seeds[(i << 1) + 1] = u322(array2[1] << 24 | array2[3] << 16 | array2[5] << 8 | array2[7]);
   }
-  return out.join("\n");
-}
-function encryptCodeList(text, version) {
-  let cb = new CodeBreaker();
-  let keyed = false;
-  const out = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (TITLE.test(line)) {
-      cb = new CodeBreaker();
-      keyed = false;
-      out.push(line);
-      continue;
-    }
-    const m = CODE.exec(line);
-    if (!m) {
-      out.push(line);
-      continue;
-    }
-    const [a, v] = [parseInt(m[1], 16), parseInt(m[2], 16)];
-    if (version === "v7" && !keyed && !isBeefcode(a)) {
-      const [ka, kv] = cb.encrypt(BEEFCODE, 0);
-      out.push(`${hex(ka)} ${hex(kv)}`);
-    }
-    keyed = true;
-    const [ea, ev] = cb.encrypt(a, v);
-    out.push(`${hex(ea)} ${hex(ev)}`);
+  for (let i = 0, j = 31; i < 16; i += 2, j -= 2) {
+    [seeds[i], seeds[j - 1]] = [seeds[j - 1], seeds[i]];
+    [seeds[i + 1], seeds[j]] = [seeds[j], seeds[i + 1]];
   }
-  return out.join("\n");
+  return seeds;
+})();
+function round(x, s1, s2) {
+  const t = rotr(x, 4) ^ s1;
+  const t2 = x ^ s2;
+  return u322(TABLE6[t & 63] ^ TABLE4[t >>> 8 & 63] ^ TABLE2[t >>> 16 & 63] ^ TABLE0[t >>> 24 & 63] ^ TABLE7[t2 & 63] ^ TABLE5[t2 >>> 8 & 63] ^ TABLE3[t2 >>> 16 & 63] ^ TABLE1[t2 >>> 24 & 63]);
 }
-function detectCodeBreaker(text) {
-  const codes = text.split(/\r?\n/).map((l) => CODE.exec(l)).filter((m) => !!m).map((m) => [parseInt(m[1], 16), parseInt(m[2], 16)]);
-  if (!codes.length) {
+function unscramble1(a, v) {
+  let t;
+  v = rotl(v, 4);
+  t = (a ^ v) & 4042322160;
+  a ^= t;
+  v = rotr(u322(v ^ t), 20);
+  t = (a ^ v) & 4294901760;
+  a ^= t;
+  v = rotr(u322(v ^ t), 18);
+  t = (a ^ v) & 858993459;
+  a ^= t;
+  v = rotr(u322(v ^ t), 6);
+  t = (a ^ v) & 16711935;
+  a ^= t;
+  v = rotl(u322(v ^ t), 9);
+  t = (a ^ v) & 2863311530;
+  a = rotl(u322(a ^ t), 1);
+  v ^= t;
+  return [u322(a), u322(v)];
+}
+function unscramble2(a, v) {
+  let t;
+  v = rotr(v, 1);
+  t = (a ^ v) & 2863311530;
+  v ^= t;
+  a = rotr(u322(a ^ t), 9);
+  t = (a ^ v) & 16711935;
+  v ^= t;
+  a = rotl(u322(a ^ t), 6);
+  t = (a ^ v) & 858993459;
+  v ^= t;
+  a = rotl(u322(a ^ t), 18);
+  t = (a ^ v) & 4294901760;
+  v ^= t;
+  a = rotl(u322(a ^ t), 20);
+  t = (a ^ v) & 4042322160;
+  v ^= t;
+  a = rotr(u322(a ^ t), 4);
+  return [u322(a), u322(v)];
+}
+function scramble1(a, v) {
+  let t;
+  a = rotl(a, 4);
+  t = (a ^ v) & 4042322160;
+  v ^= t;
+  a = rotr(u322(a ^ t), 20);
+  t = (a ^ v) & 4294901760;
+  v ^= t;
+  a = rotr(u322(a ^ t), 18);
+  t = (a ^ v) & 858993459;
+  v ^= t;
+  a = rotr(u322(a ^ t), 6);
+  t = (a ^ v) & 16711935;
+  v ^= t;
+  a = rotl(u322(a ^ t), 9);
+  t = (a ^ v) & 2863311530;
+  v = rotl(u322(v ^ t), 1);
+  a ^= t;
+  return [u322(a), u322(v)];
+}
+function scramble2(a, v) {
+  let t;
+  a = rotr(a, 1);
+  t = (a ^ v) & 2863311530;
+  a ^= t;
+  v = rotr(u322(v ^ t), 9);
+  t = (a ^ v) & 16711935;
+  a ^= t;
+  v = rotl(u322(v ^ t), 6);
+  t = (a ^ v) & 858993459;
+  a ^= t;
+  v = rotl(u322(v ^ t), 18);
+  t = (a ^ v) & 4294901760;
+  a ^= t;
+  v = rotl(u322(v ^ t), 20);
+  t = (a ^ v) & 4042322160;
+  a ^= t;
+  v = rotr(u322(v ^ t), 4);
+  return [u322(a), u322(v)];
+}
+function decryptLine(code, i) {
+  let [a, v] = unscramble1(byteswap(code[i]), byteswap(code[i + 1]));
+  for (let k = 0; k < 32; ) {
+    a = u322(a ^ round(v, SEEDS[k], SEEDS[k + 1]));
+    k += 2;
+    v = u322(v ^ round(a, SEEDS[k], SEEDS[k + 1]));
+    k += 2;
+  }
+  [a, v] = unscramble2(a, v);
+  code[i] = byteswap(v);
+  code[i + 1] = byteswap(a);
+}
+function encryptLine(code, i) {
+  let v = byteswap(code[i]);
+  let a = byteswap(code[i + 1]);
+  [a, v] = scramble1(a, v);
+  for (let k = 31; k >= 0; ) {
+    v = u322(v ^ round(a, SEEDS[k - 1], SEEDS[k]));
+    k -= 2;
+    a = u322(a ^ round(v, SEEDS[k - 1], SEEDS[k]));
+    k -= 2;
+  }
+  [a, v] = scramble2(a, v);
+  code[i] = byteswap(a);
+  code[i + 1] = byteswap(v);
+}
+function crc16(code) {
+  let ret = 0;
+  for (let w = 0; w < code.length && w < 256; w++) {
+    for (let i = 0; i < 4; i++) {
+      const b = (code[w] >>> (i << 3) ^ ret) & 255;
+      ret = (CRC_TABLE0[b >> 4 & 15] ^ CRC_TABLE1[b & 15] ^ ret >> 8) & 65535;
+    }
+  }
+  return ret;
+}
+function checkNibble(code) {
+  const t = crc16(code);
+  return (t >> 12 ^ t >> 8 ^ t >> 4 ^ t) & 15;
+}
+var BitReader = class {
+  constructor(code, word, bit) {
+    this.code = code;
+    this.word = word;
+    this.bit = bit;
+  }
+  read(len) {
+    let out = 0;
+    while (len--) {
+      if (this.bit > 31) {
+        this.bit = 0;
+        this.word++;
+      }
+      if (this.word >= this.code.length) {
+        return void 0;
+      }
+      out = u322(out << 1 | this.code[this.word] >>> 31 - this.bit & 1);
+      this.bit++;
+    }
+    return out;
+  }
+};
+function armaxBatchDecrypt(code) {
+  for (let i = 0; i + 1 < code.length; i += 2) {
+    decryptLine(code, i);
+  }
+  const bits = new BitReader(code, 0, 4);
+  const gameId = bits.read(13) ?? 0;
+  bits.read(19);
+  bits.read(1);
+  bits.read(1);
+  const region = bits.read(2) ?? 0;
+  const check = code[0] >>> 28;
+  code[0] = u322(code[0] & 268435455);
+  return { ok: check === checkNibble(code), ids: { gameId, region } };
+}
+function armaxBatchEncrypt(code) {
+  if (code[0] >>> 28) {
+    return false;
+  }
+  code[0] = u322(code[0] | checkNibble(code) << 28);
+  for (let i = 0; i + 1 < code.length; i += 2) {
+    encryptLine(code, i);
+  }
+  return true;
+}
+var EXPANSION_SIZES = [6, 10, 12, 19, 19, 8, 7, 32];
+function armaxVerifierLines(code) {
+  const bits = new BitReader(code, 1, 8);
+  let term = bits.read(1);
+  if (term === void 0) {
+    return -1;
+  }
+  let count = 1;
+  while (!term) {
+    const sizeIndex = bits.read(3);
+    if (sizeIndex === void 0) {
+      return -1;
+    }
+    count += 3;
+    if (bits.read(EXPANSION_SIZES[sizeIndex]) === void 0) {
+      return -1;
+    }
+    term = bits.read(1);
+    if (term === void 0) {
+      return -1;
+    }
+    count += EXPANSION_SIZES[sizeIndex] + 1;
+  }
+  count -= 24;
+  let lines = 1;
+  while (count > 0) {
+    lines++;
+    count -= 64;
+  }
+  return lines;
+}
+function armaxDecryptFull(code, seed) {
+  const { ok, ids } = armaxBatchDecrypt(code);
+  if (!ok) {
     return void 0;
   }
-  if (codes.some(([a, v]) => isBeefcode(a) || isBeefcode(cb1Decrypt(a, v)[0]))) {
-    return "v7";
+  const lines = armaxVerifierLines(code);
+  if (lines === -1) {
+    return void 0;
   }
-  return codes.some(([a]) => a >>> 24 & 14) ? "v1" : "raw";
+  const start = lines << 1;
+  if (code.length > start) {
+    const body = code.slice(start).map(byteswap);
+    seed.set(ARMAX_AR2_KEY);
+    ar2BatchDecrypt(body, seed);
+    code.splice(start, code.length - start, ...body);
+  }
+  return ids;
+}
+function armaxEncryptFull(code, seed) {
+  const lines = armaxVerifierLines(code);
+  if (lines === -1) {
+    return false;
+  }
+  const start = lines << 1;
+  if (code.length > start) {
+    const body = code.slice(start);
+    seed.set(ARMAX_AR2_KEY);
+    ar2BatchEncrypt(body, seed);
+    code.splice(start, code.length - start, ...body.map(byteswap));
+  }
+  return armaxBatchEncrypt(code);
+}
+function armaxMakeVerifier(code, gameId, region, random) {
+  let master = 0;
+  for (let j = 0; j < code.length; j += 2) {
+    if (code[j] >>> 25 === 98) {
+      master = 1;
+    }
+  }
+  const v0 = u322(gameId << 15 | random() % 32768);
+  const v1 = u322(random() % 16 << 28 | 8388608 | master << 27 | region << 24);
+  return [v0, v1];
+}
+var ARMAX_CODE = /^[0-9A-HJKMNPQRT-Z]{4}-[0-9A-HJKMNPQRT-Z]{4}-[0-9A-HJKMNPQRT-Z]{5}$/i;
+var parity64 = (w0, w1) => {
+  let p = 0;
+  for (let x = w0; x; x &= x - 1) {
+    p ^= 1;
+  }
+  for (let x = w1; x; x &= x - 1) {
+    p ^= 1;
+  }
+  return p;
+};
+function armaxFromText(text) {
+  const c = text.toUpperCase().replace(/-/g, "").split("").map((ch) => ALPHABET.indexOf(ch));
+  let w0 = 0;
+  for (let i = 0; i < 6; i++) {
+    w0 |= c[i] << (5 - i) * 5 + 2;
+  }
+  w0 = u322(w0 | c[6] >> 3);
+  let w1 = 0;
+  for (let i = 0; i < 6; i++) {
+    w1 |= c[i + 6] << (5 - i) * 5 + 4;
+  }
+  w1 = u322(w1 | c[12] >> 1);
+  return { words: [w0, w1], parityOk: parity64(w0, w1) === (c[12] & 1) };
+}
+function armaxToText(w0, w1) {
+  const c = [];
+  for (let i = 0; i < 6; i++) {
+    c.push(w0 >>> (5 - i) * 5 + 2 & 31);
+  }
+  c.push((w0 << 3 | w1 >>> 29) & 31);
+  for (let i = 1; i < 6; i++) {
+    c.push(w1 >>> (5 - i) * 5 + 4 & 31);
+  }
+  c.push(w1 << 1 & 30 | parity64(w0, w1));
+  const s = c.map((n) => ALPHABET[n]).join("");
+  return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
+}
+
+// ../packs/ps2/src/cheats/omni/gs3.ts
+var u323 = (n) => n >>> 0;
+var STATE_SIZE = 624;
+var SMASK = 2147483648;
+var LMASK = 2147483647;
+var DECISION = [0, 2567483615];
+var HSEEDS = [27687, 7480, 32737];
+var DECRYPT_MASK = 4060086271;
+var SIZES = [64, 57, 25, 256];
+var X1 = 0;
+var K2 = 1;
+var K1 = 2;
+var K34 = 3;
+var getByte = (w, n) => w >>> (n - 1 << 3) & 255;
+var bytesToWord = (a, b, c, d) => u323(a << 24 | b << 16 | c << 8 | d);
+var CCITT = (() => {
+  const t = new Uint16Array(256);
+  for (let i = 0; i < 256; i++) {
+    let v = i << 8;
+    for (let j = 0; j < 8; j++) {
+      v = v & 32768 ? (v << 1 ^ 4129) & 65535 : v << 1 & 65535;
+    }
+    t[i] = v;
+  }
+  return t;
+})();
+function gs3Crc(code) {
+  let crc = 0;
+  for (const w of code) {
+    for (const b of [w >>> 24, w >>> 16 & 255, w >>> 8 & 255, w & 255]) {
+      crc = (crc << 8 ^ CCITT[(crc >> 8 ^ b) & 255]) & 65535;
+    }
+  }
+  return crc;
+}
+var Gs3 = class _Gs3 {
+  mt = new Uint32Array(STATE_SIZE);
+  passcount = STATE_SIZE;
+  enc = SIZES.map((s) => new Uint8Array(Math.max(s, 256)));
+  dec = SIZES.map((s) => new Uint8Array(Math.max(s, 256)));
+  lineTwo = false;
+  xkey = 0;
+  constructor() {
+    this.buildSeeds(HSEEDS[0], HSEEDS[1], HSEEDS[2]);
+  }
+  initMt(seed) {
+    let w = u323(seed);
+    for (let i = 0; i < STATE_SIZE; i++) {
+      const ms = w & 4294901760;
+      w = u323(Math.imul(w, 69069) + 1);
+      const ls = w & 4294901760;
+      this.mt[i] = u323(ls >>> 16 | ms);
+      w = u323(Math.imul(w, 69069) + 1);
+    }
+    this.passcount = STATE_SIZE;
+  }
+  mtNum() {
+    const t = this.mt;
+    if (this.passcount >= STATE_SIZE) {
+      let off = 397;
+      for (let i = 0; i < STATE_SIZE - 1; i++) {
+        if (i === 227) {
+          off = -227;
+        }
+        const tmp2 = u323(t[i] & SMASK | t[i + 1] & LMASK);
+        t[i] = u323(tmp2 >>> 1 ^ t[i + off] ^ DECISION[tmp2 & 1]);
+      }
+      const tmp = u323(t[0] & LMASK | t[STATE_SIZE - 1] & SMASK);
+      t[STATE_SIZE - 1] = u323(tmp >>> 1 ^ t[396] ^ DECISION[tmp & 1]);
+      this.passcount = 0;
+    }
+    let v = t[this.passcount++];
+    v = u323(v ^ v >>> 11);
+    v = u323(v ^ v << 7 & 2636928640);
+    v = u323(v ^ v << 15 & 4022730752);
+    return u323(v >>> 18 ^ v);
+  }
+  buildByteTable(table, seed, size2) {
+    for (let i = 0; i < size2; i++) {
+      table[i] = i;
+    }
+    this.initMt(seed & 65535);
+    for (let i = size2 << 1; i--; ) {
+      const a = this.mtNum() % size2;
+      const b = this.mtNum() % size2;
+      [table[a], table[b]] = [table[b], table[a]];
+    }
+  }
+  buildSeeds(seed1, _seed2, _seed3) {
+    for (let i = 0; i < SIZES.length; i++) {
+      const shift = 5 - i < 3 ? 0 : 5 - i;
+      this.buildByteTable(this.enc[i], seed1 >>> shift, SIZES[i]);
+      for (let j = 0; j < SIZES[i]; j++) {
+        this.dec[i][this.enc[i][j]] = j;
+      }
+    }
+  }
+  /** A key-7 code: its address halves and the value's low half reseed the tables (gs3Update). */
+  update(addr, val) {
+    this.buildSeeds(addr & 65535, addr >>> 16, val & 65535);
+  }
+  /** Spreads 0x40 or 0x39 bits of (value, address) through a table (keys 1/2 second lines, key 2). */
+  static spread(table, size2, addr, val) {
+    let hi = 0;
+    let lo = 0;
+    for (let i = 0; i < size2; i++) {
+      const bit = i < 32 ? val >>> i & 1 : addr >>> i - 32 & 1;
+      if (bit) {
+        if (table[i] < 32) {
+          lo |= 1 << table[i];
+        } else {
+          hi |= 1 << table[i] - 32;
+        }
+      }
+    }
+    return [u323(hi), u323(lo)];
+  }
+  static bytes(table, w) {
+    return bytesToWord(table[getByte(w, 4)], table[getByte(w, 3)], table[getByte(w, 2)], table[getByte(w, 1)]);
+  }
+  decrypt(addr, val) {
+    const [h1, h2] = [HSEEDS[1], HSEEDS[2]];
+    if (this.lineTwo) {
+      this.lineTwo = false;
+      switch (this.xkey) {
+        case 1:
+        case 2: {
+          const [hi, lo] = _Gs3.spread(this.dec[X1], SIZES[X1], u323(addr ^ h1 << 2), u323(val ^ h1 << 13));
+          return [u323(hi ^ h2 << 3), u323(lo ^ h2)];
+        }
+        case 3:
+        case 4: {
+          const t = this.dec[K34];
+          return [u323(_Gs3.bytes(t, u323(addr ^ h1 << 3)) ^ h2 << 16), u323(_Gs3.bytes(t, u323(val ^ h1 << 9)) ^ h2 << 5)];
+        }
+        default:
+          return [addr, val];
+      }
+    }
+    const command = u323(addr & 4261412864);
+    const key = addr >>> 25 & 7;
+    if (command >= 805306368 && command <= 1879048191) {
+      this.lineTwo = true;
+      this.xkey = key;
+    }
+    if (command >>> 28 === 7) {
+      return [addr, val];
+    }
+    switch (key) {
+      case 1: {
+        const t = this.dec[K1];
+        const tmp = u323(addr & 33554431 ^ h1 << 8);
+        let mask = 0;
+        for (let i = 0; i < SIZES[K1]; i++) {
+          mask |= (tmp >>> i & 1) << t[i];
+        }
+        return [u323((mask ^ h2 | command) & DECRYPT_MASK), val];
+      }
+      case 2: {
+        const a = u323(addr & 33554431 ^ h1 << 1);
+        const [hi, lo] = _Gs3.spread(this.dec[K2], SIZES[K2], a, u323(val ^ h1 << 16));
+        return [u323((hi ^ h2 << 8 | command) & DECRYPT_MASK), u323(lo ^ h2)];
+      }
+      case 3: {
+        const t = this.dec[K34];
+        const tmp = u323(addr ^ h1 << 8);
+        return [u323(((t[getByte(tmp, 1)] << 8 | t[getByte(tmp, 2)] | tmp & 4294901760) ^ h2 << 4) & DECRYPT_MASK), val];
+      }
+      case 4: {
+        const t = this.dec[K34];
+        const tmp = u323(addr ^ h1 << 8);
+        const a = u323(((t[getByte(tmp, 2)] << 8 | t[getByte(tmp, 1)] | tmp & 4294901760) ^ h2 << 4) & DECRYPT_MASK);
+        return [a, u323(_Gs3.bytes(t, u323(val ^ h1 << 9)) ^ h2 << 5)];
+      }
+      case 7:
+        this.update(addr, val);
+        return [addr, val];
+      default:
+        return [addr, val];
+    }
+  }
+  /** Encrypts with the given key (1-7), or the key in the code's bits 25-27 when key is 0. */
+  encrypt(addr, val, key) {
+    const [h1, h2] = [HSEEDS[1], HSEEDS[2]];
+    const command = u323(addr & 4261412864);
+    if (!(key > 0 && key < 8)) {
+      key = addr >>> 25 & 7;
+    }
+    if (this.lineTwo) {
+      this.lineTwo = false;
+      switch (this.xkey) {
+        case 1:
+        case 2: {
+          const [hi, lo] = _Gs3.spread(this.enc[X1], SIZES[X1], u323(addr ^ h2 << 3), u323(val ^ h2));
+          return [u323(hi ^ h1 << 2), u323(lo ^ h1 << 13)];
+        }
+        case 3:
+        case 4: {
+          const t = this.enc[K34];
+          return [u323(_Gs3.bytes(t, u323(addr ^ h2 << 16)) ^ h1 << 3), u323(_Gs3.bytes(t, u323(val ^ h2 << 5)) ^ h1 << 9)];
+        }
+        default:
+          return [addr, val];
+      }
+    }
+    if (command >= 805306368 && command <= 1879048191) {
+      this.lineTwo = true;
+      this.xkey = key;
+    }
+    let a = addr;
+    let v = val;
+    switch (key) {
+      case 1: {
+        const t = this.enc[K1];
+        const tmp = u323(addr & 33554431 ^ h2);
+        let mask = 0;
+        for (let i = 0; i < SIZES[K1]; i++) {
+          mask |= (tmp >>> i & 1) << t[i];
+        }
+        a = u323(mask ^ h1 << 8 | command);
+        break;
+      }
+      case 2: {
+        const [hi, lo] = _Gs3.spread(this.enc[K2], SIZES[K2], u323((addr ^ h2 << 8) & 33554431), u323(val ^ h2));
+        a = u323(hi ^ h1 << 1 | command);
+        v = u323(lo ^ h1 << 16);
+        break;
+      }
+      case 3: {
+        const t = this.enc[K34];
+        const tmp = u323(addr & 4060086271 ^ h2 << 4);
+        a = u323((t[getByte(tmp, 1)] << 8 | t[getByte(tmp, 2)] | tmp & 4294901760) ^ h1 << 8);
+        break;
+      }
+      case 4: {
+        const t = this.enc[K34];
+        const tmp = u323(addr & 4060086271 ^ h2 << 4);
+        a = u323((t[getByte(tmp, 2)] << 8 | t[getByte(tmp, 1)] | tmp & 4294901760) ^ h1 << 8);
+        v = u323(_Gs3.bytes(t, u323(val ^ h2 << 5)) ^ h1 << 9);
+        break;
+      }
+      case 7:
+        this.update(addr, val);
+        break;
+      default:
+        break;
+    }
+    return [u323(a | key << 25), v];
+  }
+  /** Decrypts a cheat's words in place; "7" verifier lines (not second lines) are removed. */
+  batchDecrypt(code) {
+    for (let i = 0; i + 1 < code.length; ) {
+      if (code[i] >>> 28 === 7 && !this.lineTwo) {
+        code.splice(i, 2);
+        continue;
+      }
+      [code[i], code[i + 1]] = this.decrypt(code[i], code[i + 1]);
+      i += 2;
+    }
+  }
+  batchEncrypt(code, key) {
+    for (let i = 0; i + 1 < code.length; i += 2) {
+      [code[i], code[i + 1]] = this.encrypt(code[i], code[i + 1], key);
+    }
+  }
+};
+function gs3AddVerifier(code) {
+  code.unshift(u323(1979711488 | gs3Crc(code) << 4), 0);
+}
+
+// ../packs/ps2/src/cheats/omni/translate.ts
+var TRANSLATE_ERRORS = [
+  "Code contains a value increment larger than allowed by the target device.",
+  "The target device does not support the copy bytes command.",
+  "The target device does not support pointer writes with more than one offset.",
+  "The target device does not allow 32-bit pointer writes with offsets.",
+  "The target device does not allow offsets > 0xFFFF on 16-bit pointers.",
+  "The target device does not allow offsets > 0xFFFFFF on 8-bit pointers.",
+  "The target device does not support bitwise operations (type 7).",
+  "The target device does not support timer codes.",
+  "The target device does not support the all-off test command.",
+  "The target device does not support the comparison specified by the test command.",
+  "Single line fill codes are not handled yet.",
+  "The target device does not support the size indicated in the pointer write.",
+  "The target device does not support the comparison specified by the test command.",
+  "The target device does not support the size specified by the test command.",
+  "The target device does not support the size specified by the multi-address write."
+];
+var ERR_INVALID_CODE = 65535;
+var ERR_VALUE_INCREMENT = 1;
+var ERR_COPYBYTES = 2;
+var ERR_EXCESS_OFFSETS = 3;
+var ERR_OFFSET_VALUE_32 = 4;
+var ERR_OFFSET_VALUE_16 = 5;
+var ERR_OFFSET_VALUE_8 = 6;
+var ERR_BITWISE = 7;
+var ERR_TIMER = 8;
+var ERR_ALL_OFF = 9;
+var ERR_TEST_TYPE = 10;
+var ERR_PTR_SIZE = 12;
+var ERR_TEST_SIZE = 14;
+var ERR_MA_WRITE_SIZE = 15;
+function translateError(err) {
+  return TRANSLATE_ERRORS[err - 1] ?? "The code has an invalid number of 8-digit values, or could not be decrypted. Check the input.";
+}
+var u324 = (n) => n >>> 0;
+var ADDR = (a) => a & 33554431;
+var LOHALF = (a) => a & 65535;
+var HIHALF = (a) => a >>> 16 & 65535;
+var LOBYTE32 = (a) => a & 255;
+var HIBYTE32 = (a) => a >>> 24 & 255;
+var STD_CMD = (a) => a >>> 28 & 15;
+var ARM_TYPE = (a) => a >>> 27 & 7;
+var ARM_SUBTYPE = (a) => a >>> 30 & 3;
+var ARM_SIZE = (a) => a >>> 25 & 3;
+var MAKE_ARM = (type, subtype, size2) => u324(subtype << 30 | type << 27 | size2 << 25);
+var MAKE_STD = (cmd) => u324(cmd << 28);
+var MAKEWORD32 = (v, size2) => u324(size2 === 0 ? v << 24 | v << 16 | v << 8 | v : v << 16 | v);
+var MAKEHALF = (v, size2) => size2 === 0 ? (v << 8 | v) & 65535 : v;
+var S = {
+  WRITE_BYTE: 0,
+  WRITE_HALF: 1,
+  WRITE_WORD: 2,
+  INCREMENT_WRITE: 3,
+  WRITE_WORD_MULTI: 4,
+  COPY_BYTES: 5,
+  POINTER_WRITE: 6,
+  BITWISE: 7,
+  ML_TEST: 8,
+  COND_HOOK: 9,
+  ML_WRITE_WORD: 10,
+  TIMER: 11,
+  TEST_ALL: 12,
+  TEST_SINGLE: 13,
+  TEST_MULTI: 14,
+  UNCOND_HOOK: 15
+};
+var AR2_COND_HOOK = S.ML_TEST;
+var SIZE_BYTE = 0;
+var SIZE_HALF = 1;
+var SIZE_WORD = 2;
+var ARM_WRITE = 0;
+var ARM_EQUAL = 1;
+var ARM_NOT_EQUAL = 2;
+var ARM_LESS_SIGNED = 3;
+var ARM_GREATER_SIGNED = 4;
+var ARM_LESS_UNSIGNED = 5;
+var ARM_GREATER_UNSIGNED = 6;
+var ARM_AND = 7;
+var ARM_DIRECT = 0;
+var ARM_POINTER = 1;
+var ARM_INCREMENT = 2;
+var ARM_HOOK = 3;
+var ARM_SKIP_1 = 0;
+var ARM_SKIP_2 = 1;
+var ARM_SKIP_N = 2;
+var ARM_SKIP_ALL_INV = 3;
+var ARM_CMD_SPECIAL = 0;
+var ARM_CMD_RESUME = 1073741824;
+var ARM_MAX_INCREMENT = 127;
+var ARM_ENABLE_STD = 261888;
+var ARM_ENABLE_INT = 196353;
+var AR_SIZE = [SIZE_BYTE, SIZE_BYTE, SIZE_BYTE, SIZE_HALF, SIZE_HALF, SIZE_WORD, SIZE_WORD];
+var STD_SIZE = [SIZE_BYTE, SIZE_BYTE, SIZE_HALF, SIZE_HALF, SIZE_WORD, SIZE_WORD, SIZE_WORD];
+var STD_COMP_TO_ARM = [ARM_EQUAL, ARM_NOT_EQUAL, ARM_LESS_UNSIGNED, ARM_GREATER_UNSIGNED, ARM_AND, ARM_AND];
+var VAL_MASK = [255, 65535, 4294967295];
+var isAr = (d) => d === 0 /* AR1 */ || d === 1 /* AR2 */;
+function stdToMax(c) {
+  const { src: code, dest } = c;
+  const at = c.i;
+  const command = STD_CMD(code[at]);
+  let ret = 0;
+  switch (command) {
+    case S.WRITE_BYTE:
+    case S.WRITE_HALF:
+    case S.WRITE_WORD:
+      dest.push(MAKE_ARM(ARM_WRITE, ARM_DIRECT, command) | ADDR(code[at]), code[at + 1]);
+      c.i += 2;
+      break;
+    case S.INCREMENT_WRITE: {
+      let tmp = code[at] >>> 20 & 7;
+      let size2;
+      if (isAr(c.inDev)) {
+        size2 = AR_SIZE[tmp];
+        tmp = tmp & 1 ? 0 : 1;
+      } else {
+        size2 = STD_SIZE[tmp];
+        tmp = tmp & 1 ? 1 : 0;
+      }
+      let value;
+      let trans;
+      if (size2 === SIZE_WORD) {
+        trans = 4;
+        if (at + 4 >= code.length) {
+          ret = ERR_INVALID_CODE;
+          break;
+        }
+        value = code[at + 2];
+      } else {
+        value = LOHALF(code[at]);
+        trans = 2;
+      }
+      dest.push(u324(MAKE_ARM(ARM_WRITE, ARM_INCREMENT, size2) | ADDR(code[at + 1])), tmp ? u324(~value + 1) : value);
+      c.i += trans;
+      break;
+    }
+    case S.WRITE_WORD_MULTI: {
+      if (at + 4 > code.length) {
+        ret = ERR_INVALID_CODE;
+        break;
+      }
+      const increment = code[at + 3];
+      if (increment > ARM_MAX_INCREMENT) {
+        ret = ERR_VALUE_INCREMENT;
+        break;
+      }
+      dest.push(
+        ARM_CMD_SPECIAL,
+        u324(MAKE_ARM(ARM_WRITE, 2, SIZE_WORD) | ADDR(code[at])),
+        code[at + 2],
+        u324((increment & 255) << 24 | HIHALF(code[at + 1]) << 16 | LOHALF(code[at + 1]))
+      );
+      c.i += 4;
+      break;
+    }
+    case S.COPY_BYTES:
+      c.i += 4;
+      ret = ERR_COPYBYTES;
+      break;
+    case S.POINTER_WRITE: {
+      if (at + 4 > code.length) {
+        ret = ERR_INVALID_CODE;
+        break;
+      }
+      let size2;
+      let address;
+      let value;
+      let count;
+      let offset;
+      if (c.inDev === 3 /* CB */) {
+        size2 = HIHALF(code[at + 2]) & 3;
+        address = ADDR(code[at]);
+        value = u324(code[at + 1] & VAL_MASK[size2]);
+        count = LOHALF(code[at + 2]);
+        offset = code[at + 3];
+      } else {
+        size2 = HIBYTE32(code[at]) & 15;
+        if (size2 < 1 && c.inDev === 4 /* GS3 */) {
+          size2 = 1;
+        }
+        address = u324((code[at] & 16777215) + code[at + 1]);
+        offset = code[at + 2];
+        value = u324(code[at + 3] & (VAL_MASK[size2] ?? 4294967295));
+        count = 0;
+      }
+      c.i += 4;
+      if (count > 1) {
+        c.i += count >> 1 << 1;
+        ret = ERR_EXCESS_OFFSETS;
+        break;
+      }
+      if (size2 === SIZE_WORD && offset > 0) {
+        ret = ERR_OFFSET_VALUE_32;
+        break;
+      }
+      if (size2 === SIZE_HALF && offset > 65535) {
+        ret = ERR_OFFSET_VALUE_16;
+        break;
+      }
+      if (size2 === SIZE_BYTE && offset > 16777215) {
+        ret = ERR_OFFSET_VALUE_8;
+        break;
+      }
+      dest.push(u324(MAKE_ARM(ARM_WRITE, ARM_POINTER, size2) | address), u324(offset << 16 | value));
+      break;
+    }
+    case S.BITWISE:
+      c.i += 2;
+      ret = ERR_BITWISE;
+      break;
+    case S.ML_TEST: {
+      if (isAr(c.inDev)) {
+        if (at + 4 > code.length) {
+          return ERR_INVALID_CODE;
+        }
+        dest.push(
+          u324(MAKE_ARM(ARM_EQUAL, ARM_SKIP_1, SIZE_WORD) | ADDR(code[at + 1])),
+          code[at + 2],
+          u324(MAKE_ARM(ARM_WRITE, ARM_HOOK, SIZE_WORD) | ADDR(code[at + 1])),
+          ARM_ENABLE_STD
+        );
+        c.i += 4;
+      } else {
+        dest.push(u324(MAKE_ARM(ARM_EQUAL, ARM_SKIP_1, SIZE_HALF) | ADDR(code[at])), LOHALF(code[at + 1]));
+        const hold = dest.length - 2;
+        const skip = (HIHALF(code[at + 1]) << 1) + at + 2;
+        c.i += 2;
+        let lines = 0;
+        while (c.i < code.length && c.i < skip) {
+          ret = stdToMax(c);
+          if (ret) {
+            break;
+          }
+          lines++;
+        }
+        if (!ret && lines > 1) {
+          if (lines === 2) {
+            dest[hold] = u324(MAKE_ARM(ARM_EQUAL, ARM_SKIP_2, SIZE_HALF) | ADDR(dest[hold]));
+          } else {
+            dest[hold] = u324(MAKE_ARM(ARM_EQUAL, ARM_SKIP_N, SIZE_HALF) | ADDR(dest[hold]));
+            dest.push(ARM_CMD_SPECIAL, ARM_CMD_RESUME);
+          }
+        }
+      }
+      break;
+    }
+    case S.COND_HOOK:
+      dest.push(
+        u324(MAKE_ARM(ARM_EQUAL, ARM_SKIP_1, SIZE_WORD) | ADDR(code[at])),
+        code[at + 1],
+        u324(MAKE_ARM(ARM_WRITE, ARM_HOOK, SIZE_WORD) | ADDR(code[at])),
+        ARM_ENABLE_STD
+      );
+      c.i += 2;
+      break;
+    case S.ML_WRITE_WORD:
+      dest.push(u324(MAKE_ARM(ARM_WRITE, ARM_DIRECT, SIZE_WORD) | ADDR(code[at])), code[at + 1]);
+      c.i += 2;
+      break;
+    case S.TIMER:
+      c.i += 2;
+      ret = ERR_TIMER;
+      break;
+    case S.TEST_ALL:
+      c.i += 2;
+      ret = ERR_ALL_OFF;
+      break;
+    case S.TEST_SINGLE: {
+      const tmp = code[at + 1] >>> 20 & 7;
+      if (tmp > 5 || tmp === 4) {
+        ret = ERR_TEST_TYPE;
+        break;
+      }
+      const size2 = c.inDev === 3 /* CB */ ? HIHALF(code[at + 1]) & 1 ^ 1 : SIZE_HALF;
+      dest.push(u324(MAKE_ARM(STD_COMP_TO_ARM[tmp], ARM_SKIP_1, size2) | ADDR(code[at])), LOHALF(code[at + 1]));
+      c.i += 2;
+      break;
+    }
+    case S.TEST_MULTI: {
+      const tmp = code[at + 1] >>> 28 & 7;
+      if (tmp > 5 || tmp === 4) {
+        ret = ERR_TEST_TYPE;
+        break;
+      }
+      const size2 = c.inDev === 3 /* CB */ ? HIBYTE32(code[at]) & 1 ^ 1 : SIZE_HALF;
+      let skip = c.inDev === 3 /* CB */ ? HIHALF(code[at]) & 255 : HIHALF(code[at]) & 4095;
+      const count = skip <= 2 ? skip - 1 : ARM_SKIP_N;
+      dest.push(u324(MAKE_ARM(STD_COMP_TO_ARM[tmp], count & 3, size2) | ADDR(code[at + 1])), LOHALF(code[at]));
+      c.i += 2;
+      if (skip > 2) {
+        skip = (skip << 1) + c.i;
+        while (c.i < code.length && c.i < skip) {
+          ret = stdToMax(c);
+          if (ret) {
+            break;
+          }
+        }
+        if (!ret) {
+          dest.push(ARM_CMD_SPECIAL, ARM_CMD_RESUME);
+        }
+      }
+      break;
+    }
+    case S.UNCOND_HOOK: {
+      let address = ADDR(code[at]);
+      let value = ARM_ENABLE_STD;
+      if (address === 1048584 || address === 1048576 || address === 2097152 || address === 2097160) {
+        if (code[at + 1] === 509 || code[at + 1] === 14) {
+          value = ARM_ENABLE_INT;
+        } else {
+          address = code[at + 1] & 33554428;
+        }
+      }
+      dest.push(u324(MAKE_ARM(ARM_WRITE, ARM_HOOK, SIZE_WORD) | address), value);
+      c.i += 2;
+      break;
+    }
+    default:
+      break;
+  }
+  return ret;
+}
+function other(c) {
+  const { src, dest, inDev, outDev } = c;
+  const at = c.i;
+  const cmd = src[at] >>> 28;
+  const copy = (n) => {
+    for (let k = 0; k < n; k++) {
+      dest.push(src[at + k]);
+    }
+    c.i += n;
+  };
+  switch (cmd) {
+    case S.WRITE_BYTE:
+    case S.WRITE_HALF:
+    case S.WRITE_WORD:
+      copy(2);
+      break;
+    case S.INCREMENT_WRITE: {
+      let addr = src[at];
+      let size2;
+      if (isAr(inDev)) {
+        if (outDev === 3 /* CB */ || outDev === 4 /* GS3 */) {
+          addr = u324(addr - 65536);
+        }
+        size2 = (addr >>> 20 & 7) - 1 & 255;
+      } else {
+        size2 = addr >>> 20 & 7;
+        if (isAr(outDev)) {
+          addr = u324(addr + 65536);
+        }
+      }
+      dest.push(addr, src[at + 1]);
+      if (size2 > 3) {
+        if (at + 2 >= src.length) {
+          return ERR_INVALID_CODE;
+        }
+        dest.push(src[at + 2], src[at + 3]);
+        c.i += 2;
+      }
+      c.i += 2;
+      break;
+    }
+    case S.WRITE_WORD_MULTI:
+      dest.push(src[at], src[at + 1]);
+      if (at + 2 >= src.length) {
+        return ERR_INVALID_CODE;
+      }
+      if (isAr(outDev) && src[at + 3] > 0) {
+        return ERR_VALUE_INCREMENT;
+      }
+      dest.push(src[at + 2], src[at + 3]);
+      c.i += 4;
+      break;
+    case S.COPY_BYTES:
+      dest.push(src[at], src[at + 1]);
+      if (at + 2 >= src.length) {
+        return ERR_INVALID_CODE;
+      }
+      dest.push(src[at + 2], src[at + 3]);
+      c.i += 4;
+      break;
+    case S.POINTER_WRITE:
+      if (at + 2 >= src.length) {
+        return ERR_INVALID_CODE;
+      }
+      if (outDev === 5 /* STD */ || inDev === 5 /* STD */ || outDev !== 3 /* CB */ && inDev !== 3 /* CB */) {
+        copy(4);
+        return 0;
+      }
+      if (inDev === 3 /* CB */) {
+        if (LOHALF(src[at + 2]) > 1) {
+          return ERR_EXCESS_OFFSETS;
+        }
+        const addr = ADDR(src[at]);
+        const size2 = HIHALF(src[at + 2]);
+        if (size2 === 0) {
+          return ERR_PTR_SIZE;
+        }
+        dest.push(u324(MAKE_STD(S.POINTER_WRITE) | size2 << 24 | addr & 16777215), addr & 16777216, src[at + 3], src[at + 1]);
+      } else {
+        let size2 = src[at] >>> 24 & 3;
+        if (size2 === 0 || size2 === 3) {
+          size2 = 1;
+        }
+        dest.push(u324((src[at] & 4043309055) + src[at + 1]), src[at + 3], u324(1 | size2 << 16), src[at + 2]);
+      }
+      c.i += 4;
+      break;
+    case S.BITWISE:
+      if (inDev === 3 /* CB */ || inDev === 5 /* STD */) {
+        if (outDev === 3 /* CB */ || outDev === 5 /* STD */) {
+          dest.push(src[at], src[at + 1]);
+        } else {
+          return ERR_BITWISE;
+        }
+      }
+      c.i += 2;
+      break;
+    case S.ML_TEST:
+      if (isAr(inDev)) {
+        if (at + 2 >= src.length) {
+          return ERR_INVALID_CODE;
+        }
+        if (outDev === 5 /* STD */ || isAr(outDev)) {
+          copy(4);
+        } else {
+          dest.push(u324(MAKE_STD(S.COND_HOOK) | ADDR(src[at + 1])), src[at + 2]);
+          c.i += 4;
+        }
+      } else if (inDev === 3 /* CB */ || inDev === 4 /* GS3 */) {
+        if (outDev === 5 /* STD */) {
+          copy(2);
+        } else {
+          return ERR_TEST_TYPE;
+        }
+      } else {
+        if (at + 2 >= src.length) {
+          return ERR_INVALID_CODE;
+        }
+        if (src[at + 2] >>> 28 === 0) {
+          if (isAr(outDev)) {
+            copy(4);
+          } else {
+            dest.push(u324(MAKE_STD(S.COND_HOOK) | ADDR(src[at + 1])), src[at + 2]);
+            c.i += 4;
+          }
+        } else if (isAr(outDev)) {
+          return ERR_TEST_TYPE;
+        } else {
+          copy(2);
+        }
+      }
+      break;
+    case S.COND_HOOK:
+      if (isAr(outDev)) {
+        dest.push(u324(MAKE_STD(AR2_COND_HOOK) | ADDR(src[at]) + 1), ADDR(src[at]), src[at + 1], 0);
+      } else {
+        dest.push(src[at], src[at + 1]);
+      }
+      c.i += 2;
+      break;
+    case S.ML_WRITE_WORD:
+    case S.TIMER:
+    case S.TEST_ALL:
+    case S.UNCOND_HOOK:
+      copy(2);
+      break;
+    case S.TEST_SINGLE:
+      if (inDev === 3 /* CB */ && outDev !== 5 /* STD */ && (src[at + 1] >>> 16 & 15) > 0) {
+        return ERR_TEST_SIZE;
+      }
+      copy(2);
+      break;
+    case S.TEST_MULTI:
+      if (inDev === 3 /* CB */ && outDev !== 5 /* STD */ && (src[at] >>> 24 & 15) > 0) {
+        return ERR_TEST_SIZE;
+      }
+      copy(2);
+      break;
+    default:
+      break;
+  }
+  return 0;
+}
+function smash(dest, size2, address, value, fillcount) {
+  let bytes = fillcount << size2;
+  if (fillcount === 1) {
+    dest.push(u324(MAKE_STD(size2) | address), value);
+    return;
+  }
+  const write = (s, v, n) => {
+    dest.push(u324(MAKE_STD(s) | address), v);
+    address += n;
+    bytes -= n;
+  };
+  while (bytes > 0) {
+    if (address % 4 === 0) {
+      if (bytes > 12) {
+        const count = (bytes - bytes % 4) / 4;
+        dest.push(u324(MAKE_STD(S.WRITE_WORD_MULTI) | address), u324(count << 16 | 1), MAKEWORD32(value, size2), 0);
+        address += count * 4;
+        bytes -= count * 4;
+      } else if (bytes >= 4) {
+        write(SIZE_WORD, MAKEWORD32(value, size2), 4);
+      } else if (bytes >= 2) {
+        write(SIZE_HALF, MAKEHALF(value, size2), 2);
+      } else {
+        write(SIZE_BYTE, value, 1);
+      }
+    } else if (address % 2 === 0) {
+      if (bytes >= 2) {
+        write(SIZE_HALF, MAKEHALF(value, size2), 2);
+      } else {
+        write(SIZE_BYTE, value, 1);
+      }
+    } else {
+      write(SIZE_BYTE, value, 1);
+    }
+  }
+}
+function explode(dest, size2, address, value, fillcount, skip, increment) {
+  if (skip === 1 && increment === 0) {
+    smash(dest, size2, address, value, fillcount);
+    return;
+  }
+  if (fillcount === 1) {
+    dest.push(u324(MAKE_STD(size2) | address), value);
+    return;
+  }
+  while (fillcount--) {
+    dest.push(u324(MAKE_STD(size2) | address), value);
+    address = u324(address + (1 << size2) * skip);
+    value = u324(value + increment);
+  }
+}
+function maxToStd(c) {
+  const { src: code, dest, outDev } = c;
+  const at = c.i;
+  let ret = 0;
+  if (code[at] === ARM_CMD_SPECIAL) {
+    if (code[at + 1] === ARM_CMD_RESUME) {
+      c.i += 2;
+      return 0;
+    }
+    const hi = HIBYTE32(code[at + 1]);
+    if (hi >= 132 && hi <= 133) {
+      if (at + 3 >= code.length) {
+        return ERR_INVALID_CODE;
+      }
+      dest.push(
+        u324(MAKE_STD(S.WRITE_WORD_MULTI) | ADDR(code[at + 1])),
+        u324(LOBYTE32(HIHALF(code[at + 3])) << 16 | LOHALF(code[at + 3])),
+        code[at + 2],
+        HIBYTE32(code[at + 3])
+      );
+      c.i += 4;
+      return 0;
+    }
+    if (at + 3 >= code.length) {
+      return ERR_INVALID_CODE;
+    }
+    if (hi >= 128 && hi <= 131) {
+      explode(dest, ARM_SIZE(code[at + 1]), ADDR(code[at + 1]), code[at + 2], LOBYTE32(HIHALF(code[at + 3])), LOHALF(code[at + 3]), HIBYTE32(code[at + 3]));
+      c.i += 4;
+      return 0;
+    }
+    c.i += 2;
+    return ERR_MA_WRITE_SIZE;
+  }
+  let type = ARM_TYPE(code[at]);
+  const subtype = ARM_SUBTYPE(code[at]);
+  let size2 = ARM_SIZE(code[at]);
+  if (type === ARM_WRITE) {
+    switch (subtype) {
+      case ARM_DIRECT: {
+        let count;
+        let value;
+        if (size2 === SIZE_BYTE) {
+          count = code[at + 1] >>> 8;
+          value = LOBYTE32(code[at + 1]);
+        } else if (size2 === SIZE_HALF) {
+          count = HIHALF(code[at + 1]);
+          value = LOHALF(code[at + 1]);
+        } else {
+          count = 0;
+          value = code[at + 1];
+        }
+        if (count > 0) {
+          smash(dest, size2, ADDR(code[at]), value, count);
+        } else {
+          dest.push(u324(MAKE_STD(size2) | ADDR(code[at])), value);
+        }
+        c.i += 2;
+        break;
+      }
+      case ARM_POINTER: {
+        let offset;
+        let value;
+        if (size2 === SIZE_BYTE) {
+          if (outDev === 4 /* GS3 */) {
+            ret = ERR_PTR_SIZE;
+            break;
+          }
+          offset = code[at + 1] >>> 8;
+          value = LOBYTE32(code[at + 1]);
+        } else if (size2 === SIZE_HALF) {
+          offset = HIHALF(code[at + 1]);
+          value = LOHALF(code[at + 1]);
+        } else {
+          offset = 0;
+          value = code[at + 1];
+        }
+        if (outDev === 3 /* CB */) {
+          dest.push(u324(MAKE_STD(S.POINTER_WRITE) | ADDR(code[at])), value, u324(size2 << 16 | 1), offset);
+        } else {
+          dest.push(u324(MAKE_STD(S.POINTER_WRITE) | code[at] & 16777215), code[at] & 16777216, offset, value);
+        }
+        c.i += 2;
+        break;
+      }
+      case ARM_INCREMENT: {
+        const tmp = isAr(outDev) ? (size2 << 1) + 1 : size2 << 1;
+        dest.push(size2 < SIZE_WORD ? u324(MAKE_STD(S.INCREMENT_WRITE) | tmp << 20 | code[at + 1] & VAL_MASK[size2]) : u324(MAKE_STD(S.INCREMENT_WRITE) | tmp << 20));
+        dest.push(ADDR(code[at]));
+        c.i += 2;
+        break;
+      }
+      case ARM_HOOK:
+        if (at > 0 && ARM_TYPE(code[at - 2]) === ARM_EQUAL && ARM_SUBTYPE(code[at - 2]) === ARM_SKIP_1 && ADDR(code[at - 2]) === ADDR(code[at])) {
+          dest[dest.length - 2] = u324(MAKE_STD(S.COND_HOOK) | ADDR(code[at]));
+        } else {
+          dest.push(u324(MAKE_STD(S.UNCOND_HOOK) | ADDR(code[at])), ADDR(code[at]) + 3);
+        }
+        c.i += 2;
+        break;
+      default:
+        break;
+    }
+    return ret;
+  }
+  if (type === ARM_LESS_SIGNED || type === ARM_GREATER_SIGNED || subtype === ARM_SKIP_ALL_INV || type === ARM_AND && outDev !== 3 /* CB */) {
+    ret = ERR_TEST_TYPE;
+  }
+  if (size2 === SIZE_BYTE && outDev !== 3 /* CB */) {
+    ret = ERR_TEST_SIZE;
+  }
+  let trans = false;
+  if (size2 === SIZE_WORD) {
+    if (type === ARM_EQUAL) {
+      if (at + 2 < code.length) {
+        if (ARM_TYPE(code[at + 2]) === ARM_WRITE && ARM_SUBTYPE(code[at + 2]) === ARM_HOOK) {
+          if (outDev === 1 /* AR2 */) {
+            dest.push(u324(MAKE_STD(AR2_COND_HOOK) | ADDR(code[at]) + 1), ADDR(code[at]), ADDR(code[at + 1]), 0);
+          } else {
+            dest.push(u324(MAKE_STD(S.COND_HOOK) | ADDR(code[at])), code[at + 1]);
+          }
+          trans = true;
+          c.i += 4;
+        } else {
+          ret = ERR_TEST_SIZE;
+        }
+      } else {
+        ret = ERR_INVALID_CODE;
+      }
+    } else {
+      ret = ERR_TEST_SIZE;
+    }
+  }
+  if (!ret && !trans) {
+    const address = ADDR(code[at]);
+    const value = u324(code[at + 1] & VAL_MASK[size2]);
+    if (type === ARM_AND) {
+      type -= 2;
+    } else if (type <= ARM_NOT_EQUAL) {
+      type--;
+    } else {
+      type -= 3;
+    }
+    let skip = subtype === ARM_SKIP_1 ? 2 : subtype === ARM_SKIP_2 ? 4 : code.length;
+    const out = dest.length;
+    size2 = size2 === SIZE_HALF ? 0 : 1;
+    dest.push(0, u324(address | type << 28));
+    c.i += 2;
+    const first = dest.length;
+    skip += c.i;
+    while (c.i < code.length && c.i < skip) {
+      if (code[c.i] === ARM_CMD_SPECIAL && code[c.i + 1] === ARM_CMD_RESUME) {
+        c.i += 2;
+        break;
+      }
+      ret = maxToStd(c);
+      if (ret) {
+        break;
+      }
+    }
+    const lines = dest.length - first >> 1;
+    if (lines === 1) {
+      dest[out] = u324(MAKE_STD(S.TEST_SINGLE) | address);
+      dest[out + 1] = u324(type << 20 | size2 << 16 | value);
+    } else {
+      dest[out] = u324(MAKE_STD(S.TEST_MULTI) | size2 << 24 | lines << 16 | value);
+    }
+  }
+  return ret;
+}
+function translate(code, inDev, outDev) {
+  if (inDev === outDev) {
+    return { code, error: 0 };
+  }
+  const c = { inDev, outDev, src: code, dest: [], i: 0 };
+  const step = inDev === 2 /* ARMAX */ ? maxToStd : outDev === 2 /* ARMAX */ ? stdToMax : other;
+  let error = 0;
+  while (c.i < code.length) {
+    error = step(c);
+    if (error) {
+      break;
+    }
+  }
+  return { code: c.dest.map(u324), error };
+}
+
+// ../packs/ps2/src/cheats/omni/engine.ts
+var PS2_FORMATS = [
+  { id: "ps2.raw", name: "Raw (unencrypted)", device: 5 /* STD */, crypt: 8 /* RAW */, description: "Address and value as the game sees them: 2096F5B8 000000BE." },
+  { id: "ps2.ar-raw", name: "Raw for Action Replay / GameShark v1-v2", device: 1 /* AR2 */, crypt: 8 /* RAW */, description: "Unencrypted, with Action Replay's code types." },
+  { id: "ps2.cb-raw", name: "Raw for CodeBreaker / Xploder v1-v3", device: 3 /* CB */, crypt: 8 /* RAW */, description: "Unencrypted, with CodeBreaker's code types." },
+  { id: "ps2.gs3-raw", name: "Raw for GameShark v3+ / Xploder v4+", device: 4 /* GS3 */, crypt: 8 /* RAW */, description: "Unencrypted, with GameShark 3's code types." },
+  { id: "ps2.maxraw", name: "Raw for Action Replay MAX", device: 2 /* ARMAX */, crypt: 7 /* MAXRAW */, description: "Unencrypted AR MAX code types, as hex." },
+  { id: "ps2.ar1", name: "Action Replay v1 / Interact GameShark v1 / Swap Magic Coder", device: 0 /* AR1 */, crypt: 0 /* AR1 */, description: "Encrypted with the fixed v1 seed." },
+  { id: "ps2.ar2", name: "Action Replay v2 / Interact GameShark v2", device: 1 /* AR2 */, crypt: 1 /* AR2 */, description: "Keyed by a DEADFACE code; enable codes get one first." },
+  { id: "ps2.armax", name: "Action Replay MAX", device: 2 /* ARMAX */, crypt: 2 /* ARMAX */, description: "XXXX-XXXX-XXXXX codes; each cheat starts with a verifier line (game id, region)." },
+  { id: "ps2.cb", name: "CodeBreaker v1+ / Xploder v1-v3", device: 3 /* CB */, crypt: 3 /* CB */, description: "v1 encryption, and v7 after a BEEFC0DE code. Reads raw, v1 and v7 codes." },
+  { id: "ps2.cb7", name: "CodeBreaker v7+ (with key line)", device: 3 /* CB */, crypt: 9 /* CB7_KEYED */, description: "Each game starts with the common key B4336FA9 4DFEFB79 (BEEFC0DE 00000000)." },
+  { id: "ps2.cb7-common", name: "CodeBreaker v7 Common (no key line)", device: 3 /* CB */, crypt: 4 /* CB7_COMMON */, description: "v7 with the common key assumed, as CMGSCCC.com lists codes." },
+  { id: "ps2.gs3", name: "GameShark v3-v4 / Xploder v4", device: 4 /* GS3 */, crypt: 5 /* GS3 */, description: "Each code carries its key (1-4)." },
+  { id: "ps2.gs5", name: "GameShark v5+ / Xploder v5 (with verifier)", device: 4 /* GS3 */, crypt: 6 /* GS5 */, description: "As v3, with a 76 verifier line holding the codes' CRC." }
+];
+var HEX_PAIR = /^\s*([0-9A-Fa-f]{8})\s*([0-9A-Fa-f]{8})\s*$/;
+function parse(text) {
+  const cheats = [];
+  let current;
+  for (const line of text.split(/\r?\n/)) {
+    const hex = HEX_PAIR.exec(line);
+    const max = ARMAX_CODE.test(line.trim()) ? armaxFromText(line.trim()).words : void 0;
+    if (hex || max) {
+      if (!current) {
+        current = { text: [], code: [], error: 0 };
+        cheats.push(current);
+      }
+      current.code.push(...hex ? [parseInt(hex[1], 16), parseInt(hex[2], 16)] : max);
+      continue;
+    }
+    const title = /^\s*".*"\s*$/.test(line);
+    if (!line.trim() || title || current && current.code.length) {
+      if (!line.trim() || title) {
+        cheats.push({ text: [line], code: [], error: 0, title });
+        current = void 0;
+        continue;
+      }
+      current = void 0;
+    }
+    if (!current) {
+      current = { text: [], code: [], error: 0 };
+      cheats.push(current);
+    }
+    current.text.push(line);
+  }
+  return cheats;
+}
+function convertPs2Codes(text, fromId, toId, options = {}) {
+  const from = PS2_FORMATS.find((f) => f.id === fromId);
+  const to = PS2_FORMATS.find((f) => f.id === toId);
+  if (!from || !to) {
+    throw new Error(`Unknown format ${from ? toId : fromId}.`);
+  }
+  const random = options.random ?? (() => Math.floor(Math.random() * 32768));
+  const cheats = parse(text);
+  const ar2 = new Ar2Seed(options.ar2Seed ?? AR1_SEED);
+  let gameId = options.armaxGameId ?? 6912;
+  let region = options.armaxRegion ?? 0;
+  const gs3 = new Gs3();
+  let cb = new CodeBreaker();
+  if (from.crypt === 4 /* CB7_COMMON */) {
+    cb.setCommonV7();
+  }
+  let beefcodf = false;
+  let fixBeef = 0;
+  for (const cheat of cheats) {
+    if (cheat.title) {
+      cb = new CodeBreaker();
+      if (from.crypt === 4 /* CB7_COMMON */) {
+        cb.setCommonV7();
+      }
+      beefcodf = false;
+      fixBeef = 0;
+    }
+    if (!cheat.code.length) {
+      continue;
+    }
+    const code = cheat.code;
+    switch (from.crypt) {
+      case 0 /* AR1 */:
+        ar1BatchDecrypt(code);
+        break;
+      case 1 /* AR2 */:
+        ar2BatchDecrypt(code, ar2);
+        break;
+      case 2 /* ARMAX */: {
+        const ids = armaxDecryptFull(code, ar2);
+        if (ids) {
+          gameId = ids.gameId;
+          region = ids.region;
+        } else {
+          cheat.error = 255;
+        }
+        break;
+      }
+      case 3 /* CB */:
+      case 4 /* CB7_COMMON */:
+      case 9 /* CB7_KEYED */: {
+        const out2 = [];
+        for (let i = 0; i + 1 < code.length; i += 2) {
+          const [a, v] = cb.decrypt(code[i], code[i + 1]);
+          if (beefcodf) {
+            beefcodf = false;
+            continue;
+          }
+          if (fixBeef) {
+            if (a === 1048574 || a === 1048575) {
+              fixBeef--;
+              continue;
+            }
+            fixBeef = 0;
+          }
+          if ((a & 4294967294) >>> 0 === 3203383518) {
+            beefcodf = (a & 1) === 1;
+            fixBeef = 2;
+            continue;
+          }
+          out2.push(a, v);
+        }
+        code.splice(0, code.length, ...out2);
+        break;
+      }
+      case 5 /* GS3 */:
+      case 6 /* GS5 */:
+        gs3.batchDecrypt(code);
+        break;
+      default:
+        break;
+    }
+    if (!code.length) {
+      continue;
+    }
+    if (from.device === 2 /* ARMAX */ && to.device !== 2 /* ARMAX */ && (from.crypt === 2 /* ARMAX */ || options.maxRawHasVerifier)) {
+      const lines = armaxVerifierLines(code);
+      code.splice(0, Math.max(0, lines) * 2);
+    }
+    let error = 0;
+    if (code.length > 1) {
+      const t = translate(code, from.device, to.device);
+      code.splice(0, code.length, ...t.code);
+      error = t.error;
+    }
+    if (!error && to.device === 2 /* ARMAX */) {
+      const fromOther = from.device !== 2 /* ARMAX */ && code.length > 1;
+      const rawWithout = from.device === 2 /* ARMAX */ && from.crypt !== 2 /* ARMAX */ && !options.maxRawHasVerifier;
+      if (fromOther || rawWithout) {
+        code.unshift(...armaxMakeVerifier(code, gameId, region, random));
+      }
+    }
+    if (!cheat.error) {
+      cheat.error = error;
+    }
+  }
+  let cbOut = new CodeBreaker();
+  if (to.crypt === 4 /* CB7_COMMON */) {
+    cbOut.setCommonV7();
+  }
+  let gameStarted = false;
+  const out = [];
+  for (const cheat of cheats) {
+    if (cheat.title) {
+      cbOut = new CodeBreaker();
+      if (to.crypt === 4 /* CB7_COMMON */) {
+        cbOut.setCommonV7();
+      }
+      gameStarted = false;
+    }
+    const code = cheat.code;
+    if (code.length) {
+      switch (to.crypt) {
+        case 0 /* AR1 */:
+          ar1BatchEncrypt(code);
+          break;
+        case 1 /* AR2 */:
+          ar2AddKeyCode(code, ar2);
+          ar2BatchEncrypt(code, ar2);
+          break;
+        case 2 /* ARMAX */:
+          if (!armaxEncryptFull(code, ar2) && !cheat.error) {
+            cheat.error = 255;
+          }
+          break;
+        case 3 /* CB */:
+        case 4 /* CB7_COMMON */:
+        case 9 /* CB7_KEYED */: {
+          const enc = [];
+          if (to.crypt === 9 /* CB7_KEYED */ && !gameStarted && (code[0] & 4294967294) >>> 0 !== 3203383518) {
+            enc.push(...cbOut.encrypt(3203383518, 0));
+          }
+          for (let i = 0; i + 1 < code.length; i += 2) {
+            enc.push(...cbOut.encrypt(code[i], code[i + 1]));
+          }
+          code.splice(0, code.length, ...enc);
+          break;
+        }
+        case 5 /* GS3 */:
+          gs3.batchEncrypt(code, options.gs3Key ?? 4);
+          break;
+        case 6 /* GS5 */:
+          gs3.batchEncrypt(code, options.gs3Key ?? 4);
+          gs3AddVerifier(code);
+          break;
+        default:
+          break;
+      }
+      gameStarted = true;
+    }
+    out.push(...cheat.text);
+    for (let i = 0; i + 1 < code.length; i += 2) {
+      out.push(to.crypt === 2 /* ARMAX */ ? armaxToText(code[i], code[i + 1]) : `${code[i].toString(16).toUpperCase().padStart(8, "0")} ${code[i + 1].toString(16).toUpperCase().padStart(8, "0")}`);
+    }
+    if (cheat.error) {
+      out.push(`// ${translateError(cheat.error)}`);
+    }
+  }
+  return out.join("\n");
+}
+var hexPairs = (text) => text.split(/\r?\n/).map((l) => HEX_PAIR.exec(l)).filter((m) => !!m).map((m) => [parseInt(m[1], 16), parseInt(m[2], 16)]);
+function plainness(text) {
+  const codes = hexPairs(text);
+  return codes.length ? codes.filter(([a]) => (a >>> 25 & 7) === 0).length / codes.length : 0;
+}
+function detectPs2Format(text) {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^".*"$/.test(l));
+  const max = lines.filter((l) => ARMAX_CODE.test(l)).length;
+  const hex = hexPairs(text);
+  if (max && !hex.length) {
+    return "ps2.armax";
+  }
+  if (!hex.length) {
+    return void 0;
+  }
+  const isBeef = (a) => (a & 4294967294) >>> 0 === 3203383518;
+  if (hex.some(([a, v]) => isBeef(a) || isBeef(new CodeBreaker().decrypt(a, v)[0]))) {
+    return "ps2.cb";
+  }
+  if (hex.some(([a, v]) => a === 3735943886 || new Ar2Seed(AR1_SEED).decrypt(a, v)[0] === 3735943886)) {
+    return "ps2.ar2";
+  }
+  if (hex.some(([a]) => a >>> 24 === 118 || a >>> 24 === 119)) {
+    return "ps2.gs5";
+  }
+  const raw = plainness(text);
+  if (raw >= 0.75) {
+    return "ps2.raw";
+  }
+  let best = { id: "ps2.raw", score: raw };
+  for (const [id, device] of [["ps2.cb", "ps2.cb-raw"], ["ps2.cb7-common", "ps2.cb-raw"], ["ps2.ar1", "ps2.ar-raw"], ["ps2.gs3", "ps2.gs3-raw"]]) {
+    let score = 0;
+    try {
+      score = plainness(convertPs2Codes(text, id, device));
+    } catch {
+      score = 0;
+    }
+    if (score > best.score) {
+      best = { id, score };
+    }
+  }
+  return best.id;
 }
 
 // ../packs/ps2/src/cheats/formats.ts
-var PS2_CHEAT_FORMATS = [
+var ARMAX_OPTIONS = [
+  { id: "armaxGameId", label: "AR MAX game id", kind: "hex", default: 6912, help: "For new verifier lines (13 bits). Read from the codes when converting from AR MAX." },
   {
-    id: "ps2.raw",
-    console: "ps2",
-    name: "Raw (unencrypted)",
-    raw: true,
-    description: "Address and value as the game sees them: 2096F5B8 000000BE.",
-    toRaw: (text) => text,
-    fromRaw: (text) => text,
-    detect: (text) => detectCodeBreaker(text) === "raw" ? 0.5 : 0
-  },
-  {
-    id: "ps2.cb1",
-    console: "ps2",
-    name: "CodeBreaker v1-v6",
-    description: "Each code encrypted on its own. Decrypting also reads raw and v7 codes in the same list.",
-    toRaw: decryptCodeList,
-    fromRaw: (text) => encryptCodeList(text, "v1"),
-    detect: (text) => detectCodeBreaker(text) === "v1" ? 0.7 : 0
-  },
-  {
-    id: "ps2.cb7",
-    console: "ps2",
-    name: "CodeBreaker v7+",
-    description: "Keyed by a BEEFC0DE code; each game starts with the common key B4336FA9 4DFEFB79 (BEEFC0DE 00000000).",
-    toRaw: decryptCodeList,
-    fromRaw: (text) => encryptCodeList(text, "v7"),
-    detect: (text) => detectCodeBreaker(text) === "v7" ? 0.9 : 0
+    id: "armaxRegion",
+    label: "AR MAX region",
+    kind: "select",
+    default: 0,
+    choices: [{ value: 0, label: "USA" }, { value: 1, label: "PAL" }, { value: 2, label: "Japan" }]
   }
 ];
+var GS3_KEY = [{
+  id: "gs3Key",
+  label: "GameShark key",
+  kind: "select",
+  default: 4,
+  choices: [1, 2, 3, 4].map((k) => ({ value: k, label: `Key ${k}` })),
+  help: "Key 4 is the one in public use."
+}];
+var OPTIONS = {
+  "ps2.armax": ARMAX_OPTIONS,
+  "ps2.maxraw": [
+    ...ARMAX_OPTIONS,
+    { id: "maxRawHasVerifier", label: "Raw AR MAX cheats start with their verifier", kind: "boolean", default: false }
+  ],
+  "ps2.gs3": GS3_KEY,
+  "ps2.gs5": GS3_KEY,
+  "ps2.ar2": [{ id: "ar2Seed", label: "Action Replay v2 seed", kind: "hex", default: 84935960, help: "Goes in the DEADFACE key code." }]
+};
+var PS2_CHEAT_FORMATS = PS2_FORMATS.map((f) => ({
+  id: f.id,
+  console: "ps2",
+  name: f.name,
+  description: f.description,
+  raw: f.id === "ps2.raw",
+  options: OPTIONS[f.id],
+  convert: (text, toId, values) => convertPs2Codes(text, f.id, toId, values),
+  detect: (text) => detectPs2Format(text) === f.id ? 0.8 : 0
+}));
 
 // ../packs/ps2/src/memcard.ts
 var MAGIC = "Sony PS2 Memory Card Format ";
@@ -1760,7 +4317,7 @@ function pageSpare(page) {
   return spare;
 }
 var u16 = (b, o) => b[o] | b[o + 1] << 8;
-var u322 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+var u325 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
 var put16 = (b, o, v) => {
   b[o] = v & 255;
   b[o + 1] = v >>> 8 & 255;
@@ -1791,12 +4348,12 @@ function parseEntry(raw, offset = 0) {
   }
   return {
     mode: u16(b, 0),
-    length: u322(b, 4),
+    length: u325(b, 4),
     created: readTod(b, 8),
-    cluster: u322(b, 16),
-    parentEntry: u322(b, 20),
+    cluster: u325(b, 16),
+    parentEntry: u325(b, 20),
     modified: readTod(b, 24),
-    attr: u322(b, 32),
+    attr: u325(b, 32),
     name: String.fromCharCode(...b.subarray(64, end))
   };
 }
@@ -1845,12 +4402,12 @@ var MemoryCard = class {
     this.pageSize = u16(sb, 40) || PAGE;
     this.pagesPerCluster = u16(sb, 42) || 2;
     this.clusterSize = this.pageSize * this.pagesPerCluster;
-    this.clustersPerCard = u322(sb, 48);
-    this.allocOffset = u322(sb, 52);
-    const allocEnd = u322(sb, 56);
+    this.clustersPerCard = u325(sb, 48);
+    this.allocOffset = u325(sb, 52);
+    const allocEnd = u325(sb, 56);
     this.allocEnd = allocEnd === 0 || allocEnd > 1e6 ? this.clustersPerCard : allocEnd;
-    this.rootCluster = u322(sb, 60);
-    this.ifcList = Array.from({ length: 32 }, (_, i) => u322(sb, 80 + i * 4));
+    this.rootCluster = u325(sb, 60);
+    this.ifcList = Array.from({ length: 32 }, (_, i) => u325(sb, 80 + i * 4));
     this.hasEcc = image.length >= this.clustersPerCard * this.pagesPerCluster * (this.pageSize + SPARE);
     this.rawPage = this.hasEcc ? this.pageSize + SPARE : this.pageSize;
     if (image.length < this.clustersPerCard * this.pagesPerCluster * this.rawPage) {
@@ -2076,7 +4633,7 @@ var MemoryCard = class {
       }
       const list = this.readCluster(ifc);
       for (let j = 0; j < per; j++) {
-        const c = u322(list, j * 4);
+        const c = u325(list, j * 4);
         if (c !== 0 && c !== END) {
           out.push(c);
         }
@@ -2091,7 +4648,7 @@ var MemoryCard = class {
     for (const c of this.fatClusters()) {
       const data = this.readCluster(c);
       for (let k = 0; k < per && n < this.allocEnd; k++) {
-        fat[n++] = u322(data, k * 4);
+        fat[n++] = u325(data, k * 4);
       }
       if (n >= this.allocEnd) {
         break;

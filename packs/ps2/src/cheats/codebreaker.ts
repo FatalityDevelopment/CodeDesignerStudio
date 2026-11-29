@@ -3,7 +3,8 @@
 // see fixtures/README.md), and checked against its test fixtures.
 //
 // A code list starts raw (unencrypted) or v1-encrypted; a BEEFC0DE (or BEEFC0DF) code switches it to v7, keyed by the
-// code's value. Lists usually carry it v1-encrypted: B4336FA9 4DFEFB79 is BEEFC0DE 00000000.
+// code's value. Lists usually carry it v1-encrypted: B4336FA9 4DFEFB79 is BEEFC0DE 00000000. Whole lists are
+// converted by omni/engine.ts.
 
 import { CB1_SEEDS, CB7_DEFAULT_KEY, CB7_DEFAULT_SEEDS } from './cbTables';
 
@@ -202,6 +203,15 @@ export class CodeBreaker {
     this.beefcodf = (addr & 1) === 1;
   }
 
+  /** Starts in v7 with the common key (BEEFC0DE 00000000) already applied, as "CodeBreaker V7 Common" lists do. */
+  setCommonV7(): void {
+    this.mode = Mode.V7;
+    this.beefcode(true, 0);
+    this.v7Init = true;
+    this.beefcodf = false;
+    this.lines = 0;
+  }
+
   /** Encrypts the next code of a list (v1 until a beefcode, v7 after). */
   encrypt(addr: number, val: number): [number, number] {
     const out = this.mode === Mode.V7 ? this.cb7Encrypt(addr, val) : cb1Encrypt(addr, val);
@@ -238,69 +248,4 @@ export class CodeBreaker {
     if (isBeefcode(a)) { this.sawBeefcode(a, v); this.lines = 1; }
     return [a, v];
   }
-}
-
-// ------------------------------------------------------------------ code lists as text
-
-const CODE = /^\s*([0-9A-Fa-f]{8})\s+([0-9A-Fa-f]{8})\s*$/;
-const TITLE = /^\s*".*"\s*$/;
-const hex = (n: number) => n.toString(16).toUpperCase().padStart(8, '0');
-
-/**
- * Decrypts a code list (raw, v1 or v7, mixed), keeping titles and descriptions. Each "Game title" line starts
- * afresh; beefcodes and the lines that only key the cipher are left out, as cb2util prints them.
- */
-export function decryptCodeList(text: string): string {
-  let cb = new CodeBreaker();
-  let beefcodf = false;
-  let fixBeef = 0;
-  const out: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (TITLE.test(line)) { cb = new CodeBreaker(); beefcodf = false; fixBeef = 0; out.push(line); continue; }
-    const m = CODE.exec(line);
-    if (!m) { out.push(line); continue; }
-    const [a, v] = cb.decrypt(parseInt(m[1], 16), parseInt(m[2], 16));
-    if (beefcodf) { beefcodf = false; continue; }
-    if (fixBeef) {
-      if (a === 0x000ffffe || a === 0x000fffff) { fixBeef--; continue; }
-      fixBeef = 0;
-    }
-    if (isBeefcode(a)) { beefcodf = (a & 1) === 1; fixBeef = 2; continue; }
-    beefcodf = false;
-    out.push(`${hex(a)} ${hex(v)}`);
-  }
-  return out.join('\n');
-}
-
-/**
- * Encrypts a raw code list. v7 puts the common key (BEEFC0DE 00000000, written B4336FA9 4DFEFB79) before each
- * game's first code; v1 encrypts each code alone. Beefcodes already in the list are kept and take effect.
- */
-export function encryptCodeList(text: string, version: 'v1' | 'v7'): string {
-  let cb = new CodeBreaker();
-  let keyed = false;
-  const out: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (TITLE.test(line)) { cb = new CodeBreaker(); keyed = false; out.push(line); continue; }
-    const m = CODE.exec(line);
-    if (!m) { out.push(line); continue; }
-    const [a, v] = [parseInt(m[1], 16), parseInt(m[2], 16)];
-    if (version === 'v7' && !keyed && !isBeefcode(a)) {
-      const [ka, kv] = cb.encrypt(BEEFCODE, 0);
-      out.push(`${hex(ka)} ${hex(kv)}`);
-    }
-    keyed = true;
-    const [ea, ev] = cb.encrypt(a, v);
-    out.push(`${hex(ea)} ${hex(ev)}`);
-  }
-  return out.join('\n');
-}
-
-/** How a list looks: v7 (has a beefcode), v1 (encrypted command bytes) or raw. */
-export function detectCodeBreaker(text: string): 'v7' | 'v1' | 'raw' | undefined {
-  const codes = text.split(/\r?\n/).map(l => CODE.exec(l)).filter((m): m is RegExpExecArray => !!m)
-    .map(m => [parseInt(m[1], 16), parseInt(m[2], 16)] as const);
-  if (!codes.length) { return undefined; }
-  if (codes.some(([a, v]) => isBeefcode(a) || isBeefcode(cb1Decrypt(a, v)[0]))) { return 'v7'; }
-  return codes.some(([a]) => (a >>> 24) & 0x0e) ? 'v1' : 'raw';
 }
