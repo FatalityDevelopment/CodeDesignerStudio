@@ -104,7 +104,7 @@ function takeBack(id: string): void {
 
 function apply(pack: InstalledPack, order: number): void {
   const m = pack.manifest;
-  const declarations: Disposable[] = [registerConsole(consoleFromManifest(m))];
+  const declarations: Disposable[] = [registerConsole(consoleFromManifest(m, file => packUrl(pack.id, file)))];
   const config = configurationFromManifest(m, 30 + order);
   if (config) { declarations.push(registerConfiguration(config)); }
   if (m.contributes?.launchConfigurations?.length) { declarations.push(registerLaunchConfigurations(m.contributes.launchConfigurations)); }

@@ -33,5 +33,65 @@
   "activationEvents": [
     "onConsole:snes",
     "onWorkspace:snes"
-  ]
+  ],
+  "contributes": {
+    "controllers": [
+      {
+        "device": "*",
+        "image": "art/snes-controller.svg",
+        "width": 400,
+        "height": 200,
+        "buttons": {
+          "l": [
+            25.0,
+            12.0
+          ],
+          "r": [
+            75.0,
+            12.0
+          ],
+          "dpad_up": [
+            23.75,
+            41.5
+          ],
+          "dpad_down": [
+            23.75,
+            63.5
+          ],
+          "dpad_left": [
+            18.25,
+            52.5
+          ],
+          "dpad_right": [
+            29.25,
+            52.5
+          ],
+          "x": [
+            76.25,
+            41.0
+          ],
+          "b": [
+            76.25,
+            64.0
+          ],
+          "y": [
+            70.5,
+            52.5
+          ],
+          "a": [
+            82.0,
+            52.5
+          ],
+          "select": [
+            44.0,
+            58.0
+          ],
+          "start": [
+            56.0,
+            58.0
+          ]
+        }
+      }
+    ]
+  }
 }

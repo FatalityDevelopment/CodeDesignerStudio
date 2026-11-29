@@ -55,6 +55,12 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
   `${emulator:<id>}`, so a workspace can be shared between machines. `args` take the workspace placeholders:
   `${game}`, `${firmware:<name>}` (`${bios}`, `${nvram}`), `${workspaceDir}` and `${portFile}`.
 - **`contributes.launchConfigurations`** are used until the user writes their own `console.launchConfigurations`.
+- **`contributes.controllers`**: pictures of the console's controllers for Console Setup, each
+  `{"device", "image", "width", "height", "buttons": {"<control id>": [x %, y %]}, "sticks": [{"x", "y", "press",
+  "at": [x %, y %], "radius"}]}`. `device` is the input device id the emulator describes, or `"*"` for the console's
+  controller whatever its id. Control ids are the emulator's (`cross`, `l-stick-x` for Ps2Emulator; PX86 strips
+  `key_` from its binding names: `a`, `dpad_up`, `c_left`). Controls the emulator does not describe are not shown.
+  Draw the pictures yourself: never copy a manufacturer's artwork.
 
 ## The script
 
