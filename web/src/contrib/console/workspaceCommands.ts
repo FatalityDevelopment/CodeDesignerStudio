@@ -1,0 +1,119 @@
+// Console workspace commands: New Console Workspace, starting a workspace (launch, then insert its media and
+// open its editors), and Save Current Setup (the media in the slots and the open editors, into the file).
+
+import { executeCommand } from '../../platform/commands';
+import { getSetting } from '../../platform/configuration';
+import { confirm } from '../../platform/dialogs';
+import { showFileDialog } from '../../platform/fileDialog';
+import { fs, joinPath } from '../../platform/fileSystem';
+import { error as showError, info, warn } from '../../platform/notifications';
+import { showInputBox, showQuickPick } from '../../platform/quickInput';
+import * as editors from '../../workbench/editorService';
+import { openFile } from '../files/files';
+import { workspaceFolder } from '../files/workspace';
+import { cdp, description, launch, refreshDescription, type TargetStatus } from './consoleService';
+import {
+  activeWorkspace, CONSOLES, fromWorkspacePath, newWorkspace, readWorkspace, setActiveWorkspace, toWorkspacePath,
+  workspaceExtension, workspaceLaunch, writeWorkspace, type ConsoleWorkspace,
+} from './consoleWorkspace';
+import { LAYOUT_EDITORS } from './workspaceEditor';
+
+async function exists(path: string): Promise<boolean> {
+  return fs.stat(path).then(() => true, () => false);
+}
+
+/** New Console Workspace: a console, a name, the game and firmware; written beside the project and opened. */
+export async function createWorkspace(): Promise<void> {
+  const connectedConsole = description()?.system.id;
+  const picked = await showQuickPick(
+    [...CONSOLES].sort((a, b) => (a.id === connectedConsole ? -1 : b.id === connectedConsole ? 1 : 0))
+      .map(c => ({ label: c.name, description: workspaceExtension(c.id), data: c })),
+    'Which console is this workspace for?',
+  );
+  if (!picked) { return; }
+  const info_ = picked.data as typeof CONSOLES[number];
+  const name = await showInputBox({ title: `Name the ${info_.name} workspace`, placeholder: 'SOCOM II', validate: v => (v.trim() ? undefined : 'Give it a name.') });
+  if (!name?.trim()) { return; }
+  const folder = workspaceFolder() ?? await showFileDialog({ title: 'Where should the workspace be kept?', folders: true, key: 'consoleWorkspace' });
+  if (!folder) { return; }
+  const path = joinPath(folder, `${name.trim().replace(/[<>:"/\\|?*]+/g, '-')}${workspaceExtension(info_.id)}`);
+  if (await exists(path) && !(await confirm(`${path} already exists. Replace it?`, undefined, 'Replace'))) { return; }
+
+  let program: string | undefined;
+  if (!info_.emulator.program) {
+    program = await showFileDialog({ title: `Choose the ${info_.name} emulator (PX86.exe…)`, filters: [{ label: 'Programs', extensions: ['exe'] }], key: 'emulatorProgram' });
+    if (!program) { return; }
+  }
+  const workspace: ConsoleWorkspace = newWorkspace(info_, name.trim(), program);
+  const game = await showFileDialog({ title: `Choose the ${info_.name} game`, filters: info_.games.length ? [{ label: 'Games', extensions: info_.games }] : undefined, key: `game:${info_.id}` });
+  if (game) { workspace.game = toWorkspacePath(path, game); }
+  for (const f of info_.firmware) {
+    // The PS2's are often set already (Settings: Ps2Emulator).
+    const known = info_.id === 'ps2' ? getSetting<string>(`ps2Emulator.${f.name}`) : '';
+    const file = known || await showFileDialog({ title: f.title, key: `firmware:${info_.id}:${f.name}` });
+    if (file) { workspace.firmware![f.name] = toWorkspacePath(path, file); }
+    else if (!f.optional) { warn(`No ${f.name} chosen: set it in the workspace before starting.`); }
+  }
+  await writeWorkspace(path, workspace);
+  setActiveWorkspace(path, workspace);
+  openFile(path, { pinned: true });
+  info(`Created ${path}. Start (F5) runs it.`);
+}
+
+/** Starts a workspace: launches its emulator, then inserts its media and opens its editors. */
+export async function startWorkspace(path: string): Promise<TargetStatus | undefined> {
+  const { workspace, problems } = await readWorkspace(path);
+  if (!workspace) { showError(`${path}: ${problems.join(' ')}`); return undefined; }
+  setActiveWorkspace(path, workspace);
+  const next = await launch(workspaceLaunch(path, workspace));
+  if (next.state !== 'connected') { return next; }
+  // The description (its storage slots) is fetched when the connection comes up; wait for it here.
+  await refreshDescription();
+  await applyMedia(path, workspace);
+  for (const id of workspace.layout?.editors ?? ['game']) {
+    const editor = LAYOUT_EDITORS.find(e => e.id === id);
+    if (editor) { await executeCommand(editor.command); }
+  }
+  return next;
+}
+
+/** Inserts the workspace's media into their slots (creating cards that do not exist yet). */
+async function applyMedia(path: string, workspace: ConsoleWorkspace): Promise<void> {
+  const slots = description()?.storage ?? [];
+  for (const [slotId, stored] of Object.entries(workspace.storage ?? {})) {
+    const slot = slots.find(s => s.id === slotId);
+    if (!slot) { warn(`This emulator has no storage slot ${slotId}; the workspace's ${stored} was not inserted.`); continue; }
+    const file = fromWorkspacePath(path, stored);
+    if (slot.current?.path && slot.current.path.toLowerCase() === file.toLowerCase()) { continue; }
+    try {
+      if (await exists(file)) { await cdp('Storage', 'Insert', { slot: slotId, path: file }); }
+      else {
+        const format = slot.formats[0];
+        await cdp('Storage', 'Create', { slot: slotId, path: file, format: format?.id ?? '', size: format?.sizes[0] ?? 0, insert: true });
+        info(`Created ${stored} for ${slot.name}.`);
+      }
+    } catch (err) {
+      showError(`${slot.name}: ${(err as Error).message}`);
+    }
+  }
+  await refreshDescription();
+}
+
+/** Save Current Setup: the media in the slots and the open console editors, into the active workspace. */
+export async function saveWorkspaceSetup(): Promise<void> {
+  const active = activeWorkspace();
+  // What is in the slots now, not as last described (media change without a new description).
+  await refreshDescription();
+  const d = description();
+  if (!active || !d) { info('Start a console workspace first.'); return; }
+  if (d.system.id !== active.workspace.console) { warn(`The running console is ${d.system.name}, not the workspace's.`); return; }
+  const storage: Record<string, string> = {};
+  for (const slot of d.storage) {
+    if (slot.current?.path) { storage[slot.id] = toWorkspacePath(active.path, slot.current.path); }
+  }
+  const open = new Set(editors.editors().groups.flatMap(g => g.tabs.map(t => t.input.typeId)));
+  const typeIds: Record<string, string> = { game: 'console.game', disassembly: 'console.disassembly', memory: 'console.memory', setup: 'console.setup' };
+  const layout = { editors: LAYOUT_EDITORS.map(e => e.id).filter(id => open.has(typeIds[id])) };
+  await writeWorkspace(active.path, { ...active.workspace, storage, layout: layout.editors.length ? layout : active.workspace.layout });
+  info(`Saved the setup into ${active.workspace.name}.`);
+}

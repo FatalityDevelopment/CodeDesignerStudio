@@ -15,6 +15,7 @@ import {
   saveBindings, unbind, type PortBindings,
 } from './inputMap';
 import type { ExpansionSlot, InputPort, StorageSlot } from './cdp';
+import { activeWorkspace } from './consoleWorkspace';
 
 export const SETUP = 'console.setup';
 export type SetupTab = 'controllers' | 'storage' | 'accessories' | 'settings';
@@ -49,7 +50,7 @@ function Controllers() {
   const padIndex = Math.max(0, d.input_ports.findIndex(p => p.id === port?.id));
 
   // Settings load after the workbench starts, and another window may change them: follow the setting.
-  const savedText = JSON.stringify(getSetting<unknown>('console.controllers') ?? {});
+  const savedText = JSON.stringify([getSetting<unknown>('console.controllers') ?? {}, activeWorkspace()?.workspace.controllers ?? null]);
   useEffect(() => { setBindings(bindingsFor(d.system.id, port)); setCapture(null); }, [port?.id, port?.current_device, d.system.id, savedText]);
 
   const save = (next: PortBindings) => {
@@ -169,7 +170,7 @@ function Controllers() {
           })}
         </tbody>
       </table>
-      <p className="muted setup-note">Bindings are kept per console and port. Press keys or gamepad buttons here to test them; in the Game view the keyboard plays the first port while the game has focus.</p>
+      <p className="muted setup-note">{activeWorkspace()?.workspace.console === d.system.id ? `Bindings are saved in the console workspace ${activeWorkspace()!.workspace.name}.` : 'Bindings are kept per console and port.'} Press keys or gamepad buttons here to test them; in the Game view the keyboard plays the first port while the game has focus.</p>
     </div>
   );
 }

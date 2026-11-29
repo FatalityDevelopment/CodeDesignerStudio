@@ -64,6 +64,16 @@ debugger and its memory regions.
     while playing. Ejecting saves a card to its own file, and Stop saves every card before ending the emulator.
   - **Accessories** (expansion paks and add-ons) and **Settings** (the emulator's settings form) for emulators
     that report them.
+- **Console workspaces:** one file per game, with an extension per console (`.cdps2`, `.cdn64`, `.cdsnes`,
+  `.cdnes`, `.cdgba`, `.cdgbc`, `.cdgb`, `.cdnds`, `.cdps1`, `.cdgc`). Each holds how the emulator starts,
+  the game, BIOS and firmware, the memory cards and other media, controller bindings, and the editors to open.
+  Paths inside the workspace's folder are kept relative, so a workspace can live in git with its cards.
+  - New Console Workspace… (Run side bar) asks for the console, the name, the game and the firmware.
+  - Opening one shows it as a form (Edit as JSON for the text) and makes it the workspace F5 starts.
+  - Start launches the emulator, inserts the workspace's media (creating cards that don't exist yet) and opens
+    its editors.
+  - Save Current Setup writes the cards in the slots and the open editors back into the file.
+  - While a workspace is open, controller bindings changed in Console Setup are saved into it.
 - **Claude in the editor and terminal:** right-click code for Claude: Explain / Fix / Write Tests / Add
   Documentation / Review / Add Selection to Chat; Ctrl+I asks about the selection; the terminal's context menu has
   Ask Claude about Selection.

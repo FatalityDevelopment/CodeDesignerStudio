@@ -5,7 +5,7 @@ import { effect } from '../../base/signals';
 import { ENCODING_LABELS, type Encoding } from '../../base/encoding';
 import { registerCommand } from '../../platform/commands';
 import { getSetting, updateSetting } from '../../platform/configuration';
-import { registerEditorType, registerMenuItem, registerStatusItem, type MenuId } from '../../platform/contributions';
+import { fileEditorFor, registerEditorType, registerMenuItem, registerStatusItem, type MenuId } from '../../platform/contributions';
 import { showFileDialog } from '../../platform/fileDialog';
 import { basename } from '../../platform/fileSystem';
 import { registerKeybinding } from '../../platform/keybindings';
@@ -20,10 +20,19 @@ import {
 } from './textFiles';
 import { closeFolder, openFolder, workspaceFiles, workspaceFolder } from './workspace';
 
-/** Opens a file in an editor (a preview unless `pinned`, when previews are on). */
+/**
+ * Opens a file in an editor (a preview unless `pinned`, when previews are on): the editor a feature registered
+ * for its kind (`registerFileEditor`), else the text editor.
+ */
 export function openFile(path: string, options: { pinned?: boolean; side?: boolean } = {}): void {
   const preview = !options.pinned && getSetting<boolean>('workbench.editor.enablePreview');
-  editors.openEditor(fileInput(path), { preview, group: options.side ? 'side' : undefined });
+  const custom = fileEditorFor(path);
+  editors.openEditor(custom ? custom.input(path) : fileInput(path), { preview, group: options.side ? 'side' : undefined });
+}
+
+/** Opens a file as text, even when another editor is registered for its kind. */
+export function openFileAsText(path: string): void {
+  editors.openEditor(fileInput(path), { preview: false });
 }
 
 /** The active editor's Monaco editor and file, when the active editor is a text file. */

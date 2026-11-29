@@ -4,6 +4,7 @@
 
 import { getSetting, updateSetting } from '../../platform/configuration';
 import type { InputControl, InputDevice, InputPort } from './cdp';
+import { activeWorkspace, writeWorkspace } from './consoleWorkspace';
 
 /** A port's bindings: keyboard codes and gamepad inputs ("b0" buttons, "a1+" / "a1-" axis halves, "a0" whole axes) to control ids. */
 export interface PortBindings {
@@ -82,8 +83,21 @@ export function isAxis(control: InputControl): boolean {
 type AllBindings = Record<string, Record<string, Partial<PortBindings>>>;
 
 /** A port's bindings: what was saved for this console and port, else the defaults for its device. */
+/** The open console workspace's bindings for this console, which take the place of the settings'. */
+function workspaceBindings(system: string): Record<string, PortBindings> | undefined {
+  const active = activeWorkspace();
+  return active?.workspace.console === system ? active.workspace.controllers ?? {} : undefined;
+}
+
+/**
+ * A port's bindings: the open console workspace's for this console, else what the settings saved for it, else
+ * the defaults for its device.
+ */
 export function bindingsFor(system: string, port: InputPort | undefined): PortBindings {
-  const saved = (getSetting<AllBindings>('console.controllers') ?? {})[system]?.[port?.id ?? ''];
+  const fromWorkspace = workspaceBindings(system);
+  const saved = fromWorkspace
+    ? fromWorkspace[port?.id ?? '']
+    : (getSetting<AllBindings>('console.controllers') ?? {})[system]?.[port?.id ?? ''];
   const defaults = defaultBindings(currentDevice(port));
   return {
     keyboard: saved?.keyboard ?? defaults.keyboard,
@@ -91,7 +105,15 @@ export function bindingsFor(system: string, port: InputPort | undefined): PortBi
   };
 }
 
+/** Saves a port's bindings: into the open console workspace when it is this console's, else the settings. */
 export async function saveBindings(system: string, port: string, bindings: PortBindings | null): Promise<void> {
+  const active = activeWorkspace();
+  if (active?.workspace.console === system) {
+    const controllers = { ...(active.workspace.controllers ?? {}) };
+    if (bindings) { controllers[port] = bindings; } else { delete controllers[port]; }
+    await writeWorkspace(active.path, { ...active.workspace, controllers });
+    return;
+  }
   const all: AllBindings = structuredClone(getSetting<AllBindings>('console.controllers') ?? {});
   const forSystem = { ...(all[system] ?? {}) };
   if (bindings) { forSystem[port] = bindings; } else { delete forSystem[port]; }
