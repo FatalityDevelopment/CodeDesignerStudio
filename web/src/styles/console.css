@@ -156,3 +156,5 @@
 .mcp-server-main .pack-badge { margin-left: 6px; }
 .pack-found { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-top: 4px; flex-wrap: wrap; }
 .pack-found code { font-family: var(--vscode-editor-font-family); overflow-wrap: anywhere; }
+.packs-option { display: flex; align-items: center; gap: 6px; padding: 12px 12px 8px 20px; font-size: 12px; color: var(--vscode-descriptionForeground); }
+.packs-option input { margin: 0; accent-color: var(--vscode-button-background); }

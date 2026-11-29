@@ -75,6 +75,11 @@ debugger and its memory regions.
   machine (Use This), and Check for Emulator Updates marks consoles with a newer release. Downloads are checked
   against their published SHA-256. Private releases (PX86) use the GitHub sign-in in Accounts (a saved token, or
   the GitHub CLI's). Starting a workspace whose emulator is not set up offers to install it or point at it.
+- **Opening workspaces from Windows:** with Open workspace files with Studio (bottom of the Consoles view, or
+  `console.fileAssociations`), every enabled console's workspace type (.cdps2, .cdn64 …) opens in Studio when
+  double-clicked. It is registered for your Windows account only (no administrator), follows packs being enabled or
+  disabled, and is taken back when turned off. The file goes to the Studio tab used last; if Studio is not running,
+  `server/src/open.ts` starts the server and opens Studio in the default browser.
 - **Console workspaces:** one file per game, with an extension per console (`.cdps2`, `.cdn64`, `.cdsnes`,
   `.cdnes`, `.cdgba`, `.cdgbc`, `.cdgb`, `.cdnds`, `.cdps1`, `.cdgc`). Each holds how the emulator starts,
   the game, BIOS and firmware, the memory cards and other media, controller bindings, and the editors to open.

@@ -37,6 +37,8 @@ export interface ConfigurationNode {
 const nodes = signal<ConfigurationNode[]>([]);
 /** The user's settings as parsed from settings.json. */
 export const userSettings = signal<Record<string, unknown>>({});
+/** True once settings.json has been read (before that every setting reads as its default). */
+export const settingsLoaded = signal(false);
 /** Why settings.json could not be read, if it could not. */
 export const settingsError = signal<string | null>(null);
 let settingsPath: string | null = null;
@@ -140,6 +142,7 @@ export async function startSettings(): Promise<void> {
   started = true;
   const path = await userSettingsPath();
   await reloadSettings();
+  settingsLoaded.set(true);
   watchFolder(dirname(path), changes => {
     if (pendingWrites === 0 && changes.some(c => c.path.toLowerCase() === path.toLowerCase())) { void reloadSettings(); }
   });
