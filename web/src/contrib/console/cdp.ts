@@ -115,6 +115,19 @@ export interface TargetDescription {
   revision: number;
 }
 
+export interface AddressRange { space: string; address: number; length: number }
+
+/** Code loaded at run time (a PS2 IOP module, an overlay), with where its sections are. */
+export interface Module {
+  id: string;
+  name: string;
+  version: string;
+  cpu: string;
+  sections: Array<{ name: string; range: AddressRange }>;
+  sha1: string;
+  source: string;
+}
+
 export interface Instruction {
   address: number;
   bytes: string;

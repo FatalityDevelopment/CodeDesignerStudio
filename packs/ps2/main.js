@@ -2800,9 +2800,9 @@ function checkNibble(code) {
   return (t >> 12 ^ t >> 8 ^ t >> 4 ^ t) & 15;
 }
 var BitReader = class {
-  constructor(code, word, bit) {
+  constructor(code, word2, bit) {
     this.code = code;
-    this.word = word;
+    this.word = word2;
     this.bit = bit;
   }
   read(len) {
@@ -4252,6 +4252,165 @@ var PS2_CHEAT_FORMATS = PS2_FORMATS.map((f) => ({
   detect: (text) => detectPs2Format(text) === f.id ? 0.8 : 0
 }));
 
+// ../packs/ps2/src/iopModules.ts
+var EXPORT_MAGIC = 1103101952;
+var IMPORT_MAGIC = 1105199104;
+var HEADER = 20;
+var MAX_ENTRIES = 512;
+var IOP_RAM = 2097152;
+var JR_RA = 65011720;
+var IOP_SPACE = "iop-ram";
+function exportName(names, library, index) {
+  return names.modules[library]?.[String(index)] ?? names.common[String(index)] ?? `${library}_${index}`;
+}
+var word = (ram, at) => at >= 0 && at + 4 <= ram.length ? (ram[at] | ram[at + 1] << 8 | ram[at + 2] << 16 | ram[at + 3] << 24) >>> 0 : 0;
+var ramOffset = (address) => (address & 536870911) < IOP_RAM ? address & IOP_RAM - 1 : void 0;
+function libraryName(ram, table) {
+  let name = "";
+  for (let k = 0; k < 8; k++) {
+    const c = ram[table + 12 + k];
+    if (c === 0) {
+      return name && ram.subarray(table + 12 + k, table + 20).every((b) => b === 0) ? name : void 0;
+    }
+    if (c < 33 || c > 126) {
+      return void 0;
+    }
+    name += String.fromCharCode(c);
+  }
+  return name;
+}
+function exportsOf(ram, table) {
+  const out = [];
+  for (let k = table + HEADER; out.length < MAX_ENTRIES; k += 4) {
+    const fn = word(ram, k);
+    if (fn === 0) {
+      return out.length ? out : void 0;
+    }
+    const at = ramOffset(fn);
+    if (at === void 0 || at & 3) {
+      return void 0;
+    }
+    out.push(at);
+  }
+  return void 0;
+}
+function* tableStarts(ram, text) {
+  const end = Math.min(ram.length, text.start + text.length);
+  for (let at = text.start + 3 & ~3; at + HEADER <= end; at += 4) {
+    yield at;
+  }
+}
+function exportTables(ram, texts) {
+  const found = /* @__PURE__ */ new Map();
+  for (const text of texts) {
+    for (const at of tableStarts(ram, text)) {
+      const magic = word(ram, at);
+      const registered = magic !== EXPORT_MAGIC;
+      if (registered) {
+        if (magic !== 0 && (ramOffset(magic) === void 0 || magic & 3)) {
+          continue;
+        }
+        const caller = word(ram, at + 4);
+        if (caller !== 0 && word(ram, ramOffset(caller) ?? -1) !== IMPORT_MAGIC) {
+          continue;
+        }
+      }
+      const library = libraryName(ram, at);
+      const exports = library ? exportsOf(ram, at) : void 0;
+      if (!library || !exports) {
+        continue;
+      }
+      found.set(at, { library, exports, prev: registered && magic ? ramOffset(magic) : void 0 });
+    }
+  }
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [at, t] of found) {
+      if (t.prev !== void 0 && !found.has(t.prev)) {
+        found.delete(at);
+        changed = true;
+      }
+    }
+  }
+  return new Map([...found].map(([at, t]) => [at, { library: t.library, exports: t.exports }]));
+}
+function scanIopRam(ram, texts, names) {
+  const labels = [];
+  const owner = (at) => texts.find((t) => at >= t.start && at < t.start + t.length)?.name ?? "IOP RAM";
+  for (const [at, table] of exportTables(ram, texts)) {
+    const indices = /* @__PURE__ */ new Map();
+    table.exports.forEach((fn, index) => indices.set(fn, [...indices.get(fn) ?? [], index]));
+    for (const [fn, list] of indices) {
+      labels.push({
+        space: IOP_SPACE,
+        address: fn,
+        name: exportName(names, table.library, list[0]),
+        kind: "function",
+        detail: `${table.library} export${list.length > 1 ? "s" : ""} ${list.join(", ")} (in ${owner(at)})`
+      });
+    }
+  }
+  for (const text of texts) {
+    for (const at of tableStarts(ram, text)) {
+      if (word(ram, at) !== IMPORT_MAGIC) {
+        continue;
+      }
+      const library = libraryName(ram, at);
+      if (!library) {
+        continue;
+      }
+      for (let k = at + HEADER, n = 0; n < MAX_ENTRIES; k += 8, n++) {
+        const jump = word(ram, k);
+        const delay = word(ram, k + 4);
+        if (jump !== JR_RA && jump >>> 26 !== 2 || delay >>> 16 !== 9216) {
+          break;
+        }
+        const index = delay & 65535;
+        labels.push({
+          space: IOP_SPACE,
+          address: k,
+          name: exportName(names, library, index),
+          kind: "function",
+          size: 8,
+          detail: `${text.name} import of ${library} ${index}`
+        });
+      }
+    }
+  }
+  return labels;
+}
+async function followIopModules(api) {
+  const names = await (await fetch(api.pack.url("knowledge/iop-exports.json"))).json();
+  const set = api.labels.createSet("ps2.iop-modules", "modules", "IOP modules");
+  let generation = 0;
+  api.effect(() => {
+    const texts = api.target.modules().filter((m) => m.cpu === "iop").flatMap((m) => {
+      const text = m.sections.find((s) => s.name === "text");
+      return text && text.range.length ? [{ name: m.name, start: text.range.address & IOP_RAM - 1, length: text.range.length }] : [];
+    });
+    const mine = ++generation;
+    if (!texts.length) {
+      set.update([]);
+      return;
+    }
+    void (async () => {
+      try {
+        const reply = await api.target.call("Memory", "Read", { range: { space: IOP_SPACE, address: 0, length: IOP_RAM } });
+        if (mine !== generation) {
+          return;
+        }
+        const raw = atob(reply.data);
+        const ram = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) {
+          ram[i] = raw.charCodeAt(i);
+        }
+        set.update(scanIopRam(ram, texts, names));
+      } catch {
+      }
+    })();
+  });
+}
+
 // ../packs/ps2/src/memcard.ts
 var MAGIC = "Sony PS2 Memory Card Format ";
 var PAGE = 512;
@@ -5002,7 +5161,7 @@ function memoryCardEditor(api) {
 }
 
 // ../packs/ps2/src/main.ts
-function activate(api) {
+async function activate(api) {
   const style = document.createElement("link");
   style.rel = "stylesheet";
   style.href = api.pack.url("ps2.css");
@@ -5011,6 +5170,11 @@ function activate(api) {
   api.editors.registerType({ typeId: MEMORY_CARD_EDITOR, render: memoryCardEditor(api) });
   for (const format of PS2_CHEAT_FORMATS) {
     api.cheats.registerFormat(format);
+  }
+  try {
+    await followIopModules(api);
+  } catch (err) {
+    api.notifications.warn(`IOP module labels are off: ${err.message}`);
   }
   api.commands.register({
     id: "ps2.openMemoryCard",

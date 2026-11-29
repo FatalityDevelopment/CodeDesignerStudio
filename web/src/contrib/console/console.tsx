@@ -13,12 +13,9 @@ import { showFileDialog } from '../../platform/fileDialog';
 import { showInputBox, showQuickPick } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { updateLayout } from '../../workbench/layout';
-import {
-  attach, cdp, CdpError, description, followConsole, launch, launchConfigurations, OUTPUT_CHANNEL, paused,
-  status, stop,
-} from './consoleService';
+import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
 import { GAME_VIEW, renderGameView } from './gameView';
-import { BreakpointsView, MemoryMapView, promptBreakpoint, RegistersView } from './debugViews';
+import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
 import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
@@ -169,6 +166,11 @@ export function activateConsole(): void {
     render: () => <MemoryMapView />,
     actions: [{ command: 'console.showMemory', icon: 'database', title: 'Memory' }],
   });
+  registerView({
+    id: 'console.modules', containerId: 'run', name: 'Modules', order: 4, collapsed: true,
+    render: () => <ModulesView />,
+    actions: [{ command: 'console.refreshModules', icon: 'refresh', title: 'Refresh' }],
+  });
   registerEditorType({ typeId: GAME_VIEW, render: renderGameView });
   registerEditorType({ typeId: DISASSEMBLY, render: renderDisassembly });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
@@ -242,6 +244,10 @@ export function activateConsole(): void {
   });
   registerCommand({ id: 'console.showDisassembly', title: 'Show Disassembly', category: 'Run', run: () => showDisassembly() });
   registerCommand({ id: 'console.showMemory', title: 'Show Memory', category: 'Run', run: () => showMemory() });
+  registerCommand({
+    id: 'console.refreshModules', title: 'Refresh Modules', category: 'Run', enabled: () => hasCapability('modules'),
+    run: () => refreshModules(),
+  });
   registerCommand({
     id: 'console.addBreakpoint', title: 'Add Breakpoint…', category: 'Run', enabled: () => status().state === 'connected',
     run: () => promptBreakpoint(prompt => showInputBox({ title: prompt, placeholder: '0x00100000' })),

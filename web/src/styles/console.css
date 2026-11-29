@@ -61,6 +61,8 @@
 .disasm-mnemonic.flow-invalid { color: var(--vscode-descriptionForeground); font-style: italic; }
 .disasm-operands { color: var(--vscode-editor-foreground); overflow: hidden; text-overflow: ellipsis; }
 .disasm-target { font-family: inherit; font-size: inherit; padding: 0; }
+.disasm-label { color: var(--vscode-symbolIcon-functionForeground, #b180d7); font-weight: 600; }
+.disasm-symbol { color: var(--vscode-descriptionForeground); }
 
 /* ── Memory ──────────────────────────────────────────────────────────── */
 .memview-head, .memview-row { display: flex; align-items: center; height: 20px; white-space: pre; padding-left: 10px; }

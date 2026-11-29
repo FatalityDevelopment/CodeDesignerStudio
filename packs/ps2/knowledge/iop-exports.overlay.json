@@ -1,0 +1,17 @@
+{
+  "_note": "IOP library exports ps2sdk declares but PCSX2's IopModuleNames.cpp does not cover (secrman). Source: ps2sdk iop/*/include/*.h DECLARE_IMPORT_TABLE blocks. scripts/build-iop-exports.mjs merges it into iop-exports.json.",
+  "modules": {
+    "secrman": {
+      "4": "SecrSetMcCommandHandler",
+      "5": "SecrSetMcDevIDHandler",
+      "6": "SecrAuthCard",
+      "7": "SecrResetAuthCard",
+      "8": "SecrCardBootHeader",
+      "9": "SecrCardBootBlock",
+      "10": "SecrCardBootFile",
+      "11": "SecrDiskBootHeader",
+      "12": "SecrDiskBootBlock",
+      "13": "SecrDiskBootFile"
+    }
+  }
+}

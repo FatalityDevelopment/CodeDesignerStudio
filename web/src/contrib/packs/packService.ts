@@ -18,7 +18,8 @@ import {
 import * as notifications from '../../platform/notifications';
 import { showQuickPick, showInputBox } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
-import { cdp, description, status } from '../console/consoleService';
+import { cdp, description, modules, pauseCount, status } from '../console/consoleService';
+import { createLabelSet } from '../console/labels';
 import { registerHardwareMap } from '../console/hardwareMap';
 import { activeWorkspace } from '../console/consoleWorkspace';
 import {
@@ -179,7 +180,7 @@ export function fireActivation(event: string): void {
  * disabled or uninstalled), the connection to the emulator, and React to draw with.
  */
 function packApi(a: Applied) {
-  const track = <A extends unknown[]>(register: (...args: A) => Disposable) => (...args: A): Disposable => {
+  const track = <A extends unknown[], D extends Disposable>(register: (...args: A) => D) => (...args: A): D => {
     const d = register(...args);
     a.subscriptions.push(d);
     return d;
@@ -202,7 +203,11 @@ function packApi(a: Applied) {
       stat: fs.stat,
     },
     emulators: { path: emulatorPath, setPath: setEmulatorPath },
-    target: { status, description, call: cdp },
+    target: { status, description, modules, pauseCount, call: cdp },
+    /** Label sets in a layer ("modules", "os"…); taken back with the pack. */
+    labels: { createSet: track(createLabelSet) },
+    /** Runs fn now and whenever a signal it read changes (target.status, target.modules…), until the pack goes. */
+    effect: (fn: () => void) => { const ref = effect(fn); a.subscriptions.push(toDisposable(() => ref.destroy())); },
     /** Adds something to take back with the pack. */
     subscribe: (d: Disposable | (() => void)) => { a.subscriptions.push(typeof d === 'function' ? toDisposable(d) : d); },
   };

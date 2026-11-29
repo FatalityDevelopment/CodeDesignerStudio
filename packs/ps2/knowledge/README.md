@@ -12,3 +12,13 @@ do not edit it by hand. To rebuild it, from a Ps2Emulator checkout:
 ```sh
 cargo run --release -p ps2 -- hardware-map ../CodeDesignerStudio/packs/ps2/knowledge/hardware.json
 ```
+
+`iop-exports.json` names IOP library exports by library and index, for
+labelling IOP module code wherever a game loads it (`src/iopModules.ts`).
+It is built from PCSX2's machine-generated `pcsx2/IopModuleNames.cpp`
+plus `iop-exports.overlay.json` (libraries ps2sdk declares that PCSX2
+does not list, such as `secrman`); do not edit it by hand:
+
+```sh
+node packs/ps2/scripts/build-iop-exports.mjs <pcsx2 checkout>
+```
