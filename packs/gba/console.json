@@ -1,0 +1,36 @@
+{
+  "id": "gba",
+  "name": "Game Boy Advance",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Game Boy Advance: the ARM7TDMI. Through PX86.",
+  "console": {
+    "id": "gba",
+    "name": "Game Boy Advance",
+    "games": [
+      "gba"
+    ],
+    "firmware": []
+  },
+  "emulators": [
+    {
+      "id": "px86",
+      "name": "PX86",
+      "description": "FatalityDevelopment's multi-console emulator (one core per console).",
+      "programs": [
+        "PX86.exe"
+      ],
+      "args": [
+        "${game}",
+        "-cdp",
+        "0",
+        "-cdp-port-file",
+        "${portFile}"
+      ]
+    }
+  ],
+  "activationEvents": [
+    "onConsole:gba",
+    "onWorkspace:gba"
+  ]
+}

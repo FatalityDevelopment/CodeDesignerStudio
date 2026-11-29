@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import ps2Pack from '../../../../packs/ps2/console.json';
+import n64Pack from '../../../../packs/n64/console.json';
+import { consoleFromManifest, type PackManifest } from '../packs/manifest';
 import {
-  consoleInfo, fromWorkspacePath, newWorkspace, parseWorkspace, serializeWorkspace, toWorkspacePath, validateWorkspace,
+  fromWorkspacePath, newWorkspace, parseWorkspace, serializeWorkspace, toWorkspacePath, validateWorkspace,
   workspaceConsole, workspaceExtension, workspaceLaunch,
 } from './consoleWorkspace';
 
 const FILE = 'C:\\games\\socom\\SOCOM II.cdps2';
+const ps2 = consoleFromManifest(ps2Pack as PackManifest);
+const n64 = consoleFromManifest(n64Pack as PackManifest);
 
 describe('console workspaces', () => {
   it('have one extension per console', () => {
@@ -23,11 +28,11 @@ describe('console workspaces', () => {
   });
 
   it('start with the game and firmware filled in, the rest left to launch', () => {
-    const w = newWorkspace(consoleInfo('ps2')!, 'SOCOM II');
+    const w = newWorkspace(ps2, 'SOCOM II');
     w.game = 'F:\\Games\\SOCOM II.iso';
     w.firmware = { bios: 'bios/scph70012.bin', nvram: 'bios/scph70012.nvm' };
     const launch = workspaceLaunch(FILE, w);
-    expect(launch.program).toBe('${config:ps2Emulator.path}');
+    expect(launch.program).toBe('${emulator:ps2emulator}');
     expect(launch.args).toEqual([
       'bios', 'C:\\games\\socom\\bios\\scph70012.bin', '--nvram', 'C:\\games\\socom\\bios\\scph70012.nvm',
       '--disc', 'F:\\Games\\SOCOM II.iso', '--debug-server', '0', '--port-file', '${portFile}',
@@ -39,8 +44,9 @@ describe('console workspaces', () => {
   });
 
   it('read back what they write, and say what is wrong with a broken file', () => {
-    const w = newWorkspace(consoleInfo('n64')!, 'Mario', 'C:\\emu\\PX86.exe');
+    const w = newWorkspace(n64, 'Mario');
     expect(parseWorkspace(serializeWorkspace(w)).workspace).toEqual(w);
+    expect(w.emulator).toMatchObject({ id: 'px86', program: '${emulator:px86}' });
     expect(w.emulator.args).toContain('-cdp-port-file');
     expect(parseWorkspace('{ nope').problems[0]).toMatch(/Not valid JSON/);
     expect(validateWorkspace({ console: 'ps2' })).toEqual(['"emulator" says how to start it: {"program", "args"}.']);

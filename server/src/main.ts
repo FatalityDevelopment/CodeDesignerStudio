@@ -1,6 +1,6 @@
 // The workbench's local server: integrated terminals over WebSockets, the shell profiles, the file system
 // (files.ts), the AI chat (chat/: Claude Code sessions and the accounts), the emulator connection (console/:
-// the Console Debug Protocol) and, once `npm run build` has run in
+// the Console Debug Protocol), the console packs (packs/) and, once `npm run build` has run in
 // web/, the built workbench itself. Listens on loopback only.
 //
 //   node src/main.ts [--port 5181]
@@ -15,6 +15,7 @@ import { attachTerminal, detectProfiles } from './terminal.ts';
 import { attachWatcher, handleFiles } from './files.ts';
 import { attachChat, handleChatRoutes } from './chat/routes.ts';
 import { attachConsoleEvents, attachConsoleFrames, handleConsoleRoutes } from './console/routes.ts';
+import { handlePackRoutes } from './packs/routes.ts';
 
 const DEV_PORT = 5180;
 const portArg = process.argv.indexOf('--port');
@@ -59,6 +60,7 @@ const server = createServer(async (req, res) => {
   if (await handleFiles(req, res, url)) { return; }
   if (await handleChatRoutes(req, res, url)) { return; }
   if (await handleConsoleRoutes(req, res, url)) { return; }
+  if (await handlePackRoutes(req, res, url)) { return; }
   if (path.startsWith('/api/')) { json(res, 404, { error: 'not found' }); return; }
   void serveStatic(req, res);
 });

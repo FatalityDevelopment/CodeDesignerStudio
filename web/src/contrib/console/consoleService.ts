@@ -3,7 +3,8 @@
 // configurations. Everything is console-neutral: what a console has comes from Describe.
 
 import { signal } from '../../base/signals';
-import { getSetting } from '../../platform/configuration';
+import { getSetting, isModified } from '../../platform/configuration';
+import { contributedLaunchConfigurations, fillEmulatorPaths } from '../../platform/consoles';
 import { showFileDialog } from '../../platform/fileDialog';
 import { appendToChannel } from '../../platform/output';
 import { workspaceFolder } from '../files/workspace';
@@ -23,7 +24,7 @@ export interface TargetStatus {
 
 export interface LaunchConfig {
   name: string;
-  /** Placeholders: ${config:<setting>}, ${pickFile:<title>}, ${workspaceFolder}, and ${portFile} (left for the server). */
+  /** Placeholders: ${emulator:<id>}, ${config:<setting>}, ${pickFile:<title>}, ${workspaceFolder}, and ${portFile} (left for the server). */
   program: string;
   args: string[];
   cwd?: string;
@@ -156,7 +157,7 @@ export function sendInput(port: string, controls: Record<string, number>): void 
 export async function resolveConfig(config: LaunchConfig): Promise<LaunchConfig | undefined> {
   const picked = new Map<string, string>();
   const resolve = async (text: string): Promise<string | undefined> => {
-    let out = text.replace(/\$\{workspaceFolder\}/g, workspaceFolder() ?? '');
+    let out = fillEmulatorPaths(text.replace(/\$\{workspaceFolder\}/g, workspaceFolder() ?? ''));
     out = out.replace(/\$\{config:([\w.-]+)\}/g, (_, key: string) => String(getSetting(key) ?? ''));
     for (const match of [...out.matchAll(/\$\{pickFile:([^}]*)\}/g)]) {
       const title = match[1];
@@ -202,8 +203,9 @@ export async function stop(): Promise<void> {
   onStatus(await post('/api/console/stop'));
 }
 
+/** The user's launch configurations, or (until they write their own) the ones the console packs bring. */
 export function launchConfigurations(): LaunchConfig[] {
-  const list = getSetting<unknown>('console.launchConfigurations');
+  const list = isModified('console.launchConfigurations') ? getSetting<unknown>('console.launchConfigurations') : contributedLaunchConfigurations();
   return Array.isArray(list)
     ? list.filter((c): c is LaunchConfig => !!c && typeof c === 'object' && typeof (c as LaunchConfig).name === 'string' && typeof (c as LaunchConfig).program === 'string')
       .map(c => ({ ...c, args: Array.isArray(c.args) ? c.args.filter((a): a is string => typeof a === 'string') : [] }))

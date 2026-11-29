@@ -64,6 +64,12 @@ debugger and its memory regions.
     while playing. Ejecting saves a card to its own file, and Stop saves every card before ending the emulator.
   - **Accessories** (expansion paks and add-ons) and **Settings** (the emulator's settings form) for emulators
     that report them.
+- **Consoles (console packs):** each console comes from a pack (`packs/<id>/console.json`, see
+  `docs/console-packs.md`): its game files, firmware, the emulators that run it and how they start. The Consoles
+  view lists them with each emulator's state; a pack's page has Use Existing… (where its emulator is on this
+  machine), Enable/Disable, and New Workspace. Install from Folder… adds a pack, and an installed pack can be
+  uninstalled. A pack's script loads only once its console is used (an emulator for it connects, one of its
+  workspaces opens, or a file it handles opens).
 - **Console workspaces:** one file per game, with an extension per console (`.cdps2`, `.cdn64`, `.cdsnes`,
   `.cdnes`, `.cdgba`, `.cdgbc`, `.cdgb`, `.cdnds`, `.cdps1`, `.cdgc`). Each holds how the emulator starts,
   the game, BIOS and firmware, the memory cards and other media, controller bindings, and the editors to open.

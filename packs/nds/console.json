@@ -1,0 +1,36 @@
+{
+  "id": "nds",
+  "name": "Nintendo DS",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Nintendo DS: the ARM9 and ARM7, both screens and touch. Through PX86-NintendoDS, its own emulator.",
+  "console": {
+    "id": "nds",
+    "name": "Nintendo DS",
+    "games": [
+      "nds"
+    ],
+    "firmware": []
+  },
+  "emulators": [
+    {
+      "id": "px86-nds",
+      "name": "PX86 Nintendo DS",
+      "description": "The separate PX86 Nintendo DS emulator.",
+      "programs": [
+        "Px86.NintendoDS.exe"
+      ],
+      "args": [
+        "${game}",
+        "-cdp",
+        "0",
+        "-cdp-port-file",
+        "${portFile}"
+      ]
+    }
+  ],
+  "activationEvents": [
+    "onConsole:nds",
+    "onWorkspace:nds"
+  ]
+}

@@ -1,0 +1,83 @@
+// A console pack's console.json, as the workbench reads it (the server checks the required parts, server/src/packs).
+
+import type { ConfigurationNode, SettingSchema } from '../../platform/configuration';
+import type { ConsoleInfo, ContributedLaunch, EmulatorSpec, FirmwareSpec } from '../../platform/consoles';
+
+export interface PackManifest {
+  id: string;
+  name: string;
+  version: string;
+  publisher?: string;
+  description?: string;
+  console: { id: string; name: string; games?: string[]; firmware?: FirmwareSpec[] };
+  emulators?: EmulatorSpec[];
+  /**
+   * When the pack's script loads: "onConsole:<id>" (an emulator for it connects), "onWorkspace:<id>" (one of its
+   * workspaces opens), "onOpenFile:<*.ext>" (a file like that opens), "onStartup". Without a script nothing loads.
+   */
+  activationEvents?: string[];
+  /** The script, an ES module exporting activate(api) (and optionally deactivate()). */
+  main?: string;
+  contributes?: {
+    /** Settings, under the pack's name in Settings. */
+    configuration?: { title?: string; properties: Record<string, SettingSchema> };
+    launchConfigurations?: ContributedLaunch[];
+  };
+}
+
+export interface InstalledPack {
+  id: string;
+  location: 'builtin' | 'user';
+  dir: string;
+  manifest: PackManifest;
+  problems: string[];
+  /** A user pack in place of the shipped one. */
+  overrides?: boolean;
+}
+
+/** The console a pack describes, as the console registry keeps it. */
+export function consoleFromManifest(m: PackManifest): ConsoleInfo {
+  return {
+    id: m.console.id,
+    name: m.console.name,
+    games: m.console.games ?? [],
+    firmware: m.console.firmware ?? [],
+    emulators: (m.emulators ?? []).map(e => ({ ...e, args: [...e.args] })),
+    packId: m.id,
+  };
+}
+
+/** The pack's settings as a Settings section, or undefined when it has none. */
+export function configurationFromManifest(m: PackManifest, order: number): ConfigurationNode | undefined {
+  const c = m.contributes?.configuration;
+  if (!c || !Object.keys(c.properties ?? {}).length) { return undefined; }
+  return { id: `pack.${m.id}`, title: c.title ?? m.name, order, properties: c.properties };
+}
+
+/** Whether an event ("onConsole:ps2", "onOpenFile:C:\\games\\mario.z64") wakes a pack with these events. */
+export function matchesActivation(events: string[] | undefined, event: string): boolean {
+  const [kind, value = ''] = splitEvent(event);
+  return (events ?? []).some(e => {
+    const [k, pattern = ''] = splitEvent(e);
+    if (k !== kind) { return false; }
+    if (kind === 'onOpenFile') { return globMatches(pattern, value); }
+    return pattern.toLowerCase() === value.toLowerCase();
+  });
+}
+
+function splitEvent(event: string): [string, string?] {
+  const i = event.indexOf(':');
+  return i < 0 ? [event] : [event.slice(0, i), event.slice(i + 1)];
+}
+
+/** A file-name glob (* and ?), matched against the path's last part, ignoring case. */
+export function globMatches(glob: string, path: string): boolean {
+  const name = path.split(/[\\/]/).pop() ?? path;
+  const re = new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+  return re.test(name);
+}
+
+/** The activation events a pack's script can never miss: its console's, plus its own. */
+export function activationEvents(m: PackManifest): string[] {
+  return [...new Set([`onConsole:${m.console.id}`, `onWorkspace:${m.console.id}`, ...(m.activationEvents ?? [])])];
+}

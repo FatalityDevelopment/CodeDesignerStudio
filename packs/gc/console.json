@@ -1,0 +1,38 @@
+{
+  "id": "gc",
+  "name": "GameCube",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Nintendo GameCube: the Gekko. Through PX86.",
+  "console": {
+    "id": "gc",
+    "name": "GameCube",
+    "games": [
+      "iso",
+      "gcm",
+      "rvz"
+    ],
+    "firmware": []
+  },
+  "emulators": [
+    {
+      "id": "px86",
+      "name": "PX86",
+      "description": "FatalityDevelopment's multi-console emulator (one core per console).",
+      "programs": [
+        "PX86.exe"
+      ],
+      "args": [
+        "${game}",
+        "-cdp",
+        "0",
+        "-cdp-port-file",
+        "${portFile}"
+      ]
+    }
+  ],
+  "activationEvents": [
+    "onConsole:gc",
+    "onWorkspace:gc"
+  ]
+}

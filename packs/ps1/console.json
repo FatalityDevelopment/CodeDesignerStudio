@@ -1,0 +1,38 @@
+{
+  "id": "ps1",
+  "name": "PlayStation",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Sony PlayStation: the R3000A and the GTE. Through PX86.",
+  "console": {
+    "id": "ps1",
+    "name": "PlayStation",
+    "games": [
+      "cue",
+      "bin",
+      "iso"
+    ],
+    "firmware": []
+  },
+  "emulators": [
+    {
+      "id": "px86",
+      "name": "PX86",
+      "description": "FatalityDevelopment's multi-console emulator (one core per console).",
+      "programs": [
+        "PX86.exe"
+      ],
+      "args": [
+        "${game}",
+        "-cdp",
+        "0",
+        "-cdp-port-file",
+        "${portFile}"
+      ]
+    }
+  ],
+  "activationEvents": [
+    "onConsole:ps1",
+    "onWorkspace:ps1"
+  ]
+}

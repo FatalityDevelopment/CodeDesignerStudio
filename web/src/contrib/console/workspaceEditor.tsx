@@ -13,9 +13,10 @@ import { onDidChangeFiles } from '../files/workspace';
 import { openFileAsText } from '../files/files';
 import { description, status } from './consoleService';
 import {
-  activeWorkspace, consoleInfo, fromWorkspacePath, readWorkspace, setActiveWorkspace, toWorkspacePath, workspaceConsole,
-  writeWorkspace, type ConsoleWorkspace,
+  activeWorkspace, fromWorkspacePath, readWorkspace, setActiveWorkspace, toWorkspacePath, workspaceConsole,
+  workspaceEmulator, writeWorkspace, type ConsoleWorkspace,
 } from './consoleWorkspace';
+import { consoleInfo } from '../../platform/consoles';
 
 export const WORKSPACE_EDITOR = 'console.workspace';
 
@@ -115,6 +116,21 @@ function WorkspaceForm({ path }: { path: string }) {
         <section className="account-card">
           <header><Codicon name="debug-alt" /><h2>Emulator</h2></header>
           <div className="form-grid">
+            {(info_?.emulators.length ?? 0) > 0 && (
+              <>
+                <label>Emulator</label>
+                <select className="input" value={workspace.emulator.id ?? ''} onChange={e => {
+                  const spec = info_!.emulators.find(x => x.id === e.target.value);
+                  if (!spec) { return; }
+                  const next = { ...workspaceEmulator(spec), cwd: workspace.emulator.cwd };
+                  setArgsText(next.args.join('\n'));
+                  save({ ...workspace, emulator: next });
+                }}>
+                  {!workspace.emulator.id && <option value="">Custom</option>}
+                  {info_!.emulators.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+                </select>
+              </>
+            )}
             <PathField label="Program" value={workspace.emulator.program} file={path} title="Choose the emulator"
               filters={[{ label: 'Programs', extensions: ['exe'] }]}
               onChange={program => save({ ...workspace, emulator: { ...workspace.emulator, program: program ?? '' } })} />
