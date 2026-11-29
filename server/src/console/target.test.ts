@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
-import { describeError, launchArgs, readPort, statusCode, target } from './target.ts';
+import { decimalMapKeys, describeError, launchArgs, readPort, statusCode, target } from './target.ts';
 
 test('launch arguments get the port file', () => {
   assert.deepEqual(launchArgs(['bios', 'b.bin', '--port-file', '${portFile}', 'x${portFile}y'], 'C:\\t\\p.json'),
@@ -68,4 +68,14 @@ test('attaching to nothing is an error, not a hang', async () => {
   assert.equal(status.state, 'error');
   assert.match(status.error ?? '', /Could not connect/);
   target.stop();
+});
+
+test('64-bit map keys come out as decimal', () => {
+  // protobufjs keys map<uint64, string> entries by the number's 8 little-endian bytes as characters.
+  const hash = (n: bigint) => Array.from({ length: 8 }, (_, i) => String.fromCharCode(Number((n >> BigInt(8 * i)) & 0xffn))).join('');
+  const reply = { fields: [{ name: 'MOD', values: { 0: 'normal', [hash(1n)]: 'chain', [hash(0x30n)]: 'PSMZ32', [hash(1n << 40n)]: 'high' } }], data: 'AAEC' };
+  assert.deepEqual(decimalMapKeys(reply), {
+    fields: [{ name: 'MOD', values: { 0: 'normal', 1: 'chain', 48: 'PSMZ32', 1099511627776: 'high' } }], data: 'AAEC',
+  });
+  assert.deepEqual(decimalMapKeys({ 'ee-ram': 1, GS_CSR: [2] }), { 'ee-ram': 1, GS_CSR: [2] }, 'ordinary keys stay');
 });

@@ -243,8 +243,32 @@ function call(client: Client, method: string, request: unknown, timeoutMs: numbe
   const fn = client[method] as ((request: unknown, options: grpc.CallOptions, callback: (error: unknown, reply: unknown) => void) => void) | undefined;
   if (typeof fn !== 'function') { return Promise.reject(new Error(`No method ${method}.`)); }
   return new Promise((resolve, reject) => {
-    fn.call(client, request, { deadline: Date.now() + timeoutMs }, (error, reply) => (error ? reject(error) : resolve(reply)));
+    fn.call(client, request, { deadline: Date.now() + timeoutMs }, (error, reply) => (error ? reject(error) : resolve(decimalMapKeys(reply))));
   });
+}
+
+/**
+ * protobufjs keys maps with 64-bit keys (map<uint64, string>, as Bitfield.values) by an 8-character binary hash of
+ * the number's little-endian bytes; this rewrites those keys as decimal, as JSON has them. Other keys never hold
+ * control characters, so they are left alone.
+ */
+export function decimalMapKeys(value: unknown): unknown {
+  if (Array.isArray(value)) { return value.map(decimalMapKeys); }
+  if (value === null || typeof value !== 'object' || Buffer.isBuffer(value)) { return value; }
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value)) {
+    out[isLongHash(key) ? longHashToDecimal(key) : key] = decimalMapKeys(v);
+  }
+  return out;
+}
+
+const isLongHash = (key: string) =>
+  key.length === 8 && /[ -]/.test(key) && [...key].every(c => c.charCodeAt(0) < 0x100);
+
+function longHashToDecimal(key: string): string {
+  let n = 0n;
+  for (let i = 7; i >= 0; i--) { n = (n << 8n) | BigInt(key.charCodeAt(i)); }
+  return n.toString();
 }
 
 /** The port in an emulator's port file, once it is complete. */

@@ -1,7 +1,8 @@
 // The Memory editor: any memory space the target describes, as hex and text, 16 bytes a row. Spaces can be
 // 4 GiB, so rows are paged (wheel, keys, Go to) instead of one giant scroll area. Bytes that cannot be read
 // show as ??; writable spaces take typed hex. Refreshes on every pause, and every half second while running
-// when Live is on; bytes that changed since the last read are highlighted.
+// when Live is on; bytes that changed since the last read are highlighted. On a device register the target
+// describes, a panel names it and decodes its fields.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
@@ -13,6 +14,7 @@ import { CdpError, cdp, description, pauseCount, paused, status } from './consol
 import { addressDigits, addWatchpoint, asciiOf, parseAddress, typeNibble } from './debugModel';
 import { showDisassembly } from './disassemblyEditor';
 import { fromBase64, hex, toBase64, type MemorySpace, type Region } from './cdp';
+import { decodeFields, fieldText, registerAt, registerBytes, valueOf, type RegisterHit } from './hardwareMap';
 
 export const MEMORY = 'console.memory';
 const ROW = 20;
@@ -216,9 +218,45 @@ function MemoryView() {
           );
         })}
       </div>
+      {cursor !== null && <RegisterPanel hit={registerAt(space.regions, cursor)} page={page} />}
       <div className="memview-foot muted">
         {cursor !== null ? `${hex(space.base + cursor, digits)}${page && readable(page, cursor - page.address) && cursor >= page.address && cursor < page.address + page.data.length ? ` = ${valuesAt(page, cursor)}` : ''}` : `${space.name}: ${space.size.toLocaleString()} bytes`}
       </div>
+    </div>
+  );
+}
+
+const ACCESS: Record<string, string> = { IO_ACCESS_READ_ONLY: 'read-only', IO_ACCESS_WRITE_ONLY: 'write-only' };
+
+/** The device register under the cursor: its name, and its fields decoded from the bytes read. */
+function RegisterPanel({ hit, page }: { hit: RegisterHit | undefined; page: Page | null }) {
+  if (!hit) { return null; }
+  const { register, region } = hit;
+  const from = page ? register.address - page.address : -1;
+  const length = registerBytes(register);
+  const inPage = page !== null && from >= 0 && from + length <= page.data.length;
+  const ok = inPage && Array.from({ length }, (_, i) => readable(page, from + i)).every(Boolean);
+  const value = ok ? valueOf(page.data.subarray(from, from + length)) : undefined;
+  const access = ACCESS[register.access];
+  return (
+    <div className="memview-register">
+      <div className="memview-register-head">
+        <span className="memview-register-name">{register.name}</span>
+        <span className="muted">{[register.description, region.name, `${register.bits}-bit`, access].filter(Boolean).join(' · ')}</span>
+        {value !== undefined && <code className="memview-register-value">0x{value.toString(16).padStart(length * 2, '0')}</code>}
+        {value === undefined && <span className="muted">{access === 'write-only' ? 'cannot be read back' : 'not read'}</span>}
+      </div>
+      {value !== undefined && register.fields.length > 0 && (
+        <div className="memview-fields">
+          {decodeFields(register, value).map(d => (
+            <span key={d.field.name} className={`memview-field${d.value ? ' set' : ''}`}
+              title={`${d.field.description}
+bits ${d.field.lsb}${d.field.width > 1 ? `-${d.field.lsb + d.field.width - 1}` : ''}`}>
+              {d.field.name} <code>{fieldText(d)}</code>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
