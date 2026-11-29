@@ -1,0 +1,152 @@
+// The console routes: the workbench's side of the CDP connection (target.ts).
+//
+//   GET  /api/console/status        the connection: idle, launching, connected (with Hello), exited, error
+//   POST /api/console/launch        {name, program, args, cwd}: start an emulator (args may hold ${portFile})
+//   POST /api/console/attach        {address}: connect to an emulator already running (host:port)
+//   POST /api/console/stop          stop the launched emulator, or detach
+//   POST /api/console/call          {service, method, request}: one CDP call; bytes are base64 both ways
+//   WS   /api/console/events        {type:'status'|'output'|'event'} as they happen; send {type:'input', port,
+//                                   controls, pointers?} to set controller input
+//   WS   /api/console/frames?fps=   binary frames: width u32, height u32, frame u32 (little-endian), then RGBA
+
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { WebSocket } from 'ws';
+import { describeError, SERVICES, statusCode, target, type ServiceName } from './target.ts';
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    // Memory writes carry data; allow a whole RAM's worth as base64.
+    if (body.length > 64 << 20) { throw new Error('Request too large'); }
+  }
+  return body ? JSON.parse(body) as Record<string, unknown> : {};
+}
+
+/** gRPC status codes as HTTP statuses for the proxy. */
+function httpStatus(code: number | undefined): number {
+  switch (code) {
+    case 3: return 400; // INVALID_ARGUMENT
+    case 5: return 404; // NOT_FOUND
+    case 7: return 403; // PERMISSION_DENIED
+    case 9: return 409; // FAILED_PRECONDITION
+    case 12: return 501; // UNIMPLEMENTED
+    case 4: return 504; // DEADLINE_EXCEEDED
+    case 14: return 503; // UNAVAILABLE
+    default: return 500;
+  }
+}
+
+export async function handleConsoleRoutes(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+  if (!url.pathname.startsWith('/api/console/')) { return false; }
+  try {
+    switch (`${req.method} ${url.pathname}`) {
+      case 'GET /api/console/status':
+        json(res, 200, target.status);
+        return true;
+      case 'POST /api/console/launch': {
+        const b = await readJson(req);
+        const args = Array.isArray(b.args) ? b.args.filter((a): a is string => typeof a === 'string') : [];
+        if (typeof b.program !== 'string' || !b.program.trim()) { json(res, 400, { error: 'The launch configuration has no program.' }); return true; }
+        json(res, 200, await target.launch({
+          name: typeof b.name === 'string' ? b.name : 'Emulator', program: b.program, args, cwd: typeof b.cwd === 'string' ? b.cwd : undefined,
+        }));
+        return true;
+      }
+      case 'POST /api/console/attach': {
+        const b = await readJson(req);
+        const address = typeof b.address === 'string' ? b.address.trim() : '';
+        if (!/^[\w.-]+:\d{1,5}$/.test(address)) { json(res, 400, { error: 'An address is host:port, like 127.0.0.1:28100.' }); return true; }
+        json(res, 200, await target.attach(address));
+        return true;
+      }
+      case 'POST /api/console/stop':
+        target.stop();
+        json(res, 200, target.status);
+        return true;
+      case 'POST /api/console/call': {
+        const b = await readJson(req);
+        const service = b.service as ServiceName;
+        if (!SERVICES.includes(service) || typeof b.method !== 'string') { json(res, 400, { error: 'Unknown service or method.' }); return true; }
+        try {
+          json(res, 200, await target.call(service, b.method, b.request ?? {}));
+        } catch (error) {
+          json(res, httpStatus(statusCode(error)), { error: describeError(error), code: statusCode(error) });
+        }
+        return true;
+      }
+      default:
+        json(res, 404, { error: 'not found' });
+        return true;
+    }
+  } catch (error) {
+    json(res, 400, { error: (error as Error).message });
+    return true;
+  }
+}
+
+function send(socket: WebSocket, message: unknown): void {
+  if (socket.readyState === socket.OPEN) { socket.send(JSON.stringify(message)); }
+}
+
+/** Status, emulator output and CDP events for one workbench window; controller input back. */
+export function attachConsoleEvents(socket: WebSocket): void {
+  send(socket, { type: 'status', status: target.status });
+  send(socket, { type: 'output', lines: target.output });
+  let events: ReturnType<typeof target.stream> = null;
+  const follow = () => {
+    events?.cancel();
+    events = null;
+    if (target.status.state !== 'connected') { return; }
+    events = target.stream('Session', 'Events', {});
+    events?.on('data', event => send(socket, { type: 'event', event }));
+    // A cancelled or broken stream ends here; a reconnect opens a new one.
+    events?.on('error', () => {});
+  };
+  follow();
+  const offStatus = target.onStatus(status => { send(socket, { type: 'status', status }); follow(); });
+  const offOutput = target.onOutput(line => send(socket, { type: 'output', lines: [line] }));
+  socket.on('message', raw => {
+    let message: { type?: string; port?: unknown; controls?: unknown; pointers?: unknown };
+    try { message = JSON.parse(String(raw)); } catch { return; }
+    if (message.type === 'input' && typeof message.port === 'string' && target.status.state === 'connected') {
+      target.call('Input', 'Set', { port: message.port, controls: message.controls ?? {}, pointers: message.pointers ?? {} })
+        .catch(error => send(socket, { type: 'inputError', error: describeError(error) }));
+    }
+  });
+  socket.on('close', () => { offStatus(); offOutput(); events?.cancel(); });
+}
+
+/** Frame header: width, height, frame number (u32 each, little-endian). */
+export const FRAME_HEADER = 12;
+
+/** The game's frames as binary messages, latest first: a slow socket skips frames rather than queue them. */
+export function attachConsoleFrames(socket: WebSocket, fps: number): void {
+  let frames: ReturnType<typeof target.stream> = null;
+  const follow = () => {
+    frames?.cancel();
+    frames = null;
+    if (target.status.state !== 'connected') { return; }
+    frames = target.stream('Media', 'Frames', { format: 'IMAGE_FORMAT_RGBA8', max_fps: fps }, true);
+    frames?.on('data', (frame: { width: number; height: number; frame: number; data: Buffer }) => {
+      // Skip a frame while the socket still has a previous one to send.
+      if (socket.readyState !== socket.OPEN || socket.bufferedAmount > frame.data.length) { return; }
+      const header = Buffer.alloc(FRAME_HEADER);
+      header.writeUInt32LE(frame.width, 0);
+      header.writeUInt32LE(frame.height, 4);
+      header.writeUInt32LE(frame.frame >>> 0, 8);
+      socket.send(Buffer.concat([header, frame.data]));
+    });
+    frames?.on('error', error => {
+      if (statusCode(error) !== 1) { send(socket, { type: 'error', error: describeError(error) }); }
+    });
+  };
+  follow();
+  const offStatus = target.onStatus(() => follow());
+  socket.on('close', () => { offStatus(); frames?.cancel(); });
+}

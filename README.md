@@ -38,6 +38,15 @@ debugger and its memory regions.
   Code's `/context` does: system prompt, tools, each MCP server's tool definitions (loaded or deferred, per
   tool), memory files, skills and the conversation; then this chat's turns, the tools whose results were
   largest, the session's tokens and cost per model, and the Claude plan's rate limits.
+- **Emulators (Run and Debug, Ctrl+Shift+D):** Studio drives any emulator that speaks the Console Debug
+  Protocol (`server/proto/consoledbg`, from the console-debug-protocol repository): Ps2Emulator today, PX86
+  next. Launch configurations (Settings → Emulators, like VS Code's launch.json, with `${config:…}`,
+  `${pickFile:…}` and `${portFile}`) start one; Attach connects to one already running. The Run side bar shows
+  what the target describes (its CPUs and their program counters when paused, every memory space, screens,
+  controller ports, storage) with Pause (F6), Continue (F5), Step Over/Into/Out (F10/F11/Shift+F11) and Stop
+  (Shift+F5). The Game view streams the screen, with the keyboard as the first controller while it has focus
+  (arrows, X C Z S, Q E 1 3, Enter, Right Shift; `console.keyboard` changes them). Emulator output goes to the
+  Emulator output channel.
 - **Claude in the editor and terminal:** right-click code for Claude: Explain / Fix / Write Tests / Add
   Documentation / Review / Add Selection to Chat; Ctrl+I asks about the selection; the terminal's context menu has
   Ask Claude about Selection.

@@ -1,5 +1,6 @@
 // The workbench's local server: integrated terminals over WebSockets, the shell profiles, the file system
-// (files.ts), the AI chat (chat/: Claude Code sessions and the accounts) and, once `npm run build` has run in
+// (files.ts), the AI chat (chat/: Claude Code sessions and the accounts), the emulator connection (console/:
+// the Console Debug Protocol) and, once `npm run build` has run in
 // web/, the built workbench itself. Listens on loopback only.
 //
 //   node src/main.ts [--port 5181]
@@ -13,6 +14,7 @@ import { isAllowedRequest, type Allowed } from './security.ts';
 import { attachTerminal, detectProfiles } from './terminal.ts';
 import { attachWatcher, handleFiles } from './files.ts';
 import { attachChat, handleChatRoutes } from './chat/routes.ts';
+import { attachConsoleEvents, attachConsoleFrames, handleConsoleRoutes } from './console/routes.ts';
 
 const DEV_PORT = 5180;
 const portArg = process.argv.indexOf('--port');
@@ -56,6 +58,7 @@ const server = createServer(async (req, res) => {
   if (path === '/api/terminal/profiles') { json(res, 200, profiles); return; }
   if (await handleFiles(req, res, url)) { return; }
   if (await handleChatRoutes(req, res, url)) { return; }
+  if (await handleConsoleRoutes(req, res, url)) { return; }
   if (path.startsWith('/api/')) { json(res, 404, { error: 'not found' }); return; }
   void serveStatic(req, res);
 });
@@ -64,7 +67,7 @@ const sockets = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
 
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', 'http://x');
-  const known = ['/api/terminal', '/api/fs/watch', '/api/chat'].includes(url.pathname);
+  const known = ['/api/terminal', '/api/fs/watch', '/api/chat', '/api/console/events', '/api/console/frames'].includes(url.pathname);
   if (!known || !isAllowedRequest(req.headers, allowed)) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
@@ -73,6 +76,11 @@ server.on('upgrade', (req, socket, head) => {
   sockets.handleUpgrade(req, socket, head, ws => {
     if (url.pathname === '/api/fs/watch') { attachWatcher(ws, url.searchParams.get('path')); return; }
     if (url.pathname === '/api/chat') { void attachChat(ws, url.searchParams.get('id')); return; }
+    if (url.pathname === '/api/console/events') { attachConsoleEvents(ws); return; }
+    if (url.pathname === '/api/console/frames') {
+      attachConsoleFrames(ws, Math.min(60, Math.max(1, Number(url.searchParams.get('fps')) || 30)));
+      return;
+    }
     attachTerminal(ws, {
       profile: url.searchParams.get('profile'),
       cols: url.searchParams.get('cols'),

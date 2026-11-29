@@ -1,0 +1,33 @@
+/* ── Run and Debug side bar ───────────────────────────────────────────── */
+.run-empty { padding: 12px 20px; display: flex; flex-direction: column; gap: 8px; line-height: 1.5; color: var(--vscode-descriptionForeground); }
+.run-empty .button { align-self: stretch; justify-content: center; display: flex; align-items: center; gap: 6px; }
+.run-error { color: var(--vscode-errorForeground); }
+.run-target { padding-bottom: 12px; }
+.run-toolbar { display: flex; align-items: center; gap: 2px; padding: 4px 12px; }
+.run-toolbar .spacer { flex: 1; }
+.run-toolbar .action:disabled { opacity: 0.4; }
+.run-facts { display: grid; grid-template-columns: 70px 1fr; gap: 2px 8px; margin: 4px 20px 8px; font-size: 12px; }
+.run-facts dt { color: var(--vscode-descriptionForeground); }
+.run-facts dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-section { padding: 8px 20px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--vscode-descriptionForeground); }
+.run-row { display: flex; align-items: center; gap: 6px; padding: 1px 20px; font-size: 12.5px; }
+.run-row > span:not(.muted) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-size, .run-pc { margin-left: auto; white-space: nowrap; }
+.run-pc { font-family: var(--vscode-editor-font-family); color: #dcdcaa; }
+
+/* ── Game view ───────────────────────────────────────────────────────── */
+.game-view { position: absolute; inset: 0; display: flex; flex-direction: column; background: #000; }
+.game-toolbar { display: flex; align-items: center; gap: 8px; padding: 3px 10px; background: var(--vscode-editor-background); border-bottom: 1px solid var(--vscode-widget-border); font-size: 12px; }
+.game-toolbar .spacer { flex: 1; }
+.game-title { font-weight: 600; }
+.game-stage { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.game-canvas { max-width: 100%; max-height: 100%; width: auto; height: 100%; image-rendering: auto; outline: none; background: #000; }
+.game-canvas.focused { box-shadow: 0 0 0 1px var(--vscode-focusBorder); }
+.game-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--vscode-descriptionForeground); }
+.game-empty .codicon { font-size: 40px !important; }
+.game-problem, .game-paused {
+  position: absolute; left: 50%; transform: translateX(-50%); padding: 3px 10px; border-radius: 4px; font-size: 12px;
+  background: #000a; color: #fff;
+}
+.game-problem { top: 8px; color: var(--vscode-errorForeground); }
+.game-paused { bottom: 10px; letter-spacing: 0.1em; text-transform: uppercase; }
