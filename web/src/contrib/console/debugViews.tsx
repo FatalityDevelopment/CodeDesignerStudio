@@ -1,0 +1,188 @@
+// The Run side bar's debugger views: Registers, Breakpoints and the Memory Map, all from what the target
+// describes.
+
+import { useEffect, useState } from 'react';
+import { Codicon } from '../../base/Codicon';
+import { showContextMenu } from '../../platform/contextMenu';
+import { error as showError } from '../../platform/notifications';
+import { cdp, description, paused, pauseCount, status } from './consoleService';
+import {
+  breakpoints, changedRegisters, parseAddress, refreshBreakpoints, refreshRegisters, registerValues, removeBreakpoint,
+  setBreakpointEnabled, toggleBreakpoint,
+} from './debugModel';
+import { showDisassembly } from './disassemblyEditor';
+import { showMemory } from './memoryEditor';
+import { hex, toBase64, valueHex, type Region } from './cdp';
+
+/** A hex value typed for a register, as its little-endian bytes (base64). Null when not hex or too wide. */
+export function registerBytes(text: string, bits: number): string | null {
+  const digits = text.trim().replace(/^0x/i, '').replace(/_/g, '');
+  if (!/^[0-9a-f]+$/i.test(digits) || digits.length > Math.ceil(bits / 4)) { return null; }
+  const bytes = new Uint8Array(Math.ceil(bits / 8));
+  const padded = digits.padStart(bytes.length * 2, '0');
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(padded.slice(padded.length - 2 * (i + 1), padded.length - 2 * i), 16);
+  }
+  return toBase64(bytes);
+}
+
+export function RegistersView() {
+  const d = description();
+  const connected = status().state === 'connected';
+  const cpus = d?.cpus.filter(c => c.register_groups.length) ?? [];
+  const [cpuId, setCpuId] = useState('');
+  const cpu = cpus.find(c => c.id === cpuId) ?? cpus[0];
+  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const pauses = pauseCount();
+  const all = registerValues();
+
+  useEffect(() => { if (cpu && connected) { void refreshRegisters(cpu.id); } }, [cpu?.id, pauses, connected]);
+
+  if (!connected || !cpu) { return <div className="run-empty"><p>Registers show here while an emulator is connected.</p></div>; }
+  const current = all[cpu.id];
+  const changed = current ? changedRegisters(current.values, current.previous) : new Set<string>();
+
+  const commit = async (id: string, bits: number) => {
+    const bytes = registerBytes(draft, bits);
+    setEditing(null);
+    if (bytes === null) { showError(`A ${bits}-bit register takes up to ${Math.ceil(bits / 4)} hex digits.`); return; }
+    try { await cdp('Registers', 'Write', { cpu: cpu.id, register: id, value: { bytes } }); }
+    catch (err) { showError(`Write ${id}: ${(err as Error).message}`); }
+    void refreshRegisters(cpu.id);
+  };
+
+  return (
+    <div className="regs">
+      <div className="run-toolbar">
+        {cpus.length > 1 && (
+          <select className="select" value={cpu.id} onChange={e => setCpuId(e.target.value)} aria-label="CPU">
+            {cpus.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        )}
+        <span className="spacer" />
+        <button className="action" title="Refresh" onClick={() => void refreshRegisters(cpu.id)}><Codicon name="refresh" /></button>
+      </div>
+      {!paused() && <div className="run-note muted">Running: values are a snapshot. Pause to step and edit.</div>}
+      {cpu.register_groups.map(group => {
+        const open = !closed.has(group.id);
+        return (
+          <div key={group.id}>
+            <button className="regs-group" onClick={() => setClosed(s => { const n = new Set(s); if (open) { n.add(group.id); } else { n.delete(group.id); } return n; })}>
+              <Codicon name={open ? 'chevron-down' : 'chevron-right'} /> {group.name}
+            </button>
+            {open && group.registers.map(r => (
+              <div key={r.id} className={`regs-row${changed.has(r.id) ? ' changed' : ''}`} title={[r.aliases.join(', '), `${r.bits} bits`, r.writable ? 'double-click to edit' : 'read-only'].filter(Boolean).join(' · ')}
+                onDoubleClick={() => { if (r.writable && paused()) { setEditing(r.id); setDraft(valueHex(current?.values[r.id], r.bits)); } }}
+                onContextMenu={e => showContextMenu(e, [
+                  { label: 'Copy Value', run: () => void navigator.clipboard?.writeText(valueHex(current?.values[r.id], r.bits)) },
+                  { label: 'Show in Disassembly', disabled: r.bits > 64, run: () => showDisassembly(cpu.id, current?.values[r.id]?.u64 ?? 0) },
+                  { label: 'Show in Memory', disabled: r.bits > 64, run: () => showMemory(cpu.code_space, current?.values[r.id]?.u64 ?? 0) },
+                ])}>
+                <span className="regs-name">{r.name}</span>
+                {editing === r.id ? (
+                  <input className="input regs-input" autoFocus value={draft} spellCheck={false}
+                    onChange={e => setDraft(e.target.value)} onBlur={() => setEditing(null)}
+                    onKeyDown={e => { if (e.key === 'Enter') { void commit(r.id, r.bits); } else if (e.key === 'Escape') { setEditing(null); } }} />
+                ) : <code className="regs-value">{valueHex(current?.values[r.id], r.bits)}</code>}
+              </div>
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function BreakpointsView() {
+  const list = breakpoints();
+  const connected = status().state === 'connected';
+  const d = description();
+  const pauses = pauseCount();
+  useEffect(() => { void refreshBreakpoints(); }, [connected, pauses]);
+  if (!connected) { return <div className="run-empty"><p>Breakpoints show here while an emulator is connected.</p></div>; }
+  if (!list.length) {
+    return <div className="run-empty"><p>No breakpoints. Click the margin in Disassembly, or right-click memory to break on reads and writes.</p></div>;
+  }
+  return (
+    <div className="bps">
+      {list.map(b => {
+        const cpu = d?.cpus.find(c => c.id === b.cpu);
+        const digits = Math.max(4, Math.ceil((cpu?.address_bits ?? 32) / 4));
+        const kind = b.kind.replace('BREAKPOINT_KIND_', '').toLowerCase();
+        return (
+          <div key={b.id} className={`bps-row${b.enabled ? '' : ' disabled'}`}
+            onDoubleClick={() => (kind === 'execute' ? showDisassembly(b.cpu, b.address.address) : showMemory(b.address.space, b.address.address))}>
+            <input type="checkbox" checked={b.enabled} onChange={e => void setBreakpointEnabled(b.id, e.target.checked)} aria-label="Enabled" />
+            <Codicon name={kind === 'execute' ? 'debug-breakpoint' : 'eye'} />
+            <span className="bps-where">
+              {kind === 'execute' ? '' : `${kind} `}<code>{hex(b.address.address, digits)}</code>
+              {b.length > 1 && kind !== 'execute' ? <span className="muted"> +{b.length}</span> : null}
+              <span className="muted"> {b.cpu}{b.action === 'BREAKPOINT_ACTION_LOG' ? ' · log' : ''}</span>
+            </span>
+            <span className="muted bps-hits" title="Hits">{b.hits}</span>
+            <button className="action" title="Remove" onClick={() => void removeBreakpoint(b.id)}><Codicon name="close" /></button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function RegionRow({ space, region, depth, digits }: { space: string; region: Region; depth: number; digits: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <div className="map-row" style={{ paddingLeft: 20 + depth * 12 }} title={[region.description, region.view, region.mirror_of ? `mirror of ${region.mirror_of.space}` : ''].filter(Boolean).join(' · ')}
+        onClick={() => showMemory(space, region.start)}>
+        {region.children.length ? (
+          <button className="map-twisty" onClick={e => { e.stopPropagation(); setOpen(!open); }}><Codicon name={open ? 'chevron-down' : 'chevron-right'} /></button>
+        ) : <span className="map-twisty" />}
+        <span className="map-name">{region.name}</span>
+        <code className="map-range muted">{hex(region.start, digits)}</code>
+      </div>
+      {open && region.children.map(c => <RegionRow key={c.id} space={space} region={c} depth={depth + 1} digits={digits} />)}
+    </>
+  );
+}
+
+export function MemoryMapView() {
+  const d = description();
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  if (!d) { return <div className="run-empty"><p>The memory map shows here while an emulator is connected.</p></div>; }
+  return (
+    <div className="map">
+      {d.spaces.map(s => {
+        const digits = Math.max(4, Math.ceil(Math.log2(Math.max(2, s.base + s.size)) / 4));
+        const isOpen = open.has(s.id);
+        return (
+          <div key={s.id}>
+            <div className="map-row map-space" onClick={() => showMemory(s.id, 0)} title={`${s.id} · ${s.size.toLocaleString()} bytes${s.writable ? '' : ' · read-only'}`}>
+              {s.regions.length ? (
+                <button className="map-twisty" onClick={e => { e.stopPropagation(); setOpen(o => { const n = new Set(o); if (isOpen) { n.delete(s.id); } else { n.add(s.id); } return n; }); }}>
+                  <Codicon name={isOpen ? 'chevron-down' : 'chevron-right'} />
+                </button>
+              ) : <span className="map-twisty" />}
+              <Codicon name={s.kind === 'SPACE_KIND_CPU_BUS' ? 'symbol-namespace' : 'database'} />
+              <span className="map-name">{s.name}</span>
+            </div>
+            {isOpen && s.regions.map(r => <RegionRow key={r.id} space={s.id} region={r} depth={1} digits={digits} />)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Asks for an address and sets an execution breakpoint there on the first CPU that can break. */
+export async function promptBreakpoint(ask: (prompt: string) => Promise<string | undefined>): Promise<void> {
+  const d = description();
+  const cpu = d?.cpus.find(c => c.capabilities.length === 0 || c.capabilities.includes('breakpoints.exec'));
+  if (!cpu) { showError('This emulator cannot set breakpoints.'); return; }
+  const text = await ask(`Breakpoint address on ${cpu.name} (hex)`);
+  if (!text) { return; }
+  const address = parseAddress(text);
+  if (address === null) { showError('Type the address in hex.'); return; }
+  await toggleBreakpoint(cpu, address);
+}

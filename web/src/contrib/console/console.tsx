@@ -17,6 +17,10 @@ import {
   status, stop,
 } from './consoleService';
 import { GAME_VIEW, renderGameView } from './gameView';
+import { BreakpointsView, MemoryMapView, promptBreakpoint, RegistersView } from './debugViews';
+import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
+import { MEMORY, renderMemory, showMemory } from './memoryEditor';
+import { breakpoints, refreshBreakpoints } from './debugModel';
 import { hex } from './cdp';
 import { getSetting } from '../../platform/configuration';
 
@@ -84,6 +88,8 @@ function TargetView() {
         </button>
         <span className="spacer" />
         <button className="action" title="Game" onClick={openGameView}><Codicon name="device-desktop" /></button>
+        <button className="action" title="Disassembly" onClick={() => showDisassembly()}><Codicon name="symbol-misc" /></button>
+        <button className="action" title="Memory" onClick={() => showMemory()}><Codicon name="database" /></button>
         <button className="action" title="Emulator output" onClick={() => getChannel(OUTPUT_CHANNEL).show()}><Codicon name="output" /></button>
       </div>
       <dl className="run-facts">
@@ -150,7 +156,26 @@ export function activateConsole(): void {
       { command: 'console.openGame', icon: 'device-desktop', title: 'Game' },
     ],
   });
+  registerView({
+    id: 'console.registers', containerId: 'run', name: 'Registers', order: 1,
+    render: () => <RegistersView />,
+  });
+  registerView({
+    id: 'console.breakpoints', containerId: 'run', name: 'Breakpoints', order: 2,
+    render: () => <BreakpointsView />,
+    actions: [
+      { command: 'console.addBreakpoint', icon: 'add', title: 'Add Breakpoint…' },
+      { command: 'console.removeAllBreakpoints', icon: 'close-all', title: 'Remove All Breakpoints' },
+    ],
+  });
+  registerView({
+    id: 'console.memoryMap', containerId: 'run', name: 'Memory Map', order: 3, collapsed: true,
+    render: () => <MemoryMapView />,
+    actions: [{ command: 'console.showMemory', icon: 'database', title: 'Memory' }],
+  });
   registerEditorType({ typeId: GAME_VIEW, render: renderGameView });
+  registerEditorType({ typeId: DISASSEMBLY, render: renderDisassembly });
+  registerEditorType({ typeId: MEMORY, render: renderMemory });
 
   registerCommand({
     id: 'console.start', title: 'Start Emulator…', category: 'Run',
@@ -187,6 +212,19 @@ export function activateConsole(): void {
   registerCommand({ id: 'console.stepInto', title: 'Step Into', category: 'Run', enabled: () => !!paused(), run: step('STEP_KIND_INTO', 'Step Into') });
   registerCommand({ id: 'console.stepOut', title: 'Step Out', category: 'Run', enabled: () => !!paused(), run: step('STEP_KIND_OUT', 'Step Out') });
   registerCommand({ id: 'console.openGame', title: 'Show Game', category: 'Run', run: openGameView });
+  registerCommand({ id: 'console.showDisassembly', title: 'Show Disassembly', category: 'Run', run: () => showDisassembly() });
+  registerCommand({ id: 'console.showMemory', title: 'Show Memory', category: 'Run', run: () => showMemory() });
+  registerCommand({
+    id: 'console.addBreakpoint', title: 'Add Breakpoint…', category: 'Run', enabled: () => status().state === 'connected',
+    run: () => promptBreakpoint(prompt => showInputBox({ title: prompt, placeholder: '0x00100000' })),
+  });
+  registerCommand({
+    id: 'console.removeAllBreakpoints', title: 'Remove All Breakpoints', category: 'Run', enabled: () => status().state === 'connected',
+    run: async () => {
+      for (const b of breakpoints()) { await cdp('Breakpoints', 'Remove', { id: b.id }).catch(() => {}); }
+      await refreshBreakpoints();
+    },
+  });
   registerCommand({
     id: 'console.startOrContinue', title: 'Start or Continue', category: 'Run', hidden: true,
     run: () => executeCommand(paused() ? 'console.resume' : status().state === 'connected' ? 'console.openGame' : 'console.start'),

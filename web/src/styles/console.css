@@ -31,3 +31,71 @@
 }
 .game-problem { top: 8px; color: var(--vscode-errorForeground); }
 .game-paused { bottom: 10px; letter-spacing: 0.1em; text-transform: uppercase; }
+
+/* ── Debugger: shared toolbar ────────────────────────────────────────── */
+.disasm, .memview { position: absolute; inset: 0; display: flex; flex-direction: column; font-family: var(--vscode-editor-font-family); font-size: 13px; }
+.disasm-toolbar { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--vscode-widget-border); font-family: var(--vscode-font-family); font-size: 12px; }
+.disasm-toolbar .select { height: 24px; }
+.disasm-goto { width: 150px; height: 24px; box-sizing: border-box; font-family: var(--vscode-editor-font-family); }
+.action.checked { background: var(--vscode-inputOption-activeBackground, #2489db51); color: var(--vscode-inputOption-activeForeground, #fff); }
+.disasm-problem { padding: 4px 12px; color: var(--vscode-errorForeground); font-family: var(--vscode-font-family); font-size: 12px; }
+
+/* ── Disassembly ─────────────────────────────────────────────────────── */
+.disasm-lines { flex: 1; min-height: 0; overflow: hidden; outline: none; }
+.disasm-row { display: flex; align-items: center; height: 20px; white-space: pre; cursor: default; }
+.disasm-row:hover { background: var(--vscode-list-hoverBackground); }
+.disasm-row.selected { background: var(--vscode-editor-selectionBackground, #264f78); }
+.disasm-row.current { background: #ffff0022; }
+.disasm-row.delay .disasm-mnemonic { opacity: 0.75; }
+.disasm-gutter { position: relative; width: 26px; flex-shrink: 0; height: 100%; cursor: pointer; }
+.disasm-gutter:hover::before { content: ''; position: absolute; left: 8px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: #e51400; opacity: 0.35; }
+.disasm-bp { position: absolute; left: 8px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: #e51400; }
+.disasm-bp.disabled { background: #848484; }
+.disasm-pc { position: absolute; left: 6px; top: 2px; color: #ffcc00; }
+.disasm-address { width: 9ch; color: var(--vscode-editorLineNumber-foreground, #858585); flex-shrink: 0; }
+.disasm-bytes { width: 13ch; color: #6a9955; flex-shrink: 0; overflow: hidden; }
+.disasm-mnemonic { width: 9ch; color: #569cd6; flex-shrink: 0; }
+.disasm-mnemonic.flow-branch, .disasm-mnemonic.flow-jump { color: #c586c0; }
+.disasm-mnemonic.flow-call { color: #dcdcaa; }
+.disasm-mnemonic.flow-return { color: #f44747; }
+.disasm-mnemonic.flow-invalid { color: var(--vscode-descriptionForeground); font-style: italic; }
+.disasm-operands { color: var(--vscode-editor-foreground); overflow: hidden; text-overflow: ellipsis; }
+.disasm-target { font-family: inherit; font-size: inherit; padding: 0; }
+
+/* ── Memory ──────────────────────────────────────────────────────────── */
+.memview-head, .memview-row { display: flex; align-items: center; height: 20px; white-space: pre; padding-left: 10px; }
+.memview-head { color: var(--vscode-descriptionForeground); border-bottom: 1px solid var(--vscode-widget-border); }
+.memview-rows { flex: 1; min-height: 0; overflow: hidden; outline: none; }
+.memview-address { color: var(--vscode-editorLineNumber-foreground, #858585); flex-shrink: 0; }
+.memview-byte { width: 3ch; text-align: center; cursor: default; flex-shrink: 0; }
+.memview-row .memview-byte:nth-child(9) { margin-left: 0.6ch; }
+.memview-head .memview-byte:nth-child(10) { margin-left: 0.6ch; }
+.memview-byte.unreadable { color: var(--vscode-descriptionForeground); opacity: 0.5; }
+.memview-byte.changed { color: #f48771; }
+.memview-byte.cursor { background: var(--vscode-editor-selectionBackground, #264f78); outline: 1px solid var(--vscode-focusBorder); }
+.memview-byte.cursor.low { background: #3a6ea5; }
+.memview-text { margin-left: 2ch; color: #ce9178; }
+.memview-foot { padding: 3px 10px; border-top: 1px solid var(--vscode-widget-border); font-size: 12px; }
+
+/* ── Registers, breakpoints, memory map ──────────────────────────────── */
+.run-note { padding: 0 20px 4px; font-size: 11px; }
+.regs-group { display: flex; align-items: center; gap: 4px; width: 100%; padding: 2px 12px; border: 0; background: none; color: var(--vscode-foreground); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; }
+.regs-row { display: flex; align-items: center; gap: 8px; padding: 0 20px 0 28px; height: 20px; font-size: 12px; }
+.regs-row:hover { background: var(--vscode-list-hoverBackground); }
+.regs-name { width: 64px; flex-shrink: 0; color: #9cdcfe; font-family: var(--vscode-editor-font-family); }
+.regs-value { font-family: var(--vscode-editor-font-family); overflow: hidden; text-overflow: ellipsis; }
+.regs-row.changed .regs-value { color: #f48771; }
+.regs-input { flex: 1; height: 18px; padding: 0 4px; font-family: var(--vscode-editor-font-family); }
+.bps-row { display: flex; align-items: center; gap: 6px; padding: 0 12px 0 20px; height: 22px; font-size: 12px; }
+.bps-row:hover { background: var(--vscode-list-hoverBackground); }
+.bps-row.disabled { opacity: 0.6; }
+.bps-row .codicon-debug-breakpoint { color: #e51400; }
+.bps-row input { margin: 0; accent-color: var(--vscode-button-background); }
+.bps-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bps-hits { font-size: 11px; }
+.map-row { display: flex; align-items: center; gap: 4px; height: 22px; padding-right: 12px; font-size: 12px; cursor: pointer; }
+.map-row:hover { background: var(--vscode-list-hoverBackground); }
+.map-space { padding-left: 8px; }
+.map-twisty { width: 16px; display: inline-flex; justify-content: center; border: 0; background: none; color: inherit; padding: 0; cursor: pointer; flex-shrink: 0; }
+.map-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-range { font-family: var(--vscode-editor-font-family); font-size: 11px; }
