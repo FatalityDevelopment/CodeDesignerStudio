@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { executeCommand, registerCommand } from '../../platform/commands';
-import { getSetting, registerConfiguration } from '../../platform/configuration';
+import { getSetting, registerConfiguration, updateSetting } from '../../platform/configuration';
 import {
   catalog, catalogEntry, CATALOGS_SETTING, detectEmulator, installEmulator, installing, progressText, refreshCatalog, uninstallEmulator,
 } from './emulatorService';
@@ -20,6 +20,7 @@ import type { EditorInput } from '../../workbench/editors';
 import * as editors from '../../workbench/editorService';
 import { workspaceExtension } from '../console/consoleWorkspace';
 import { activationEvents, type InstalledPack } from './manifest';
+import { activateShellIntegration, ASSOCIATIONS_SETTING } from './shellIntegration';
 import {
   activated, DISABLED_SETTING, installPackFrom, isPackEnabled, packs, packsError, refreshPacks, setPackEnabled, startPacks,
   uninstallPack,
@@ -137,6 +138,11 @@ function ConsolesView() {
       {rest.length > 0 && <div className="packs-heading">Disabled</div>}
       {rest.map(p => <PackRow key={p.id} pack={p} />)}
       {!shown.length && !error && <div className="run-empty"><p>{q ? 'No console matches.' : 'No console packs.'}</p></div>}
+      <label className="packs-option" title="Registered for your Windows account only">
+        <input type="checkbox" checked={getSetting<boolean>(ASSOCIATIONS_SETTING)}
+          onChange={e => void updateSetting(ASSOCIATIONS_SETTING, e.target.checked || undefined)} />
+        Open workspace files (.cdps2 …) with Studio from Windows
+      </label>
     </div>
   );
 }
@@ -338,5 +344,6 @@ export function activatePacks(): void {
     run: (id?: unknown) => { if (typeof id === 'string' && consoleInfo(id)) { editors.openEditor(packInput(consoleInfo(id)!.packId)); } },
   });
 
+  activateShellIntegration();
   void startPacks();
 }

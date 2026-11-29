@@ -28,6 +28,8 @@ export const DISABLED_SETTING = 'console.disabledPacks';
 /** Every pack the server lists, enabled or not. */
 export const packs = signal<InstalledPack[]>([]);
 export const packsError = signal<string | null>(null);
+/** True once the server has listed the packs. */
+export const packsLoaded = signal(false);
 /** Packs whose script has been imported and activated, and any that failed. */
 export const activated = signal<Record<string, 'active' | 'activating' | { error: string }>>({});
 
@@ -59,6 +61,7 @@ export async function refreshPacks(): Promise<void> {
     if (!res.ok) { throw new Error(`The server did not list the packs (${res.status}).`); }
     packs.set(await res.json());
     packsError.set(null);
+    packsLoaded.set(true);
   } catch (err) {
     packsError.set((err as Error).message);
   }

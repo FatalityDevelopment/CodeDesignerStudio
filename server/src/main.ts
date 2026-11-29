@@ -1,6 +1,7 @@
 // The workbench's local server: integrated terminals over WebSockets, the shell profiles, the file system
 // (files.ts), the AI chat (chat/: Claude Code sessions and the accounts), the emulator connection (console/:
-// the Console Debug Protocol), the console packs (packs/), installing emulators (emulators/) and, once `npm run build` has run in
+// the Console Debug Protocol), the console packs (packs/), installing emulators (emulators/), Windows integration (shell/: opening double-clicked
+// workspaces) and, once `npm run build` has run in
 // web/, the built workbench itself. Listens on loopback only.
 //
 //   node src/main.ts [--port 5181]
@@ -17,6 +18,8 @@ import { attachChat, handleChatRoutes } from './chat/routes.ts';
 import { attachConsoleEvents, attachConsoleFrames, handleConsoleRoutes } from './console/routes.ts';
 import { handlePackRoutes } from './packs/routes.ts';
 import { handleEmulatorRoutes } from './emulators/routes.ts';
+import { attachWorkbench } from './shell/openRequests.ts';
+import { handleShellRoutes } from './shell/routes.ts';
 
 const DEV_PORT = 5180;
 const portArg = process.argv.indexOf('--port');
@@ -60,6 +63,7 @@ const server = createServer(async (req, res) => {
   if (path === '/api/terminal/profiles') { json(res, 200, profiles); return; }
   if (await handleFiles(req, res, url)) { return; }
   if (await handleEmulatorRoutes(req, res, url)) { return; }
+  if (await handleShellRoutes(req, res, url, port)) { return; }
   if (await handleChatRoutes(req, res, url)) { return; }
   if (await handleConsoleRoutes(req, res, url)) { return; }
   if (await handlePackRoutes(req, res, url)) { return; }
@@ -71,7 +75,7 @@ const sockets = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
 
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', 'http://x');
-  const known = ['/api/terminal', '/api/fs/watch', '/api/chat', '/api/console/events', '/api/console/frames'].includes(url.pathname);
+  const known = ['/api/terminal', '/api/fs/watch', '/api/chat', '/api/console/events', '/api/console/frames', '/api/workbench'].includes(url.pathname);
   if (!known || !isAllowedRequest(req.headers, allowed)) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
@@ -81,6 +85,7 @@ server.on('upgrade', (req, socket, head) => {
     if (url.pathname === '/api/fs/watch') { attachWatcher(ws, url.searchParams.get('path')); return; }
     if (url.pathname === '/api/chat') { void attachChat(ws, url.searchParams.get('id')); return; }
     if (url.pathname === '/api/console/events') { attachConsoleEvents(ws); return; }
+    if (url.pathname === '/api/workbench') { attachWorkbench(ws); return; }
     if (url.pathname === '/api/console/frames') {
       attachConsoleFrames(ws, Math.min(60, Math.max(1, Number(url.searchParams.get('fps')) || 30)));
       return;
