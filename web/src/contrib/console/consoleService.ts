@@ -8,7 +8,7 @@ import { contributedLaunchConfigurations, fillEmulatorPaths } from '../../platfo
 import { showFileDialog } from '../../platform/fileDialog';
 import { appendToChannel } from '../../platform/output';
 import { workspaceFolder } from '../files/workspace';
-import type { TargetDescription } from './cdp';
+import type { Module, TargetDescription } from './cdp';
 import { fetchHardwareMaps, hardwareMapsFor, withHardwareMaps } from './hardwareMap';
 
 export type TargetState = 'idle' | 'launching' | 'connected' | 'exited' | 'error';
@@ -45,6 +45,8 @@ export const description = computed(() => {
 export const paused = signal<{ reason: string; pcs: Record<string, number>; cpu?: string } | null>(null);
 /** Bumped on every pause, so views refresh what they show. */
 export const pauseCount = signal(0);
+/** The target's loaded modules (when it has the "modules" capability), in load order. */
+export const modules = signal<Module[]>([]);
 
 /** A CDP call through the server. Bytes are base64 strings both ways. */
 export async function cdp<T = any>(service: string, method: string, request: unknown = {}): Promise<T> {
@@ -85,8 +87,24 @@ export async function refreshDescription(): Promise<void> {
     const d = await cdp<TargetDescription>('Target', 'Describe');
     await fetchHardwareMaps(d.system.id);
     described.set(d);
+    void refreshModules();
   }
   catch (err) { appendToChannel(OUTPUT_CHANNEL, `Describe failed: ${(err as Error).message}`); }
+}
+
+let modulesTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Reads the module list again (soon, once, when several modules load together). */
+export function refreshModules(delay = 0): Promise<void> {
+  clearTimeout(modulesTimer);
+  return new Promise(done => {
+    modulesTimer = setTimeout(async () => {
+      if (!hasCapability('modules')) { modules.set([]); done(); return; }
+      try { modules.set((await cdp<{ modules: Module[] }>('Modules', 'List', {})).modules); }
+      catch (err) { appendToChannel(OUTPUT_CHANNEL, `Modules.List failed: ${(err as Error).message}`); }
+      done();
+    }, delay);
+  });
 }
 
 /**
@@ -111,7 +129,7 @@ function onStatus(next: TargetStatus): void {
     void refreshDescription();
     void refreshPause();
   }
-  if (next.state !== 'connected') { described.set(null); paused.set(null); }
+  if (next.state !== 'connected') { described.set(null); paused.set(null); modules.set([]); }
 }
 
 /** Follows the connection over the events socket, reconnecting if the server restarts. */
@@ -152,6 +170,9 @@ function onEvent(event: { kind?: string; paused?: { reason: string; pcs: Record<
       break;
     case 'resumed':
       paused.set(null);
+      break;
+    case 'module':
+      void refreshModules(250);
       break;
     case 'console':
       // Console text arrives in pieces; each piece's lines are added (a final newline makes no empty line).

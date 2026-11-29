@@ -1,11 +1,11 @@
-// The Run side bar's debugger views: Registers, Breakpoints and the Memory Map, all from what the target
+// The Run side bar's debugger views: Registers, Breakpoints, the Memory Map and Modules, all from what the target
 // describes.
 
 import { useEffect, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { showContextMenu } from '../../platform/contextMenu';
 import { error as showError } from '../../platform/notifications';
-import { cdp, description, paused, pauseCount, status } from './consoleService';
+import { cdp, description, hasCapability, modules, paused, pauseCount, status } from './consoleService';
 import {
   breakpoints, changedRegisters, parseAddress, refreshBreakpoints, refreshRegisters, registerValues, removeBreakpoint,
   setBreakpointEnabled, toggleBreakpoint,
@@ -14,6 +14,7 @@ import { showDisassembly } from './disassemblyEditor';
 import { showMemory } from './memoryEditor';
 import { hex, toBase64, valueHex, type IoRegister, type Region } from './cdp';
 import { coverage, coverageText } from './hardwareMap';
+import { labelCount } from './labels';
 
 /** A hex value typed for a register, as its little-endian bytes (base64). Null when not hex or too wide. */
 export function registerBytes(text: string, bits: number): string | null {
@@ -190,6 +191,35 @@ export function MemoryMapView() {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** The target's loaded modules: click one to see its code. */
+export function ModulesView() {
+  const d = description();
+  if (!d) { return <div className="run-empty"><p>Loaded modules show here while an emulator is connected.</p></div>; }
+  if (!hasCapability('modules')) { return <div className="run-empty"><p>This emulator does not list its modules.</p></div>; }
+  const list = modules();
+  if (!list.length) { return <div className="run-empty"><p>No modules are loaded yet.</p></div>; }
+  const labels = labelCount();
+  return (
+    <div className="map">
+      {list.map(m => {
+        const text = m.sections.find(s => s.name === 'text') ?? m.sections[0];
+        const cpu = d.cpus.find(c => c.id === m.cpu);
+        const digits = Math.max(4, Math.ceil((cpu?.address_bits ?? 32) / 4));
+        const sizes = m.sections.map(s => `${s.name} ${s.range.length.toLocaleString()} bytes`).join(' · ');
+        return (
+          <div key={m.id} className="map-row map-space" title={`${m.name} ${m.version} on ${cpu?.name ?? m.cpu} · ${sizes}`}
+            onClick={() => text && showDisassembly(m.cpu, text.range.address)}>
+            <Codicon name="package" />
+            <span className="map-name">{m.name} <span className="muted">{m.version}</span></span>
+            {text && <code className="map-range muted">{hex(text.range.address, digits)}</code>}
+          </div>
+        );
+      })}
+      {labels > 0 && <div className="map-count muted run-note">{labels.toLocaleString()} labels</div>}
     </div>
   );
 }
