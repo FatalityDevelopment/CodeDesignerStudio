@@ -196,6 +196,20 @@
           }
         ]
       }
+    ],
+    "cheatFormats": [
+      {
+        "id": "ps2.raw",
+        "name": "Raw (unencrypted)"
+      },
+      {
+        "id": "ps2.cb1",
+        "name": "CodeBreaker v1-v6"
+      },
+      {
+        "id": "ps2.cb7",
+        "name": "CodeBreaker v7+"
+      }
     ]
   },
   "main": "main.js"

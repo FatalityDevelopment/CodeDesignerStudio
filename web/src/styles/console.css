@@ -170,3 +170,11 @@
 .setup-spot.active, .setup-stick.active { background: #89d185; border-color: #89d185; box-shadow: 0 0 8px #89d185; }
 .setup-spot.capturing, .setup-stick.capturing { background: var(--vscode-button-background); border-color: #fff; animation: setup-pulse 0.9s ease-in-out infinite; }
 @keyframes setup-pulse { 50% { transform: translate(-50%, -50%) scale(1.3); } }
+
+/* ── Convert Cheat Codes ─────────────────────────────────────────────── */
+.cheats-panes { display: flex; align-items: stretch; gap: 8px; margin-top: 12px; }
+.cheats-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.cheats-bar { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.cheats-bar .spacer { flex: 1; }
+.cheats-text { width: 100%; box-sizing: border-box; min-height: 360px; resize: vertical; font-family: var(--vscode-editor-font-family); font-size: 13px; line-height: 1.5; }
+.cheats-swap { align-self: center; }

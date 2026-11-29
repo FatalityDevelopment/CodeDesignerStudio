@@ -29,6 +29,8 @@ export interface PackManifest {
     fileEditors?: Array<{ pattern: string; editor: string; icon?: string }>;
     /** Controller pictures for Console Setup; `image` is a file in the pack. */
     controllers?: ControllerArt[];
+    /** Cheat formats the script registers; opening Convert Cheat Codes loads it ("onCheatFormats"). */
+    cheatFormats?: Array<{ id: string; name: string }>;
   };
 }
 
@@ -87,5 +89,8 @@ export function globMatches(glob: string, path: string): boolean {
 
 /** The activation events a pack's script can never miss: its console's, plus its own. */
 export function activationEvents(m: PackManifest): string[] {
-  return [...new Set([`onConsole:${m.console.id}`, `onWorkspace:${m.console.id}`, ...(m.activationEvents ?? [])])];
+  return [...new Set([
+    `onConsole:${m.console.id}`, `onWorkspace:${m.console.id}`, ...(m.contributes?.cheatFormats?.length ? ['onCheatFormats'] : []),
+    ...(m.activationEvents ?? []),
+  ])];
 }

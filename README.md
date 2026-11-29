@@ -81,6 +81,10 @@ debugger and its memory regions.
   Export and Import as `.psu`, Delete, and Format for a blank card. Console Setup's Browse opens the card in a slot
   (saved first); while an emulator has the card, edits wait until it is ejected. Pages are written with the ECC the
   PS2 computes.
+- **Convert Cheat Codes** (command palette): paste a code list, and it is converted between the console's formats,
+  keeping titles and descriptions; Auto-detect recognises the format, Swap converts back. The PS2 pack brings raw
+  codes and CodeBreaker v1-v6 and v7+ (ported from cb2util and checked against its test lists). Action Replay,
+  AR MAX and GameShark formats are still to come.
 - **Opening workspaces from Windows:** with Open workspace files with Studio (bottom of the Consoles view, or
   `console.fileAssociations`), every enabled console's workspace type (.cdps2, .cdn64 …) opens in Studio when
   double-clicked. It is registered for your Windows account only (no administrator), follows packs being enabled or
