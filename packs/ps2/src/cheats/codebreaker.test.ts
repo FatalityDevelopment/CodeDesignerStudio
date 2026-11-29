@@ -5,7 +5,11 @@ import games3Enc from './fixtures/games3.enc?raw';
 import games3Txt from './fixtures/games3.txt?raw';
 import gtlcpimpEnc from './fixtures/gtlcpimp.enc?raw';
 import gtlcpimpTxt from './fixtures/gtlcpimp.txt?raw';
-import { cb1Decrypt, cb1Encrypt, CodeBreaker, decryptCodeList, detectCodeBreaker, encryptCodeList, modInverse } from './codebreaker';
+import { cb1Decrypt, cb1Encrypt, CodeBreaker, modInverse } from './codebreaker';
+import { convertPs2Codes, detectPs2Format } from './omni/engine';
+
+const decryptCodeList = (text: string) => convertPs2Codes(text, 'ps2.cb', 'ps2.cb-raw');
+const encryptCodeList = (text: string, v: 'v1' | 'v7') => convertPs2Codes(text, 'ps2.cb-raw', v === 'v1' ? 'ps2.cb' : 'ps2.cb7');
 
 const FIXTURES: Record<string, string> = {
   'beef.enc': beefEnc, 'beef.txt': beefTxt, 'games3.enc': games3Enc, 'games3.txt': games3Txt,
@@ -20,7 +24,7 @@ function block(text: string, title: string): string {
   return text.slice(start, end < 0 ? undefined : end);
 }
 
-describe('CodeBreaker codes', () => {
+describe('CodeBreaker codes (cb2util\'s test lists, through the converter)', () => {
   it('decrypt cb2util\'s fixtures exactly as cb2util does', () => {
     for (const name of ['beef', 'gtlcpimp', 'games3']) {
       expect(decryptCodeList(fixture(`${name}.enc`)), name).toBe(fixture(`${name}.txt`));
@@ -58,12 +62,12 @@ describe('CodeBreaker codes', () => {
     for (const x of [1, 3, 0xbeefc0df, 0xffffffff, 0x12345679]) { expect(Math.imul(x, modInverse(x)) >>> 0).toBe(1); }
   });
 
-  it('tell raw, v1 and v7 lists apart', () => {
+  it('tell raw lists from encrypted ones', () => {
     const enc = fixture('beef.enc');
-    expect(detectCodeBreaker(block(enc, 'Test 1: raw'))).toBe('raw');
-    expect(detectCodeBreaker(block(enc, 'Test 2: v1 encrypted'))).toBe('v1');
-    expect(detectCodeBreaker(block(enc, 'Test 3: v7 encrypted'))).toBe('v7');
-    expect(detectCodeBreaker('no codes here')).toBeUndefined();
+    expect(detectPs2Format(block(enc, 'Test 1: raw'))).toBe('ps2.raw');
+    expect(detectPs2Format(block(enc, 'Test 2: v1 encrypted'))).toBe('ps2.cb');
+    expect(detectPs2Format(block(enc, 'Test 3: v7 encrypted'))).toBe('ps2.cb');
+    expect(detectPs2Format('no codes here')).toBeUndefined();
     expect(new CodeBreaker().decrypt(0x201f6024, 0)).toEqual([0x201f6024, 0]);
   });
 });
