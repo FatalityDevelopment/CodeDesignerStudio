@@ -42,9 +42,14 @@ export async function syncAssociations(force = false): Promise<AssociationsState
   return apply(wanted);
 }
 
+/** Opens a file sent from outside, once the packs are known (they say which editor a file type opens in). */
 function openRequested(path: string): void {
-  openFile(path, { pinned: true });
-  window.focus();
+  const open = () => { openFile(path, { pinned: true }); window.focus(); };
+  if (untracked(packsLoaded)) { open(); return; }
+  const waiting = effect(() => {
+    if (!packsLoaded()) { return; }
+    queueMicrotask(() => { waiting.destroy(); open(); });
+  });
 }
 
 /** Keeps a socket to the server for files opened from Windows, reconnecting if the server restarts. */
@@ -103,7 +108,7 @@ export function activateShellIntegration(): void {
   if (requested) {
     params.delete('open');
     history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
-    queueMicrotask(() => openRequested(requested));
+    openRequested(requested);
   }
   connect();
 }

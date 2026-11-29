@@ -1,0 +1,14 @@
+/* The PS2 pack's views. */
+.ps2mc-table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+.ps2mc-table th { text-align: left; font-weight: 600; font-size: 12px; color: var(--vscode-descriptionForeground); padding: 4px 8px; border-bottom: 1px solid var(--vscode-widget-border); }
+.ps2mc-table td { padding: 6px 8px; vertical-align: middle; }
+.ps2mc-row { cursor: pointer; border-bottom: 1px solid #ffffff0a; }
+.ps2mc-row:hover { background: var(--vscode-list-hoverBackground); }
+.ps2mc-row td:first-child { width: 16px; }
+.ps2mc-title { font-weight: 600; }
+.ps2mc-folder { font-size: 12px; font-family: var(--vscode-editor-font-family); }
+.ps2mc-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ps2mc-actions { white-space: nowrap; text-align: right; }
+.ps2mc-actions .button { margin-left: 6px; }
+.ps2mc-file td { padding: 2px 8px; font-size: 12px; }
+.ps2mc-file code { font-family: var(--vscode-editor-font-family); }

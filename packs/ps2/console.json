@@ -66,7 +66,8 @@
   ],
   "activationEvents": [
     "onConsole:ps2",
-    "onWorkspace:ps2"
+    "onWorkspace:ps2",
+    "onOpenFile:*.ps2"
   ],
   "contributes": {
     "launchConfigurations": [
@@ -100,6 +101,14 @@
           "${portFile}"
         ]
       }
+    ],
+    "fileEditors": [
+      {
+        "pattern": "*.ps2",
+        "editor": "ps2.memoryCard",
+        "icon": "save"
+      }
     ]
-  }
+  },
+  "main": "main.js"
 }

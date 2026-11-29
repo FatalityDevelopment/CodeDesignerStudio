@@ -12,5 +12,6 @@ export default defineConfig({
   },
   // Monaco and its language workers are large on purpose: they load only when a file is opened.
   build: { chunkSizeWarningLimit: 8000 },
-  test: { environment: 'node' },
+  // Console packs' own sources (packs/*/src) are tested here too.
+  test: { environment: 'node', include: ['src/**/*.test.{ts,tsx}', '../packs/*/src/**/*.test.ts'] },
 });

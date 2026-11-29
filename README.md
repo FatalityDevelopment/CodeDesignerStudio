@@ -75,6 +75,10 @@ debugger and its memory regions.
   machine (Use This), and Check for Emulator Updates marks consoles with a newer release. Downloads are checked
   against their published SHA-256. Private releases (PX86) use the GitHub sign-in in Accounts (a saved token, or
   the GitHub CLI's). Starting a workspace whose emulator is not set up offers to install it or point at it.
+- **PS2 memory cards** (the PS2 pack): a `.ps2` card opens as its saves, with their titles, sizes and dates;
+  Export and Import as `.psu`, Delete, and Format for a blank card. Console Setup's Browse opens the card in a slot
+  (saved first); while an emulator has the card, edits wait until it is ejected. Pages are written with the ECC the
+  PS2 computes.
 - **Opening workspaces from Windows:** with Open workspace files with Studio (bottom of the Consoles view, or
   `console.fileAssociations`), every enabled console's workspace type (.cdps2, .cdn64 …) opens in Studio when
   double-clicked. It is registered for your Windows account only (no administrator), follows packs being enabled or
