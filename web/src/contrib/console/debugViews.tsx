@@ -12,7 +12,8 @@ import {
 } from './debugModel';
 import { showDisassembly } from './disassemblyEditor';
 import { showMemory } from './memoryEditor';
-import { hex, toBase64, valueHex, type Region } from './cdp';
+import { hex, toBase64, valueHex, type IoRegister, type Region } from './cdp';
+import { coverage, coverageText } from './hardwareMap';
 
 /** A hex value typed for a register, as its little-endian bytes (base64). Null when not hex or too wide. */
 export function registerBytes(text: string, bits: number): string | null {
@@ -132,18 +133,36 @@ export function BreakpointsView() {
 
 function RegionRow({ space, region, depth, digits }: { space: string; region: Region; depth: number; digits: number }) {
   const [open, setOpen] = useState(false);
+  const mapped = coverageText(coverage(region));
+  const nested = region.children.length > 0 || region.io_registers.length > 0;
   return (
     <>
-      <div className="map-row" style={{ paddingLeft: 20 + depth * 12 }} title={[region.description, region.view, region.mirror_of ? `mirror of ${region.mirror_of.space}` : ''].filter(Boolean).join(' · ')}
+      <div className="map-row" style={{ paddingLeft: 20 + depth * 12 }}
+        title={[region.description, region.view, region.mirror_of ? `mirror of ${region.mirror_of.space}` : '', mapped].filter(Boolean).join(' · ')}
         onClick={() => showMemory(space, region.start)}>
-        {region.children.length ? (
+        {nested ? (
           <button className="map-twisty" onClick={e => { e.stopPropagation(); setOpen(!open); }}><Codicon name={open ? 'chevron-down' : 'chevron-right'} /></button>
         ) : <span className="map-twisty" />}
         <span className="map-name">{region.name}</span>
+        {mapped && <span className="map-count muted">{coverage(region).registers}</span>}
         <code className="map-range muted">{hex(region.start, digits)}</code>
       </div>
       {open && region.children.map(c => <RegionRow key={c.id} space={space} region={c} depth={depth + 1} digits={digits} />)}
+      {open && region.io_registers.map(r => <RegisterRow key={r.address} space={space} register={r} depth={depth + 1} digits={digits} />)}
     </>
+  );
+}
+
+function RegisterRow({ space, register, depth, digits }: { space: string; register: IoRegister; depth: number; digits: number }) {
+  const fields = register.fields.map(f => f.name).join(' ');
+  return (
+    <div className="map-row map-register" style={{ paddingLeft: 36 + depth * 12 }}
+      title={[register.description, `${register.bits}-bit`, fields].filter(Boolean).join(' · ')}
+      onClick={() => showMemory(space, register.address)}>
+      <Codicon name="symbol-field" />
+      <span className="map-name">{register.name}</span>
+      <code className="map-range muted">{hex(register.address, digits)}</code>
+    </div>
   );
 }
 

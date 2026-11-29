@@ -75,6 +75,13 @@
 .memview-byte.cursor { background: var(--vscode-editor-selectionBackground, #264f78); outline: 1px solid var(--vscode-focusBorder); }
 .memview-byte.cursor.low { background: #3a6ea5; }
 .memview-text { margin-left: 2ch; color: #ce9178; }
+.memview-register { padding: 4px 10px; border-top: 1px solid var(--vscode-widget-border); font-size: 12px; }
+.memview-register-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.memview-register-name { font-family: var(--vscode-editor-font-family); font-weight: 600; color: #9cdcfe; }
+.memview-register-value { font-family: var(--vscode-editor-font-family); margin-left: auto; }
+.memview-fields { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 3px; }
+.memview-field { font-family: var(--vscode-editor-font-family); font-size: 11px; color: var(--vscode-descriptionForeground); }
+.memview-field.set { color: var(--vscode-foreground); }
 .memview-foot { padding: 3px 10px; border-top: 1px solid var(--vscode-widget-border); font-size: 12px; }
 
 /* ── Registers, breakpoints, memory map ──────────────────────────────── */
@@ -98,6 +105,8 @@
 .map-space { padding-left: 8px; }
 .map-twisty { width: 16px; display: inline-flex; justify-content: center; border: 0; background: none; color: inherit; padding: 0; cursor: pointer; flex-shrink: 0; }
 .map-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-count { font-size: 11px; }
+.map-register .map-name { font-family: var(--vscode-editor-font-family); color: #9cdcfe; }
 .map-range { font-family: var(--vscode-editor-font-family); font-size: 11px; }
 
 /* ── Console Setup ───────────────────────────────────────────────────── */
