@@ -37,6 +37,12 @@ function fakeEmulator(): Promise<{ server: grpc.Server; port: number }> {
     Describe: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, { system: { id: 'fake', name: 'Fake' }, cpus: [{ id: 'cpu', isa: 'z80' }] }),
     LoadGame: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done({ code: grpc.status.UNIMPLEMENTED, details: 'no games here' }),
   });
+  server.addService(pkg.Trace.service, {
+    Records: (call: grpc.ServerWritableStream<unknown, unknown>) => {
+      for (let index = 0; index < 5; index++) { call.write({ index, cpu: 'iop', pc: 0x1000 + index }); }
+      call.end();
+    },
+  });
   return new Promise((resolve, reject) => {
     server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (error, port) => (error ? reject(error) : resolve({ server, port })));
   });
@@ -51,6 +57,9 @@ test('attaching says hello, calls go through, and errors keep their gRPC status'
     const described = await target.call('Target', 'Describe', {}) as { system: { id: string }; cpus: Array<{ isa: string }> };
     assert.equal(described.system.id, 'fake');
     assert.equal(described.cpus[0].isa, 'z80');
+    const records = await target.collect('Trace', 'Records', { id: '1' }) as Array<{ index: number; pc: number }>;
+    assert.deepEqual(records.map(r => r.pc), [0x1000, 0x1001, 0x1002, 0x1003, 0x1004]);
+    assert.equal((await target.collect('Trace', 'Records', { id: '1' }, 2)).length, 2, 'cut at the limit');
     const failed = await target.call('Target', 'LoadGame', { path: 'x' }).then(() => null, e => e);
     assert.equal(statusCode(failed), grpc.status.UNIMPLEMENTED);
     assert.match(describeError(failed), /UNIMPLEMENTED: no games here/);

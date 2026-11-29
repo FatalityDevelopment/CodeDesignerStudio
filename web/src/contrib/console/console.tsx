@@ -17,6 +17,7 @@ import { attach, cdp, CdpError, description, followConsole, hasCapability, launc
 import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
 import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
+import { ACCESS_TRACE, renderAccessTrace, showAccessTrace } from './accessTraceEditor';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
 import { activeWorkspace, restoreActiveWorkspace, workspaceConsole } from './consoleWorkspace';
@@ -173,6 +174,7 @@ export function activateConsole(): void {
   });
   registerEditorType({ typeId: GAME_VIEW, render: renderGameView });
   registerEditorType({ typeId: DISASSEMBLY, render: renderDisassembly });
+  registerEditorType({ typeId: ACCESS_TRACE, render: renderAccessTrace });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
   registerEditorType({ typeId: SETUP, render: renderSetup });
   registerEditorType({ typeId: WORKSPACE_EDITOR, render: renderWorkspace });
@@ -244,6 +246,10 @@ export function activateConsole(): void {
   });
   registerCommand({ id: 'console.showDisassembly', title: 'Show Disassembly', category: 'Run', run: () => showDisassembly() });
   registerCommand({ id: 'console.showMemory', title: 'Show Memory', category: 'Run', run: () => showMemory() });
+  registerCommand({
+    id: 'console.accessTrace', title: 'Trace Memory Accesses', category: 'Run', enabled: () => hasCapability('trace.access'),
+    run: () => showAccessTrace(),
+  });
   registerCommand({
     id: 'console.refreshModules', title: 'Refresh Modules', category: 'Run', enabled: () => hasCapability('modules'),
     run: () => refreshModules(),

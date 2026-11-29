@@ -15,6 +15,8 @@ import { showMemory } from './memoryEditor';
 import { hex, toBase64, valueHex, type IoRegister, type Region } from './cdp';
 import { coverage, coverageText } from './hardwareMap';
 import { labelCount } from './labels';
+import { canTrace } from './accessTrace';
+import { showAccessTrace } from './accessTraceEditor';
 
 /** A hex value typed for a register, as its little-endian bytes (base64). Null when not hex or too wide. */
 export function registerBytes(text: string, bits: number): string | null {
@@ -140,7 +142,11 @@ function RegionRow({ space, region, depth, digits }: { space: string; region: Re
     <>
       <div className="map-row" style={{ paddingLeft: 20 + depth * 12 }}
         title={[region.description, region.view, region.mirror_of ? `mirror of ${region.mirror_of.space}` : '', mapped].filter(Boolean).join(' · ')}
-        onClick={() => showMemory(space, region.start)}>
+        onClick={() => showMemory(space, region.start)}
+        onContextMenu={e => showContextMenu(e, [
+          { label: 'Show in Memory', run: () => showMemory(space, region.start) },
+          { label: 'Trace Accesses', disabled: !canTrace(space), run: () => showAccessTrace({ space, address: region.start, length: region.length, name: region.name }) },
+        ])}>
         {nested ? (
           <button className="map-twisty" onClick={e => { e.stopPropagation(); setOpen(!open); }}><Codicon name={open ? 'chevron-down' : 'chevron-right'} /></button>
         ) : <span className="map-twisty" />}
@@ -159,7 +165,11 @@ function RegisterRow({ space, register, depth, digits }: { space: string; regist
   return (
     <div className="map-row map-register" style={{ paddingLeft: 36 + depth * 12 }}
       title={[register.description, `${register.bits}-bit`, fields].filter(Boolean).join(' · ')}
-      onClick={() => showMemory(space, register.address)}>
+      onClick={() => showMemory(space, register.address)}
+      onContextMenu={e => showContextMenu(e, [
+        { label: 'Show in Memory', run: () => showMemory(space, register.address) },
+        { label: 'Trace Accesses', disabled: !canTrace(space), run: () => showAccessTrace({ space, address: register.address, length: Math.max(1, Math.ceil(register.bits / 8)), name: register.name }) },
+      ])}>
       <Codicon name="symbol-field" />
       <span className="map-name">{register.name}</span>
       <code className="map-range muted">{hex(register.address, digits)}</code>

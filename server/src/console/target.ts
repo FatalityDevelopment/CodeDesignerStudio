@@ -227,6 +227,33 @@ class Target {
     return call(this.json[service], method, request, timeoutMs);
   }
 
+  /**
+   * A server stream read to its end (Trace.Records): its messages, bytes as base64, at most `limit` (the stream is
+   * cancelled there).
+   */
+  collect(service: ServiceName, method: string, request: unknown, limit = 100_000, timeoutMs = 60_000): Promise<unknown[]> {
+    const stream = this.stream(service, method, request);
+    if (!stream) { return Promise.reject(new Error(this.json ? `No method ${method}.` : 'No emulator is connected.')); }
+    return new Promise((resolve, reject) => {
+      const items: unknown[] = [];
+      let done = false;
+      const finish = (error?: unknown) => {
+        if (done) { return; }
+        done = true;
+        clearTimeout(timer);
+        if (error) { reject(error); } else { resolve(items); }
+      };
+      const timer = setTimeout(() => { stream.cancel(); finish(new Error(`${service}.${method} took too long.`)); }, timeoutMs);
+      stream.on('data', item => {
+        items.push(decimalMapKeys(item));
+        if (items.length >= limit) { stream.cancel(); finish(); }
+      });
+      stream.on('end', () => finish());
+      // Cancelling ourselves ends with CANCELLED: the items are what was asked for.
+      stream.on('error', (error: { code?: number }) => finish(error.code === grpc.status.CANCELLED && items.length >= limit ? undefined : error));
+    });
+  }
+
   /** A server stream on the connected target; `binary` keeps bytes as buffers. */
   stream(service: ServiceName, method: string, request: unknown, binary = false): grpc.ClientReadableStream<unknown> | null {
     const set = binary ? this.binary : this.json;
