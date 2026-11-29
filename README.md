@@ -56,6 +56,14 @@ debugger and its memory regions.
     break-on-read/write from the context menu.
   - **Run side bar:** Registers (per CPU and group, changes since the last pause highlighted, double-click to edit),
     Breakpoints (enable, hit counts, remove), and the Memory Map (every space and its regions, opening in Memory).
+- **Console Setup** (gear in the Run side bar or the Game view), built from what the emulator describes:
+  - **Controllers:** each port's device, and every control bound to a key or a gamepad button/stick (click, then
+    press). A live test lights up as you press. Bindings are kept per console and port; the defaults fit every pad.
+    In the Game view the keyboard plays port 1, and gamepad n plays port n.
+  - **Memory Cards & Storage:** each slot's medium, with New (a fresh card), Insert, Eject and Save Now, swappable
+    while playing. Ejecting saves a card to its own file, and Stop saves every card before ending the emulator.
+  - **Accessories** (expansion paks and add-ons) and **Settings** (the emulator's settings form) for emulators
+    that report them.
 - **Claude in the editor and terminal:** right-click code for Claude: Explain / Fix / Write Tests / Add
   Documentation / Review / Add Selection to Chat; Ctrl+I asks about the selection; the terminal's context menu has
   Ask Claude about Selection.
