@@ -1,0 +1,217 @@
+// Emulators, as VS Code's Run and Debug: launch configurations, start / attach / stop, pause, continue and
+// step, the Run side bar with what the target is, a status bar item, and the game view. Console-neutral: the
+// target describes itself over the Console Debug Protocol.
+
+import { Codicon } from '../../base/Codicon';
+import { executeCommand, registerCommand } from '../../platform/commands';
+import { registerConfiguration } from '../../platform/configuration';
+import { registerEditorType, registerStatusItem, registerView, registerViewContainer } from '../../platform/contributions';
+import { registerKeybinding } from '../../platform/keybindings';
+import { error as showError, info } from '../../platform/notifications';
+import { getChannel } from '../../platform/output';
+import { showInputBox, showQuickPick } from '../../platform/quickInput';
+import * as editors from '../../workbench/editorService';
+import { updateLayout } from '../../workbench/layout';
+import {
+  attach, cdp, CdpError, description, followConsole, launch, launchConfigurations, OUTPUT_CHANNEL, paused,
+  status, stop,
+} from './consoleService';
+import { GAME_VIEW, renderGameView } from './gameView';
+import { hex } from './cdp';
+import { getSetting } from '../../platform/configuration';
+
+/** Ps2Emulator launch configurations, from its settings; the game disc is picked each time. */
+const DEFAULT_LAUNCH = [
+  {
+    name: 'Ps2Emulator: BIOS and game disc',
+    program: '${config:ps2Emulator.path}',
+    args: ['bios', '${config:ps2Emulator.bios}', '--nvram', '${config:ps2Emulator.nvram}', '--disc', '${pickFile:Choose a game disc}',
+      '--debug-server', '0', '--port-file', '${portFile}'],
+  },
+  {
+    name: 'Ps2Emulator: BIOS only',
+    program: '${config:ps2Emulator.path}',
+    args: ['bios', '${config:ps2Emulator.bios}', '--nvram', '${config:ps2Emulator.nvram}', '--debug-server', '0', '--port-file', '${portFile}'],
+  },
+];
+
+function openGameView(): void {
+  editors.openEditor({ typeId: GAME_VIEW, resource: 'console-game', title: 'Game', icon: 'device-desktop' });
+}
+
+/** The CPU stepping acts on: the one that paused, else the first that can step. */
+function stepCpu(): string | undefined {
+  const d = description();
+  return paused()?.cpu || d?.cpus.find(c => c.capabilities.length === 0 || c.capabilities.includes('execution.step-over'))?.id || d?.cpus[0]?.id;
+}
+
+async function guarded(what: string, work: () => Promise<unknown>): Promise<void> {
+  try { await work(); }
+  catch (err) {
+    if (err instanceof CdpError && err.unimplemented) { info(`${what}: the emulator does not support this.`); return; }
+    showError(`${what}: ${(err as Error).message}`);
+  }
+}
+
+function TargetView() {
+  const s = status();
+  const d = description();
+  const p = paused();
+  if (s.state === 'idle' || (!d && s.state !== 'launching' && s.state !== 'connected')) {
+    return (
+      <div className="run-empty">
+        {s.error && <p className="run-error"><Codicon name="error" /> {s.error}</p>}
+        <p>Start an emulator from a launch configuration, or attach to one that is running.</p>
+        <button className="button" onClick={() => void executeCommand('console.start')}><Codicon name="debug-start" /> Start Emulator…</button>
+        <button className="button secondary" onClick={() => void executeCommand('console.attach')}>Attach…</button>
+      </div>
+    );
+  }
+  if (s.state === 'launching' || !d) {
+    return <div className="run-empty"><p><Codicon name="loading" className="codicon-modifier-spin" /> Starting {s.name}…</p></div>;
+  }
+  return (
+    <div className="run-target">
+      <div className="run-toolbar">
+        {p
+          ? <button className="action" title="Continue (F5)" onClick={() => void executeCommand('console.resume')}><Codicon name="debug-continue" /></button>
+          : <button className="action" title="Pause (F6)" onClick={() => void executeCommand('console.pause')}><Codicon name="debug-pause" /></button>}
+        <button className="action" title="Step Over (F10)" disabled={!p} onClick={() => void executeCommand('console.stepOver')}><Codicon name="debug-step-over" /></button>
+        <button className="action" title="Step Into (F11)" disabled={!p} onClick={() => void executeCommand('console.stepInto')}><Codicon name="debug-step-into" /></button>
+        <button className="action" title="Step Out (Shift+F11)" disabled={!p} onClick={() => void executeCommand('console.stepOut')}><Codicon name="debug-step-out" /></button>
+        <button className="action" title={s.launched ? 'Stop (Shift+F5)' : 'Disconnect (Shift+F5)'} onClick={() => void executeCommand('console.stop')}>
+          <Codicon name={s.launched ? 'debug-stop' : 'debug-disconnect'} />
+        </button>
+        <span className="spacer" />
+        <button className="action" title="Game" onClick={openGameView}><Codicon name="device-desktop" /></button>
+        <button className="action" title="Emulator output" onClick={() => getChannel(OUTPUT_CHANNEL).show()}><Codicon name="output" /></button>
+      </div>
+      <dl className="run-facts">
+        <dt>Console</dt><dd>{d.system.name}{d.game?.title ? ` · ${d.game.title}` : ''}</dd>
+        <dt>Emulator</dt><dd>{s.hello?.emulator_name} {s.hello?.emulator_version} <span className="muted">· {s.address}</span></dd>
+        <dt>State</dt><dd>{p ? `Paused (${p.reason.replace(/^PAUSE_REASON_/, '').toLowerCase().replace(/_/g, ' ')})` : 'Running'}</dd>
+      </dl>
+      <div className="run-section">CPUs</div>
+      {d.cpus.map(c => (
+        <div key={c.id} className="run-row" title={`${c.isa}${c.capabilities.length ? `\n${c.capabilities.join(', ')}` : ''}`}>
+          <Codicon name="chip" /> <span>{c.name}</span>
+          {p?.pcs[c.id] !== undefined && <code className="run-pc">{hex(p.pcs[c.id])}</code>}
+        </div>
+      ))}
+      <div className="run-section">Memory</div>
+      {d.spaces.map(sp => (
+        <div key={sp.id} className="run-row" title={`${sp.id} · ${sp.kind.replace('SPACE_KIND_', '').toLowerCase()}${sp.writable ? '' : ' · read-only'}`}>
+          <Codicon name={sp.kind === 'SPACE_KIND_CPU_BUS' ? 'symbol-namespace' : 'database'} /> <span>{sp.name}</span>
+          <span className="muted run-size">{formatSize(sp.size)}</span>
+        </div>
+      ))}
+      <div className="run-section">Devices</div>
+      {d.screens.map(sc => <div key={sc.id} className="run-row"><Codicon name="device-desktop" /> <span>{sc.name}</span><span className="muted run-size">{sc.width}×{sc.height}</span></div>)}
+      {d.input_ports.map(ip => (
+        <div key={ip.id} className="run-row"><Codicon name="game" /> <span>{ip.name}</span>
+          <span className="muted run-size">{ip.devices.find(x => x.id === ip.current_device)?.name ?? 'empty'}</span></div>
+      ))}
+      {d.storage.map(st => (
+        <div key={st.id} className="run-row"><Codicon name="save" /> <span>{st.name}</span>
+          <span className="muted run-size">{st.current ? st.current.path.split(/[\\/]/).pop() : 'empty'}</span></div>
+      ))}
+    </div>
+  );
+}
+
+function formatSize(n: number): string {
+  if (n >= 2 ** 30 && n % 2 ** 30 === 0) { return `${n / 2 ** 30} GiB`; }
+  if (n >= 2 ** 20) { return `${+(n / 2 ** 20).toFixed(1)} MiB`; }
+  if (n >= 1024) { return `${+(n / 1024).toFixed(1)} KiB`; }
+  return `${n} B`;
+}
+
+export function activateConsole(): void {
+  registerConfiguration({
+    id: 'console', title: 'Emulators', order: 14, properties: {
+      'console.launchConfigurations': {
+        type: 'array', default: DEFAULT_LAUNCH, order: 1,
+        description: 'How emulators are started, as VS Code\'s launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it.',
+      },
+      'console.keyboard': {
+        type: 'object', default: {}, order: 2,
+        description: 'Keys for the game view\'s first controller, as KeyboardEvent codes to control ids (or lists of them), over the defaults: arrows, X/C/Z/S (cross, circle, square, triangle or A, B, Y, X), Q/E (L1/R1), 1/3 (L2/R2), Enter (Start), Right Shift (Select).',
+      },
+    },
+  });
+
+  registerViewContainer({ id: 'run', title: 'Run and Debug', icon: 'debug-alt', location: 'sidebar', order: 3 });
+  registerView({
+    id: 'console.target', containerId: 'run', order: 0,
+    get name() { const d = description(); return d ? d.system.name : 'Emulator'; },
+    render: () => <TargetView />,
+    actions: [
+      { command: 'console.start', icon: 'debug-start', title: 'Start Emulator…' },
+      { command: 'console.openGame', icon: 'device-desktop', title: 'Game' },
+    ],
+  });
+  registerEditorType({ typeId: GAME_VIEW, render: renderGameView });
+
+  registerCommand({
+    id: 'console.start', title: 'Start Emulator…', category: 'Run',
+    run: async () => {
+      const configs = launchConfigurations();
+      if (!configs.length) { info('Add a launch configuration in Settings (Emulators: Launch Configurations).'); return; }
+      const picked = configs.length === 1 ? configs[0] : (await showQuickPick(configs.map(c => ({ label: c.name, description: c.program, data: c })), 'Start which emulator?'))?.data as typeof configs[0] | undefined;
+      if (!picked) { return; }
+      updateLayout({ sideBarVisible: true, sideBarContainer: 'run' });
+      await guarded('Start', async () => {
+        const next = await launch(picked);
+        if (next.state === 'connected') { openGameView(); }
+        else if (next.state === 'error') { showError(next.error ?? 'The emulator did not start.'); getChannel(OUTPUT_CHANNEL).show(); }
+      });
+    },
+  });
+  registerCommand({
+    id: 'console.attach', title: 'Attach to Emulator…', category: 'Run',
+    run: async () => {
+      const address = await showInputBox({ title: 'Attach to an emulator\'s debug server', value: getSetting<string>('ps2Emulator.debugServer') || '127.0.0.1:28100', placeholder: 'host:port' });
+      if (!address) { return; }
+      updateLayout({ sideBarVisible: true, sideBarContainer: 'run' });
+      await guarded('Attach', async () => {
+        const next = await attach(address.trim());
+        if (next.state === 'error') { showError(next.error ?? 'Could not attach.'); }
+      });
+    },
+  });
+  registerCommand({ id: 'console.stop', title: 'Stop Emulator', category: 'Run', enabled: () => status().state !== 'idle', run: () => guarded('Stop', stop) });
+  registerCommand({ id: 'console.pause', title: 'Pause', category: 'Run', enabled: () => status().state === 'connected' && !paused(), run: () => guarded('Pause', () => cdp('Execution', 'Pause')) });
+  registerCommand({ id: 'console.resume', title: 'Continue', category: 'Run', enabled: () => !!paused(), run: () => guarded('Continue', () => cdp('Execution', 'Resume')) });
+  const step = (kind: string, title: string) => () => guarded(title, () => cdp('Execution', 'Step', { cpu: stepCpu(), kind, count: 1 }));
+  registerCommand({ id: 'console.stepOver', title: 'Step Over', category: 'Run', enabled: () => !!paused(), run: step('STEP_KIND_OVER', 'Step Over') });
+  registerCommand({ id: 'console.stepInto', title: 'Step Into', category: 'Run', enabled: () => !!paused(), run: step('STEP_KIND_INTO', 'Step Into') });
+  registerCommand({ id: 'console.stepOut', title: 'Step Out', category: 'Run', enabled: () => !!paused(), run: step('STEP_KIND_OUT', 'Step Out') });
+  registerCommand({ id: 'console.openGame', title: 'Show Game', category: 'Run', run: openGameView });
+  registerCommand({
+    id: 'console.startOrContinue', title: 'Start or Continue', category: 'Run', hidden: true,
+    run: () => executeCommand(paused() ? 'console.resume' : status().state === 'connected' ? 'console.openGame' : 'console.start'),
+  });
+
+  registerKeybinding({ key: 'f5', command: 'console.startOrContinue' });
+  registerKeybinding({ key: 'shift+f5', command: 'console.stop' });
+  registerKeybinding({ key: 'f6', command: 'console.pause' });
+  registerKeybinding({ key: 'f10', command: 'console.stepOver' });
+  registerKeybinding({ key: 'f11', command: 'console.stepInto' });
+  registerKeybinding({ key: 'shift+f11', command: 'console.stepOut' });
+  registerKeybinding({ key: 'ctrl+shift+d', command: 'workbench.view.run' });
+
+  registerStatusItem({
+    id: 'console.status', alignment: 'left', priority: 80, command: 'workbench.view.run',
+    icon: () => (status().state === 'launching' ? 'loading' : paused() ? 'debug-pause' : 'debug-alt'),
+    text: () => {
+      const s = status();
+      const d = description();
+      return s.state === 'launching' ? `Starting ${s.name ?? 'emulator'}…` : d ? `${d.system.name}${paused() ? ' (paused)' : ''}` : '';
+    },
+    tooltip: () => { const s = status(); return `${s.hello?.emulator_name ?? s.name ?? ''} ${s.address ?? ''}`.trim(); },
+    prominent: true,
+    visible: () => status().state === 'connected' || status().state === 'launching',
+  });
+
+  followConsole();
+}

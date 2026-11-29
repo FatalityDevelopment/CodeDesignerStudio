@@ -1,0 +1,207 @@
+// The workbench's side of the emulator connection (server/src/console): its status, the target's description
+// (Target.Describe), events as they happen, CDP calls through the server, and launching from launch
+// configurations. Everything is console-neutral: what a console has comes from Describe.
+
+import { signal } from '../../base/signals';
+import { getSetting } from '../../platform/configuration';
+import { showFileDialog } from '../../platform/fileDialog';
+import { appendToChannel } from '../../platform/output';
+import { workspaceFolder } from '../files/workspace';
+import type { TargetDescription } from './cdp';
+
+export type TargetState = 'idle' | 'launching' | 'connected' | 'exited' | 'error';
+
+export interface TargetStatus {
+  state: TargetState;
+  name?: string;
+  address?: string;
+  pid?: number;
+  hello?: { emulator_name?: string; emulator_version?: string; protocol_version?: string; services?: string[] };
+  error?: string;
+  launched: boolean;
+}
+
+export interface LaunchConfig {
+  name: string;
+  /** Placeholders: ${config:<setting>}, ${pickFile:<title>}, ${workspaceFolder}, and ${portFile} (left for the server). */
+  program: string;
+  args: string[];
+  cwd?: string;
+}
+
+export const OUTPUT_CHANNEL = 'Emulator';
+
+export const status = signal<TargetStatus>({ state: 'idle', launched: false });
+export const description = signal<TargetDescription | null>(null);
+/** Whether the target is paused, and where (from Session events and calls). */
+export const paused = signal<{ reason: string; pcs: Record<string, number>; cpu?: string } | null>(null);
+/** Bumped on every pause, so views refresh what they show. */
+export const pauseCount = signal(0);
+
+/** A CDP call through the server. Bytes are base64 strings both ways. */
+export async function cdp<T = any>(service: string, method: string, request: unknown = {}): Promise<T> {
+  const res = await fetch('/api/console/call', { method: 'POST', body: JSON.stringify({ service, method, request }) });
+  const body = await res.json().catch(() => ({ error: `${service}.${method} failed (${res.status})` }));
+  if (!res.ok) { throw new CdpError(body.error ?? `${service}.${method} failed`, body.code); }
+  return body as T;
+}
+
+export class CdpError extends Error {
+  readonly code?: number;
+  constructor(message: string, code?: number) {
+    super(message);
+    this.code = code;
+  }
+  /** The emulator does not have this feature. */
+  get unimplemented(): boolean { return this.code === 12; }
+}
+
+export function hasCapability(capability: string, cpu?: string): boolean {
+  const d = description();
+  if (!d || !d.capabilities.includes(capability)) { return false; }
+  if (!cpu) { return true; }
+  const c = d.cpus.find(x => x.id === cpu);
+  return !!c && (c.capabilities.length === 0 || c.capabilities.includes(capability));
+}
+
+async function post(path: string, body?: unknown): Promise<TargetStatus> {
+  const res = await fetch(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
+  const reply = await res.json();
+  if (!res.ok) { throw new Error(reply.error ?? 'The request failed.'); }
+  return reply as TargetStatus;
+}
+
+export async function refreshDescription(): Promise<void> {
+  if (status().state !== 'connected') { description.set(null); return; }
+  try { description.set(await cdp<TargetDescription>('Target', 'Describe')); }
+  catch (err) { appendToChannel(OUTPUT_CHANNEL, `Describe failed: ${(err as Error).message}`); }
+}
+
+async function refreshPause(): Promise<void> {
+  try {
+    const s = await cdp<{ state: string; pause?: { reason: string; pcs: Record<string, number>; cpu: string } }>('Session', 'Status');
+    paused.set(s.state === 'RUN_STATE_PAUSED' ? { reason: s.pause?.reason ?? '', pcs: s.pause?.pcs ?? {}, cpu: s.pause?.cpu } : null);
+    pauseCount.update(n => n + 1);
+  } catch { /* the next event says */ }
+}
+
+let socket: WebSocket | null = null;
+let retry: ReturnType<typeof setTimeout> | undefined;
+
+function onStatus(next: TargetStatus): void {
+  const before = status();
+  status.set(next);
+  if (next.state === 'connected' && (before.state !== 'connected' || before.address !== next.address)) {
+    void refreshDescription();
+    void refreshPause();
+  }
+  if (next.state !== 'connected') { description.set(null); paused.set(null); }
+}
+
+/** Follows the connection over the events socket, reconnecting if the server restarts. */
+export function followConsole(): void {
+  if (socket) { return; }
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/console/events`);
+  socket = ws;
+  ws.onmessage = e => {
+    const message = JSON.parse(String(e.data));
+    if (message.type === 'status') { onStatus(message.status); }
+    else if (message.type === 'output') { for (const line of message.lines as string[]) { appendToChannel(OUTPUT_CHANNEL, line); } }
+    else if (message.type === 'event') { onEvent(message.event); }
+  };
+  ws.onclose = () => {
+    socket = null;
+    clearTimeout(retry);
+    retry = setTimeout(followConsole, 2000);
+  };
+}
+
+function onEvent(event: { kind?: string; paused?: { reason: string; pcs: Record<string, number>; cpu: string }; resumed?: unknown; console?: { source: string; text: string }; description_changed?: unknown }): void {
+  switch (event.kind) {
+    case 'paused':
+      paused.set({ reason: event.paused!.reason, pcs: event.paused!.pcs, cpu: event.paused!.cpu });
+      pauseCount.update(n => n + 1);
+      // The event names the CPU that paused; the status has every CPU's program counter.
+      void refreshPause().then(() => {
+        const p = paused();
+        if (p) { paused.set({ ...p, reason: event.paused!.reason, cpu: event.paused!.cpu || p.cpu }); }
+      });
+      break;
+    case 'resumed':
+      paused.set(null);
+      break;
+    case 'console':
+      // Console text arrives in pieces; each piece's lines are added (a final newline makes no empty line).
+      appendToChannel(OUTPUT_CHANNEL, event.console!.text.replace(/\r?\n$/, ''));
+      break;
+    case 'description_changed':
+      void refreshDescription();
+      break;
+  }
+}
+
+/** Sends controller input for a port (control id to value). */
+export function sendInput(port: string, controls: Record<string, number>): void {
+  if (socket?.readyState === WebSocket.OPEN) { socket.send(JSON.stringify({ type: 'input', port, controls })); }
+}
+
+/**
+ * Resolves a launch configuration's placeholders: settings, the workspace folder, and files picked in the file
+ * dialog. Undefined when a pick is cancelled.
+ */
+export async function resolveConfig(config: LaunchConfig): Promise<LaunchConfig | undefined> {
+  const picked = new Map<string, string>();
+  const resolve = async (text: string): Promise<string | undefined> => {
+    let out = text.replace(/\$\{workspaceFolder\}/g, workspaceFolder() ?? '');
+    out = out.replace(/\$\{config:([\w.-]+)\}/g, (_, key: string) => String(getSetting(key) ?? ''));
+    for (const match of [...out.matchAll(/\$\{pickFile:([^}]*)\}/g)]) {
+      const title = match[1];
+      if (!picked.has(title)) {
+        const path = await showFileDialog({ title, key: `launch:${title}` });
+        if (!path) { return undefined; }
+        picked.set(title, path);
+      }
+      out = out.replace(match[0], picked.get(title)!);
+    }
+    return out;
+  };
+  const program = await resolve(config.program);
+  if (program === undefined) { return undefined; }
+  const args: string[] = [];
+  for (const a of config.args) {
+    const r = await resolve(a);
+    if (r === undefined) { return undefined; }
+    // An argument left empty by an unset setting is dropped, with its flag (a bare "--nvram").
+    if (r === '' && args.length && args[args.length - 1].startsWith('--')) { args.pop(); continue; }
+    if (r !== '') { args.push(r); }
+  }
+  const cwd = config.cwd ? await resolve(config.cwd) : undefined;
+  return { name: config.name, program, args, cwd };
+}
+
+export async function launch(config: LaunchConfig): Promise<TargetStatus> {
+  const resolved = await resolveConfig(config);
+  if (!resolved) { return status(); }
+  if (!resolved.program) { throw new Error(`"${config.name}" has no program: set its path in Settings.`); }
+  const next = await post('/api/console/launch', resolved);
+  onStatus(next);
+  return next;
+}
+
+export async function attach(address: string): Promise<TargetStatus> {
+  const next = await post('/api/console/attach', { address });
+  onStatus(next);
+  return next;
+}
+
+export async function stop(): Promise<void> {
+  onStatus(await post('/api/console/stop'));
+}
+
+export function launchConfigurations(): LaunchConfig[] {
+  const list = getSetting<unknown>('console.launchConfigurations');
+  return Array.isArray(list)
+    ? list.filter((c): c is LaunchConfig => !!c && typeof c === 'object' && typeof (c as LaunchConfig).name === 'string' && typeof (c as LaunchConfig).program === 'string')
+      .map(c => ({ ...c, args: Array.isArray(c.args) ? c.args.filter((a): a is string => typeof a === 'string') : [] }))
+    : [];
+}

@@ -6,6 +6,7 @@ import { settingsJsonSchema, startSettings, userSettingsPath } from '../platform
 import { error, warn } from '../platform/notifications';
 import { activateAccounts } from './accounts/accountsEditor';
 import { activateChat } from './chat/chat';
+import { activateConsole } from './console/console';
 import { followCapabilities } from './chat/claudeInfo';
 import { activateCustomizations } from './customizations/customizationsEditor';
 import { activateMcp } from './mcp/mcpEditor';
@@ -30,6 +31,7 @@ export function activateContributions(): void {
   activateMarkdown();
   activateOutput();
   activateTerminal();
+  activateConsole();
   activateChat();
   activateAccounts();
   activateMcp();

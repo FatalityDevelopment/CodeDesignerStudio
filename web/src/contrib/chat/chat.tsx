@@ -65,6 +65,8 @@ export function activateChat(): void {
     id: 'ps2Emulator', title: 'Ps2Emulator', order: 15, properties: {
       'ps2Emulator.path': { type: 'string', default: '', common: true, order: 1, description: 'Path to Ps2Emulator (ps2.exe).' },
       'ps2Emulator.debugServer': { type: 'string', default: '127.0.0.1:28100', order: 2, description: 'Address of Ps2Emulator\'s debug server (ps2 … --debug-server).' },
+      'ps2Emulator.bios': { type: 'string', default: '', common: true, order: 3, description: 'The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer: use your own dump.' },
+      'ps2Emulator.nvram': { type: 'string', default: '', order: 4, description: 'The NVRAM file beside the BIOS (scphNNNNN.nvm). Empty: Ps2Emulator uses its own.' },
     },
   });
 

@@ -1,0 +1,71 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import grpc from '@grpc/grpc-js';
+import protoLoader from '@grpc/proto-loader';
+import { describeError, launchArgs, readPort, statusCode, target } from './target.ts';
+
+test('launch arguments get the port file', () => {
+  assert.deepEqual(launchArgs(['bios', 'b.bin', '--port-file', '${portFile}', 'x${portFile}y'], 'C:\\t\\p.json'),
+    ['bios', 'b.bin', '--port-file', 'C:\\t\\p.json', 'xC:\\t\\p.jsony']);
+});
+
+test('the port is read once the port file is complete', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cds-port-'));
+  const file = join(dir, 'p.json');
+  assert.equal(readPort(file), null);
+  writeFileSync(file, '{"port": 281');
+  assert.equal(readPort(file), null, 'half-written');
+  writeFileSync(file, '{"port":28100,"pid":1}');
+  assert.equal(readPort(file), 28100);
+  writeFileSync(file, '{"port":0}');
+  assert.equal(readPort(file), null);
+});
+
+/** A CDP server with just enough to be attached to and described. */
+function fakeEmulator(): Promise<{ server: grpc.Server; port: number }> {
+  const root = fileURLToPath(new URL('../../proto', import.meta.url));
+  const files = ['common', 'target', 'session', 'debug', 'media', 'devices', 'analysis'].map(f => `consoledbg/v1/${f}.proto`);
+  const definition = protoLoader.loadSync(files, { includeDirs: [root], keepCase: true, longs: Number, enums: String, defaults: true, oneofs: true });
+  const pkg = (grpc.loadPackageDefinition(definition) as any).consoledbg.v1;
+  const server = new grpc.Server();
+  server.addService(pkg.Target.service, {
+    Hello: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, { protocol_version: '1.0', emulator_name: 'Fake', emulator_version: '1', services: ['consoledbg.v1.Target'] }),
+    Describe: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, { system: { id: 'fake', name: 'Fake' }, cpus: [{ id: 'cpu', isa: 'z80' }] }),
+    LoadGame: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done({ code: grpc.status.UNIMPLEMENTED, details: 'no games here' }),
+  });
+  return new Promise((resolve, reject) => {
+    server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (error, port) => (error ? reject(error) : resolve({ server, port })));
+  });
+}
+
+test('attaching says hello, calls go through, and errors keep their gRPC status', async () => {
+  const { server, port } = await fakeEmulator();
+  try {
+    const status = await target.attach(`127.0.0.1:${port}`);
+    assert.equal(status.state, 'connected');
+    assert.equal((status.hello as { emulator_name: string }).emulator_name, 'Fake');
+    const described = await target.call('Target', 'Describe', {}) as { system: { id: string }; cpus: Array<{ isa: string }> };
+    assert.equal(described.system.id, 'fake');
+    assert.equal(described.cpus[0].isa, 'z80');
+    const failed = await target.call('Target', 'LoadGame', { path: 'x' }).then(() => null, e => e);
+    assert.equal(statusCode(failed), grpc.status.UNIMPLEMENTED);
+    assert.match(describeError(failed), /UNIMPLEMENTED: no games here/);
+    target.stop();
+    assert.equal(target.status.state, 'idle');
+    await assert.rejects(target.call('Target', 'Describe', {}), /No emulator is connected/);
+  } finally {
+    target.stop();
+    server.forceShutdown();
+  }
+});
+
+test('attaching to nothing is an error, not a hang', async () => {
+  const status = await target.attach('127.0.0.1:1');
+  assert.equal(status.state, 'error');
+  assert.match(status.error ?? '', /Could not connect/);
+  target.stop();
+});
