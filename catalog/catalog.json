@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "emulators": [
+    {
+      "id": "ps2emulator",
+      "name": "Ps2Emulator",
+      "description": "The Rust PS2 emulator.",
+      "consoles": ["ps2"],
+      "source": { "type": "github", "repo": "TylerDev888/Ps2Emulator", "asset": "*windows*.zip", "private": true },
+      "program": "ps2.exe"
+    },
+    {
+      "id": "px86",
+      "name": "PX86",
+      "description": "FatalityDevelopment's multi-console emulator.",
+      "consoles": ["ps2", "n64", "snes", "nes", "gba", "gbc", "gb", "ps1", "gc"],
+      "source": { "type": "github", "repo": "FatalityDevelopment/PX86", "private": true },
+      "program": "PX86.exe"
+    },
+    {
+      "id": "px86-nds",
+      "name": "PX86 Nintendo DS",
+      "description": "The PX86 Nintendo DS emulator.",
+      "consoles": ["nds"],
+      "source": { "type": "github", "repo": "FatalityDevelopment/PX86-NintendoDS", "private": true },
+      "program": "Px86.NintendoDS.exe"
+    }
+  ]
+}

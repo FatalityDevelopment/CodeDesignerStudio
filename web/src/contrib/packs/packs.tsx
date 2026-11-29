@@ -5,7 +5,10 @@
 import { useEffect, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { executeCommand, registerCommand } from '../../platform/commands';
-import { registerConfiguration } from '../../platform/configuration';
+import { getSetting, registerConfiguration } from '../../platform/configuration';
+import {
+  catalog, catalogEntry, CATALOGS_SETTING, detectEmulator, installEmulator, installing, progressText, refreshCatalog, uninstallEmulator,
+} from './emulatorService';
 import { consoleInfo, emulatorPath, setEmulatorPath, type EmulatorSpec } from '../../platform/consoles';
 import { registerEditorType, registerView, registerViewContainer } from '../../platform/contributions';
 import { showContextMenu } from '../../platform/contextMenu';
@@ -71,25 +74,45 @@ function packMenu(event: React.MouseEvent, p: InstalledPack): void {
   ]);
 }
 
+/** Required firmware a setting should hold but does not (the PS2 BIOS). */
+function missingFirmware(m: InstalledPack['manifest']): string[] {
+  return (m.console.firmware ?? []).filter(f => !f.optional && f.setting && !getSetting<string>(f.setting)).map(f => f.name);
+}
+
+/** One line on where a console stands: ready, an update, needs its BIOS, or what to install. */
+function packStatus(pack: InstalledPack, state: Record<string, EmulatorState>): { text: string; badge?: string } {
+  const m = pack.manifest;
+  const emulators = m.emulators ?? [];
+  if (pack.problems.length) { return { text: pack.problems[0] }; }
+  if (!isPackEnabled(pack.id)) { return { text: 'Disabled' }; }
+  const ready = emulators.filter(e => state[e.id] === 'found');
+  if (ready.length) {
+    const updates = ready.filter(e => catalogEntry(e.id)?.update);
+    const firmware = missingFirmware(m);
+    return {
+      text: `Ready: ${ready.map(e => e.name).join(', ')}`,
+      badge: updates.length ? 'Update available' : firmware.length ? `Needs ${firmware.join(', ').toUpperCase()}` : undefined,
+    };
+  }
+  const installable = emulators.filter(e => catalogEntry(e.id));
+  if (installable.length) { return { text: `Not installed: ${installable.map(e => e.name).join(' or ')}` }; }
+  return { text: emulators.length ? `Needs an emulator: ${emulators.map(e => e.name).join(' or ')}` : 'No emulator' };
+}
+
 function PackRow({ pack }: { pack: InstalledPack }) {
   const m = pack.manifest;
   const enabled = isPackEnabled(pack.id);
-  const emulators = m.emulators ?? [];
-  const state = useEmulatorState(emulators);
-  const ready = emulators.filter(e => state[e.id] === 'found');
+  const state = useEmulatorState(m.emulators ?? []);
   const broken = pack.problems.length > 0;
+  const status = packStatus(pack, state);
   return (
     <div className={`pack-row${enabled && !broken ? '' : ' disabled'}`} onClick={() => editors.openEditor(packInput(pack.id))}
       onContextMenu={e => packMenu(e, pack)} title={m.description}>
       <Codicon name={broken ? 'warning' : 'game'} />
       <div className="pack-text">
         <div className="pack-name">{m.name ?? pack.id} <span className="muted">{m.version}</span></div>
-        <div className="pack-sub muted">
-          {broken ? pack.problems[0]
-            : !enabled ? 'Disabled'
-              : ready.length ? `Ready: ${ready.map(e => e.name).join(', ')}`
-                : emulators.length ? `Needs an emulator: ${emulators.map(e => e.name).join(' or ')}` : 'No emulator'}
-        </div>
+        <div className="pack-sub muted">{status.text}</div>
+        {status.badge && <span className="pack-badge">{status.badge}</span>}
       </div>
       <button className="action" title="More Actions…" onClick={e => { e.stopPropagation(); packMenu(e, pack); }}><Codicon name="gear" /></button>
     </div>
@@ -99,6 +122,7 @@ function PackRow({ pack }: { pack: InstalledPack }) {
 function ConsolesView() {
   const list = packs();
   const error = packsError();
+  useEffect(() => { void refreshCatalog(); }, []);
   const [filter, setFilter] = useState('');
   const q = filter.trim().toLowerCase();
   const shown = list.filter(p => !q || `${p.manifest.name} ${p.id} ${p.manifest.description ?? ''}`.toLowerCase().includes(q));
@@ -113,6 +137,74 @@ function ConsolesView() {
       {rest.length > 0 && <div className="packs-heading">Disabled</div>}
       {rest.map(p => <PackRow key={p.id} pack={p} />)}
       {!shown.length && !error && <div className="run-empty"><p>{q ? 'No console matches.' : 'No console packs.'}</p></div>}
+    </div>
+  );
+}
+
+/** One emulator on a pack's page: where it is, and installing, updating or finding it. */
+function EmulatorEntry({ emulator: e, state: s, enabled }: { emulator: EmulatorSpec; state: EmulatorState | undefined; enabled: boolean }) {
+  const path = emulatorPath(e.id);
+  const entry = catalogEntry(e.id);
+  const progress = installing()[e.id];
+  const [found, setFound] = useState<string[] | null>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
+  useEffect(() => {
+    if (path && s === 'found') { setFound(null); return; }
+    let live = true;
+    void detectEmulator(e.id, e.programs ?? []).then(f => { if (live) { setFound(f); } });
+    return () => { live = false; };
+  }, [path, s]);
+  const isStudioInstall = !!entry?.installed && path.toLowerCase() === entry.installed.program.toLowerCase();
+  const run = async (work: () => Promise<unknown>) => {
+    setLastError(null);
+    try { await work(); } catch (err) { setLastError((err as Error).message); }
+  };
+  const release = entry?.available;
+  const canInstall = !!entry && !progress && !!release;
+  return (
+    <div className="mcp-server">
+      <div className="mcp-server-main">
+        <Codicon name={progress ? 'loading' : s === 'found' ? 'pass-filled' : s === 'missing' ? 'error' : 'circle-large-outline'} className={progress ? 'codicon-modifier-spin' : undefined} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div>
+            <strong>{e.name}</strong>
+            {isStudioInstall && <span className="pack-badge">{entry!.installed!.version}</span>}
+            {entry?.update && isStudioInstall && <span className="pack-badge">update: {release?.version}</span>}
+            {' '}<span className="muted">{e.description}</span>
+          </div>
+          <div className="muted pack-path">
+            {progress ? progressText(progress)
+              : path ? `${path}${s === 'missing' ? ' (not there)' : ''}${isStudioInstall ? ' (installed by Studio)' : ''}`
+                : `Not set up. Point Studio at ${e.programs?.join(' or ') ?? 'its program'}${entry ? ', or install it' : ''}.`}
+          </div>
+          {!progress && entry && !path && (
+            <div className="muted pack-path">
+              {entry.source.type === 'github' ? `From ${entry.source.repo}${entry.source.private ? ' (private: needs a GitHub sign-in with access, see Accounts)' : ''}: ` : 'From a download: '}
+              {release ? `latest ${release.version}` : release === null ? 'no releases yet' : entry.availableError ?? 'checking…'}
+            </div>
+          )}
+          {found && found.filter(f => f.toLowerCase() !== path.toLowerCase()).map(f => (
+            <div key={f} className="pack-found">
+              <Codicon name="search" /> Found on this machine: <code>{f}</code>
+              <button className="link-button" disabled={!enabled} onClick={() => void setEmulatorPath(e.id, f)}>Use This</button>
+            </div>
+          ))}
+          {lastError && <div className="run-error pack-path">{lastError}</div>}
+        </div>
+        {entry && (!isStudioInstall || entry.update) && (
+          <button className="button" disabled={!enabled || !canInstall} title={release === null ? 'Nothing has been released yet' : undefined}
+            onClick={() => void run(async () => { const i = await installEmulator(e.id); info(`Installed ${e.name} ${i.version}${i.verified ? '' : ' (no published checksum to check it against)'}.`); })}>
+            {entry.update && isStudioInstall ? 'Update' : 'Install'}
+          </button>
+        )}
+        <button className="button secondary" disabled={!enabled || !!progress} onClick={() => void chooseEmulator(e)}>{path ? 'Change…' : 'Use Existing…'}</button>
+        {isStudioInstall && !progress && (
+          <button className="button secondary" onClick={() => void run(async () => {
+            if (await confirm(`Uninstall ${e.name} ${entry!.installed!.version}? Studio's copy is deleted.`, undefined, 'Uninstall')) { await uninstallEmulator(e.id); }
+          })}>Uninstall</button>
+        )}
+        {path && !isStudioInstall && !progress && <button className="action" title="Forget this path" onClick={() => void setEmulatorPath(e.id, undefined)}><Codicon name="close" /></button>}
+      </div>
     </div>
   );
 }
@@ -144,24 +236,13 @@ function PackDetails({ id }: { id: string }) {
         <section className="account-card">
           <header><Codicon name="debug-alt" /><h2>Emulators</h2><span className="muted">set up once per machine; each workspace picks one</span></header>
           {!emulators.length && <p className="muted">This pack names no emulator.</p>}
-          {emulators.map(e => {
-            const path = emulatorPath(e.id);
-            const s = state[e.id];
-            return (
-              <div key={e.id} className="mcp-server">
-                <div className="mcp-server-main">
-                  <Codicon name={s === 'found' ? 'pass-filled' : s === 'missing' ? 'error' : 'circle-large-outline'} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div><strong>{e.name}</strong> <span className="muted">{e.description}</span></div>
-                    <div className="muted pack-path">{path ? `${path}${s === 'missing' ? ' (not there)' : ''}` : `Not set up. Point Studio at ${e.programs?.join(' or ') ?? 'its program'}.`}</div>
-                  </div>
-                  <button className="button secondary" disabled={!enabled} onClick={() => void chooseEmulator(e)}>{path ? 'Change…' : 'Use Existing…'}</button>
-                  {path && <button className="action" title="Forget this path" onClick={() => void setEmulatorPath(e.id, undefined)}><Codicon name="close" /></button>}
-                </div>
-              </div>
-            );
-          })}
+          {emulators.map(e => <EmulatorEntry key={e.id} emulator={e} state={state[e.id]} enabled={enabled} />)}
         </section>
+        {missingFirmware(m).length > 0 && (
+          <div className="chat-notice"><Codicon name="info" />
+            <span>No {missingFirmware(m).join(', ').toUpperCase()} is set: workspaces ask for one, or set it in Settings ({(m.console.firmware ?? []).filter(f => f.setting).map(f => f.setting).join(', ')}).</span>
+          </div>
+        )}
 
         <section className="account-card">
           <header><Codicon name="game" /><h2>Console</h2></header>
@@ -200,7 +281,11 @@ export function activatePacks(): void {
       },
       'console.emulatorPaths': {
         type: 'object', default: {}, order: 2,
-        description: 'Where each emulator is on this machine, by the id its pack gives it: {"px86": "C:\\\\PX86\\\\PX86.exe"}. Set with Use Existing… in the Consoles view. Workspaces start it as ${emulator:<id>}.',
+        description: 'Where each emulator is on this machine, by the id its pack gives it: {"px86": "C:\\\\PX86\\\\PX86.exe"}. Set with Install or Use Existing… in the Consoles view. Workspaces start it as ${emulator:<id>}.',
+      },
+      [CATALOGS_SETTING]: {
+        type: 'array', items: { type: 'string' }, default: [], order: 3,
+        description: 'More emulator catalogs (catalog.json files or https URLs) after the one shipped with Studio; a later entry replaces an earlier one with the same id, so a team can point at its own builds. See docs/console-packs.md.',
       },
     },
   });
@@ -210,12 +295,21 @@ export function activatePacks(): void {
     render: () => <ConsolesView />,
     actions: [
       { command: 'packs.installFromFolder', icon: 'folder-opened', title: 'Install from Folder…' },
+      { command: 'packs.checkForUpdates', icon: 'sync', title: 'Check for Emulator Updates' },
       { command: 'packs.refresh', icon: 'refresh', title: 'Refresh' },
     ],
   });
+  registerCommand({
+    id: 'packs.checkForUpdates', title: 'Check for Emulator Updates', category: 'Consoles',
+    run: async () => {
+      await refreshCatalog(true);
+      const updates = catalog().filter(e => e.update);
+      info(updates.length ? `Updates: ${updates.map(e => `${e.name} ${e.available?.version}`).join(', ')}.` : 'Every installed emulator is up to date.');
+    },
+  });
   registerEditorType({ typeId: PACK_EDITOR, render: input => <PackDetails id={input.resource.replace(/^pack:/, '')} /> });
 
-  registerCommand({ id: 'packs.refresh', title: 'Refresh Console Packs', category: 'Consoles', run: refreshPacks });
+  registerCommand({ id: 'packs.refresh', title: 'Refresh Console Packs', category: 'Consoles', run: () => Promise.all([refreshPacks(), refreshCatalog()]) });
   registerCommand({
     id: 'packs.installFromFolder', title: 'Install Console Pack from Folder…', category: 'Consoles',
     run: async () => {

@@ -1,8 +1,9 @@
 // Accounts: the logins the chat can use, as one screen. Claude Code's own sign-in (your Claude subscription, used
-// by Claude Code on this machine), an Anthropic API key (kept by the local server, shown masked), and ChatGPT
-// through OpenAI's Codex CLI once its engine is added.
+// by Claude Code on this machine), an Anthropic API key (kept by the local server, shown masked), ChatGPT
+// through OpenAI's Codex CLI once its engine is added, and GitHub for installing emulators from private releases.
 
 import { useEffect, useState } from 'react';
+import { githubAccount, setGithubToken, type GithubAccount } from '../packs/emulatorService';
 import { Codicon } from '../../base/Codicon';
 import { registerCommand } from '../../platform/commands';
 import { getSetting, updateSetting } from '../../platform/configuration';
@@ -134,6 +135,8 @@ function AccountsEditor() {
           )}
         </section>
 
+        <GithubCard />
+
         <section className="account-card">
           <header><Codicon name="comment-discussion" /><h2>ChatGPT</h2></header>
           <p>{codex.installed ? 'OpenAI\'s Codex CLI is installed.' : 'OpenAI\'s Codex CLI is not installed.'}{' '}
@@ -141,6 +144,48 @@ function AccountsEditor() {
         </section>
       </div>
     </div>
+  );
+}
+
+/** GitHub, for emulators whose releases are private (PX86): a token saved here, else the GitHub CLI's sign-in. */
+function GithubCard() {
+  const [account, setAccount] = useState<GithubAccount | null>(null);
+  const [token, setToken] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => { void githubAccount().then(setAccount, () => setAccount(null)); }, []);
+  const save = async (value: string | null) => {
+    setProblem(null);
+    try { setAccount(await setGithubToken(value)); setToken(''); } catch (err) { setProblem((err as Error).message); }
+  };
+  return (
+    <section className="account-card">
+      <header><Codicon name="github" /><h2>GitHub</h2></header>
+      <p className="muted">For installing emulators whose releases are private (PX86). Only used to read releases from GitHub.</p>
+      {!account ? <p className="muted">Checking…</p> : (
+        <>
+          <p>
+            {account.source === 'token' && <>A saved token{account.login ? <>, signed in as <strong>{account.login}</strong></> : ' (GitHub did not accept it)'}.</>}
+            {account.source === 'gh' && <>The GitHub CLI&apos;s sign-in{account.login ? <>: <strong>{account.login}</strong></> : ''}. Save a token to use another account.</>}
+            {account.source === 'none' && 'Not signed in: public releases still install. Sign in with the GitHub CLI (gh auth login), or save a token with read access to the repositories.'}
+          </p>
+          {account.source === 'token' ? (
+            <div className="account-buttons">
+              <code className="account-key">{account.masked}</code>
+              <button className="button secondary" onClick={async () => {
+                if (await confirm('Remove the GitHub token?', 'It is deleted from this machine.', 'Remove')) { await save(null); }
+              }}>Remove</button>
+            </div>
+          ) : (
+            <div className="account-buttons">
+              <input className="input account-key-input" type="password" placeholder="github_pat_… or ghp_…" value={token} autoComplete="off"
+                onChange={e => setToken(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && token) { void save(token); } }} aria-label="GitHub token" />
+              <button className="button" disabled={!token} onClick={() => void save(token)}>Save Token</button>
+            </div>
+          )}
+          {problem && <p className="run-error">{problem}</p>}
+        </>
+      )}
+    </section>
   );
 }
 

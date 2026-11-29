@@ -18,6 +18,7 @@ import {
   workspaceExtension, workspaceLaunch, writeWorkspace, type ConsoleWorkspace,
 } from './consoleWorkspace';
 import { LAYOUT_EDITORS } from './workspaceEditor';
+import { catalog, catalogEntry, detectEmulator, installEmulator, refreshCatalog } from '../packs/emulatorService';
 
 async function exists(path: string): Promise<boolean> {
   return fs.stat(path).then(() => true, () => false);
@@ -86,6 +87,7 @@ export async function startWorkspace(path: string): Promise<TargetStatus | undef
   const { workspace, problems } = await readWorkspace(path);
   if (!workspace) { showError(`${path}: ${problems.join(' ')}`); return undefined; }
   setActiveWorkspace(path, workspace);
+  if (!(await ensureEmulator(workspace))) { return undefined; }
   const next = await launch(workspaceLaunch(path, workspace));
   if (next.state !== 'connected') { return next; }
   // The description (its storage slots) is fetched when the connection comes up; wait for it here.
@@ -96,6 +98,47 @@ export async function startWorkspace(path: string): Promise<TargetStatus | undef
     if (editor) { await executeCommand(editor.command); }
   }
   return next;
+}
+
+/**
+ * A workspace's console needs its pack, and its emulator needs to be on this machine: offers to enable, install or
+ * point at it. False when the user left it unresolved.
+ */
+async function ensureEmulator(workspace: ConsoleWorkspace): Promise<boolean> {
+  const info_ = consoleInfo(workspace.console);
+  if (!info_) {
+    const choice = await showQuickPick([{ label: 'Show Consoles', data: 'show' }],
+      `No enabled pack is for "${workspace.console}". Enable or install its pack, then start again.`);
+    if (choice) { await executeCommand('workbench.view.consoles'); }
+    return false;
+  }
+  const id = workspace.emulator.id;
+  if (!id || emulatorPath(id)) { return true; }
+  const spec = info_.emulators.find(e => e.id === id);
+  if (!spec) { return true; }
+  const found = await detectEmulator(id, spec.programs ?? []);
+  if (!catalog().length) { await refreshCatalog(); }
+  const entry = catalogEntry(id);
+  const choices = [
+    ...found.map(f => ({ label: `Use ${f}`, description: 'found on this machine', data: { use: f } })),
+    ...(entry?.available ? [{ label: `Install ${spec.name}`, description: entry.available?.version ?? '', data: { install: true } }] : []),
+    { label: 'Use Existing…', description: `point at ${spec.programs?.join(' or ') ?? 'its program'}`, data: { pick: true } },
+  ];
+  const picked = await showQuickPick(choices, `${spec.name} is not set up on this machine.`);
+  if (!picked) { return false; }
+  const d = picked.data as { use?: string; install?: boolean; pick?: boolean };
+  if (d.use) { await setEmulatorPath(id, d.use); return true; }
+  if (d.install) {
+    try {
+      const installed = await installEmulator(id);
+      info(`Installed ${spec.name} ${installed.version}.`);
+      return true;
+    } catch (err) { showError(`Installing ${spec.name}: ${(err as Error).message}`); return false; }
+  }
+  const program = await showFileDialog({ title: `Where is ${spec.name}?`, filters: [{ label: 'Programs', extensions: ['exe'] }], key: `emulator:${id}` });
+  if (!program) { return false; }
+  await setEmulatorPath(id, program);
+  return true;
 }
 
 /** Inserts the workspace's media into their slots (creating cards that do not exist yet). */
