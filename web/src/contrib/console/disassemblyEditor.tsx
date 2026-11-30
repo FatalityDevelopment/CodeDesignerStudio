@@ -13,11 +13,13 @@ import { showContextMenu } from '../../platform/contextMenu';
 import { error as showError, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
 import { CdpError, cdp, description, hasCapability, paused, pauseCount, status } from './consoleService';
-import { asciiOf, breakpoints, parseAddress, refreshBreakpoints, refreshRegisters, toggleBreakpoint } from './debugModel';
+import { addWatchpoint, asciiOf, breakpoints, parseAddress, refreshBreakpoints, refreshRegisters, removeBreakpoint, toggleBreakpoint } from './debugModel';
+import { SEARCH_MODES, searchRange, type SearchMode } from './disasmSearch';
+import { runSearch, type SearchState } from './disasmSearchRun';
 import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelText } from './labels';
 import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
-import { BreakpointsView, CallStackTable, ModulesTable, RegisterPane, ThreadsTable, registerBytes } from './debugViews';
+import { BreakpointsView, CallStackTable, ModulesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
 import { showMemory } from './memoryEditor';
 
 export const DISASSEMBLY = 'console.disassembly';
@@ -89,6 +91,17 @@ function Disassembly() {
   const host = useRef<HTMLDivElement>(null);
   // Loads in flight: only the latest one's reply is shown (replies can arrive out of order).
   const loads = useRef(0);
+  // Search (Code Designer's search panel): its bar, mode and text, what it found, and the match shown.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchMode, setSearchMode] = useState<SearchMode>(() => stored('searchMode', 'text'));
+  const [searchQuery, setSearchQuery] = useState('');
+  const [search, setSearch] = useState<SearchState | null>(null);
+  const [searchScope, setSearchScope] = useState('');
+  const [searchAt, setSearchAt] = useState<number | null>(null);
+  // What the results are for ("ee|text|jal"), so Enter steps through them until the search changes.
+  const searchKey = useRef('');
+  const cancelSearch = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelSearch.current?.(), []);
   const p = paused();
   const pauses = pauseCount();
   const pc = cpu ? (pcSet?.pauses === pauses ? pcSet.address : p?.pcs[cpu.id]) : undefined;
@@ -221,6 +234,84 @@ function Disassembly() {
 
   const toggle = (key: string, value: boolean, set: (v: boolean) => void) => { set(value); store(key, value ? 'on' : 'off'); };
 
+  // Instructions are this many bytes (a match inside one selects it).
+  const instructionSize = (lines[0] && fromBase64(lines[0].bytes).length) || 4;
+  const matches = search?.matches ?? [];
+  // Whether a match falls in [address, address + size): the first match at or above it, by binary search.
+  const hasMatch = (address: number, size: number) => {
+    let lo = 0;
+    let hi = matches.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (matches[mid] < address) { lo = mid + 1; } else { hi = mid; } }
+    return lo < matches.length && matches[lo] < address + size;
+  };
+  const watchAt = (address: number) => breakpoints().find(b => b.kind !== 'BREAKPOINT_KIND_EXECUTE' && b.cpu === cpu.id && b.address.address === address);
+
+  const showMatch = (address: number) => {
+    const at = address - (address % instructionSize);
+    setSearchAt(address);
+    setFollow(false);
+    setSelected(at);
+    void load(at, 3);
+  };
+
+  const startSearch = () => {
+    cancelSearch.current?.();
+    searchKey.current = `${cpu.id}|${searchMode}|${searchQuery}`;
+    setSearchAt(null);
+    const range = searchRange(d, cpu.code_space, focus ?? 0);
+    if (!range) {
+      setSearch({ matches: [], progress: 1, done: true, error: 'Nothing here can be searched: go to code or RAM first.' });
+      return;
+    }
+    setSearchScope(range.name);
+    // The first match from where the listing is, once one is known (wrapping to the first when none is below).
+    const from = focus ?? range.start;
+    let shown = false;
+    cancelSearch.current = runSearch({
+      cpu: cpu.id, space: cpu.code_space, range, mode: searchMode, query: searchQuery, instructionSize,
+      label: a => labelAt(cpu.code_space, labelKey(a))?.name ?? '',
+      comment: i => (i.target !== null && i.target !== undefined ? targetName(i.target) ?? '' : ''),
+    }, state => {
+      setSearch(state);
+      if (shown || !state.matches.length) { return; }
+      const after = state.matches.find(m => m >= from);
+      if (after === undefined && !state.done) { return; }
+      shown = true;
+      showMatch(after ?? state.matches[0]);
+    });
+  };
+
+  /** The next (1) or previous (-1) match, starting the search when it changed. */
+  const stepMatch = (direction: 1 | -1) => {
+    if (searchKey.current !== `${cpu.id}|${searchMode}|${searchQuery}` || !search) { startSearch(); return; }
+    if (!matches.length) { return; }
+    const index = searchAt === null ? -1 : matches.indexOf(searchAt);
+    const next = index < 0
+      ? (direction > 0 ? matches.findIndex(m => m > (focus ?? 0)) : matches.length - 1)
+      : (index + direction + matches.length) % matches.length;
+    showMatch(matches[next < 0 ? 0 : next]);
+  };
+
+  const closeSearch = () => {
+    cancelSearch.current?.();
+    cancelSearch.current = null;
+    searchKey.current = '';
+    setSearch(null);
+    setSearchAt(null);
+    setSearchOpen(false);
+    host.current?.focus();
+  };
+
+  const searchStatus = (() => {
+    if (!search) { return ''; }
+    if (search.error) { return search.error; }
+    const n = `${matches.length}${search.truncated ? '+' : ''}`;
+    if (!search.done) { return `Searching ${searchScope}… ${Math.round(search.progress * 100)}%${matches.length ? ` · ${n} found` : ''}`; }
+    if (!matches.length) { return `No results in ${searchScope}`; }
+    const index = searchAt === null ? -1 : matches.indexOf(searchAt);
+    return `${index < 0 ? '–' : index + 1} of ${n} in ${searchScope}`;
+  })();
+
   return (
     <div className="disasm cd">
       <div className="cd-toolbar">
@@ -237,6 +328,9 @@ function Disassembly() {
         </button>
         <button className={`cd-tool${panel === 'goto' ? ' active' : ''}`} title="Go to an address" onClick={() => { setPanel(panel === 'goto' ? null : 'goto'); setPanelText(''); }}>
           <Codicon name="arrow-right" /><span>Go To</span>
+        </button>
+        <button className={`cd-tool${searchOpen ? ' active' : ''}`} title="Search the listing and memory (Ctrl+F)" onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>
+          <Codicon name="search" /><span>Search</span>
         </button>
         {p && (
           <button className={`cd-tool${panel === 'setpc' ? ' active' : ''}`} title="Move the program counter" disabled={!canSetPc}
@@ -271,6 +365,30 @@ function Disassembly() {
           <button className="action" title="Close" onClick={() => setPanel(null)}><Codicon name="close" /></button>
         </div>
       )}
+      {searchOpen && (
+        <div className="cd-search">
+          <div className="cd-search-input">
+            <input className={`input${search?.error ? ' error' : ''}`} autoFocus spellCheck={false} value={searchQuery}
+              placeholder={SEARCH_MODES.find(m => m.id === searchMode)!.placeholder}
+              onChange={e => setSearchQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') { e.preventDefault(); stepMatch(e.shiftKey ? -1 : 1); }
+                else if (e.key === 'Escape') { closeSearch(); }
+              }} />
+            {searchQuery && <button className="cd-search-clear" title="Clear" onClick={() => { setSearchQuery(''); cancelSearch.current?.(); setSearch(null); setSearchAt(null); }}><Codicon name="close" /></button>}
+          </div>
+          <div className="cd-search-modes">
+            {SEARCH_MODES.map(m => (
+              <button key={m.id} className={`cd-search-mode${m.id === searchMode ? ' active' : ''}`} title={m.title}
+                onClick={() => { setSearchMode(m.id); store('searchMode', m.id); }}>{m.label}</button>
+            ))}
+          </div>
+          <button className="cd-tool" title="Previous match (Shift+Enter)" disabled={!matches.length} onClick={() => stepMatch(-1)}><Codicon name="chevron-up" /></button>
+          <button className="cd-tool" title="Next match (Enter)" disabled={!searchQuery} onClick={() => stepMatch(1)}><Codicon name="chevron-down" /></button>
+          <span className={`cd-search-status${search?.error ? ' error' : ''}`} title={searchStatus}>{searchStatus}</span>
+          <button className="action" title="Close (Escape)" onClick={closeSearch}><Codicon name="close" /></button>
+        </div>
+      )}
       {focus !== undefined && <HexStrip space={cpu.code_space} address={focus} length={focusLength} digits={digits} refresh={pauses} />}
       {problem && <div className="disasm-problem">{problem}</div>}
       <div className="cd-body">
@@ -280,6 +398,9 @@ function Disassembly() {
             const keys: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: rows - 2, PageUp: -(rows - 2) };
             if (keys[e.key]) { e.preventDefault(); scrollBy(keys[e.key]); }
             if (e.key === 'F9' && selected !== null) { e.preventDefault(); void toggleBreakpoint(cpu, selected); }
+            if (e.key === 'f' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); setSearchOpen(true); }
+            if (e.key === 'F3') { e.preventDefault(); stepMatch(e.shiftKey ? -1 : 1); }
+            if (e.key === 'Escape' && searchOpen) { closeSearch(); }
             if (e.key === 'Enter' && selected !== null) {
               const line = lines.find(l => l.address === selected);
               if (line?.target !== null && line?.target !== undefined) { e.preventDefault(); go(line.target); }
@@ -298,15 +419,21 @@ function Disassembly() {
             const name = hasTarget ? targetName(line.target!) : undefined;
             const branch = line.flow === 'INSTRUCTION_FLOW_BRANCH' && hasTarget;
             const comment = line.hint || (name ? `→ ${name}` : '');
+            const match = hasMatch(line.address, size);
+            const isCurrentMatch = searchAt !== null && searchAt >= line.address && searchAt < line.address + size;
+            const watch = watchAt(line.address);
             return (
               <div key={line.address}
-                className={`cd-row${current ? ' current' : ''}${selected === line.address ? ' selected' : ''}${mark ? ' breakpoint' : ''}${line.in_delay_slot ? ' delay' : ''}${isTarget ? ' branch-target' : ''}${onPath ? ' branch-path' : ''}`}
+                className={`cd-row${current ? ' current' : ''}${selected === line.address ? ' selected' : ''}${mark ? ' breakpoint' : ''}${line.in_delay_slot ? ' delay' : ''}${isTarget ? ' branch-target' : ''}${onPath ? ' branch-path' : ''}${match ? ' search-match' : ''}${isCurrentMatch ? ' search-current' : ''}${watch ? ' watched' : ''}`}
                 onClick={() => setSelected(line.address)}
                 onDoubleClick={() => { if (hasTarget) { go(line.target!); } }}
                 onContextMenu={e => showContextMenu(e, [
                   { label: mark ? 'Remove Breakpoint' : 'Set Breakpoint', keybinding: 'F9', run: () => void toggleBreakpoint(cpu, line.address) },
                   { label: 'Run to Here', disabled: !p || !hasCapability('execution.run-to', cpu.id), run: () => void runTo(line.address) },
                   { label: 'Set PC Here', disabled: !canSetPc, run: () => void setPc(line.address) },
+                  watch
+                    ? { label: 'Remove Watch', run: () => void removeBreakpoint(watch.id) }
+                    : { label: 'Add Watch', disabled: !hasCapability('breakpoints.memory', cpu.id), run: () => void addWatchpoint(cpu, cpu.code_space, line.address, size, 'ACCESS') },
                   null,
                   { label: 'Go to Target Address', disabled: !hasTarget, run: () => go(line.target!) },
                   { label: 'Show in Memory', run: () => showMemory(cpu.code_space, line.address) },
@@ -397,7 +524,7 @@ function HexStrip({ space, address, length, digits, refresh }: { space: string; 
   );
 }
 
-/** Call stack, threads, breakpoints and modules under the listing, as Code Designer's bottom panel. */
+/** Call stack, threads, breakpoints, watches and modules under the listing, as Code Designer's bottom panel. */
 function DebugTools({ cpu }: { cpu: Cpu }) {
   const [tab, setTab] = useState<string>(() => stored('tab', 'breakpoints'));
   // The thread whose calls Call Stack shows (picked in Threads); none for the CPU as it is now.
@@ -406,7 +533,8 @@ function DebugTools({ cpu }: { cpu: Cpu }) {
   const tabs = [
     ...(hasCapability('call-stack', cpu.id) ? [{ id: 'callstack', name: 'Call Stack', count: 0 }] : []),
     ...(hasCapability('threads', cpu.id) ? [{ id: 'threads', name: 'Threads', count: 0 }] : []),
-    { id: 'breakpoints', name: 'Breakpoints', count: breakpoints().length },
+    { id: 'breakpoints', name: 'Breakpoints', count: breakpoints().filter(b => b.kind === 'BREAKPOINT_KIND_EXECUTE').length },
+    ...(hasCapability('breakpoints.memory', cpu.id) ? [{ id: 'watches', name: 'Watches', count: breakpoints().filter(b => b.kind !== 'BREAKPOINT_KIND_EXECUTE').length }] : []),
     ...(hasCapability('modules') ? [{ id: 'modules', name: 'Modules', count: 0 }] : []),
   ];
   const current = tabs.find(t => t.id === tab) ?? tabs.find(t => t.id === 'breakpoints')!;
@@ -425,7 +553,8 @@ function DebugTools({ cpu }: { cpu: Cpu }) {
       <div className="cd-tools-body">
         {current.id === 'callstack' ? <CallStackTable cpu={cpu} thread={thread} onClear={() => setThread(null)} refresh={refresh} />
           : current.id === 'threads' ? <ThreadsTable cpu={cpu} selected={thread} onSelect={setThread} refresh={refresh} />
-            : current.id === 'modules' ? <ModulesTable /> : <BreakpointsView />}
+            : current.id === 'watches' ? <WatchesTable />
+              : current.id === 'modules' ? <ModulesTable /> : <BreakpointsView only="execute" />}
       </div>
     </div>
   );
