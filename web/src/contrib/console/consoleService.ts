@@ -101,6 +101,13 @@ export async function refreshDescription(): Promise<void> {
 }
 
 let modulesTimer: ReturnType<typeof setTimeout> | undefined;
+/** Every module listed this session, by id: names for trace records made in modules since unloaded. */
+const seenModules = new Map<string, string>();
+
+/** A module's name by its id, while it is loaded or after it unloads (when it was listed while loaded). */
+export function moduleName(id: string): string | undefined {
+  return seenModules.get(id);
+}
 
 /** Reads the module list again (soon, once, when several modules load together). */
 export function refreshModules(delay = 0): Promise<void> {
@@ -108,7 +115,11 @@ export function refreshModules(delay = 0): Promise<void> {
   return new Promise(done => {
     modulesTimer = setTimeout(async () => {
       if (!hasCapability('modules')) { modules.set([]); done(); return; }
-      try { modules.set((await cdp<{ modules: Module[] }>('Modules', 'List', {})).modules); }
+      try {
+        const list = (await cdp<{ modules: Module[] }>('Modules', 'List', {})).modules;
+        for (const m of list) { seenModules.set(m.id, m.name); }
+        modules.set(list);
+      }
       catch (err) { appendToChannel(OUTPUT_CHANNEL, `Modules.List failed: ${(err as Error).message}`); }
       done();
     }, delay);

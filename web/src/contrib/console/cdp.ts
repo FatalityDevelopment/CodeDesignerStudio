@@ -135,6 +135,10 @@ export interface TraceRecord {
   cpu: string;
   pc: number;
   access?: { address?: Address | null; length: number; write: boolean; value?: Value | null } | null;
+  /** The module (a Modules.List id) the code was in when it ran, which may have unloaded since; empty outside one. */
+  module?: string;
+  /** `pc`'s offset into that module's text. */
+  module_offset?: number;
 }
 
 export interface Instruction {

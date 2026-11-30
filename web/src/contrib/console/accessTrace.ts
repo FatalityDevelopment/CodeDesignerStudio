@@ -4,10 +4,10 @@
 // register it touched) and the labels (the function the instruction is in).
 
 import { signal } from '../../base/signals';
-import { cdp, cdpCollect, hasCapability, modules } from './consoleService';
+import { cdp, cdpCollect, hasCapability, moduleName, modules } from './consoleService';
 import { fromBase64, hex, type TargetDescription, type TraceRecord } from './cdp';
 import { registerAt } from './hardwareMap';
-import { labelAddress, labelNear, labelText } from './labels';
+import { labelAddress, labelNear, labelText, moduleLabelNear } from './labels';
 
 export interface TraceRange { space: string; address: number; length: number; name: string }
 
@@ -22,8 +22,8 @@ export interface TraceRun {
   /** The loaded modules when it started, to tell whether they changed while it ran. */
   modulesAtStart?: string;
   /**
-   * Modules loaded or unloaded while it ran: functions are named from the code loaded now, so records from before
-   * may name the wrong one.
+   * Modules loaded or unloaded while it ran: records the emulator gave no module for (a module still starting, the
+   * IOP rebooting, an emulator that does not say) are named from the code loaded now, which may not be what ran.
    */
   modulesChanged?: boolean;
 }
@@ -103,12 +103,26 @@ export interface DecodedAccess {
   value: string;
 }
 
+/** A record named from the code loaded now, after modules changed: it may name code that was not there then. */
+export function namedFromNow(run: TraceRun, r: TraceRecord): boolean {
+  return !!run.modulesChanged && r.cpu === 'iop' && !r.module;
+}
+
 /** A record decoded for display. */
 export function decodeAccess(d: TargetDescription | null, r: TraceRecord): DecodedAccess | undefined {
   const a = r.access;
   if (!a?.address) { return undefined; }
   const cpu = d?.cpus.find(c => c.id === r.cpu);
-  const near = cpu && d ? labelNear(cpu.code_space, labelAddress(d, cpu.code_space, r.pc)) : undefined;
+  const pc = cpu && d ? labelAddress(d, cpu.code_space, r.pc) : r.pc;
+  let where: string | undefined;
+  if (r.module) {
+    // Named from the module that ran, as it was then: an IOP reboot may have put other code at this address since.
+    const near = moduleLabelNear(r.module, pc);
+    where = near ? labelText(near) : `${moduleName(r.module) ?? r.module}+0x${(r.module_offset ?? 0).toString(16)}`;
+  } else {
+    const near = cpu ? labelNear(cpu.code_space, pc) : undefined;
+    where = near && labelText(near);
+  }
   const space = d?.spaces.find(s => s.id === a.address!.space);
   const hit = space ? registerAt(space.regions, a.address.address) : undefined;
   const offset = hit ? a.address.address - hit.register.address : 0;
@@ -116,7 +130,7 @@ export function decodeAccess(d: TargetDescription | null, r: TraceRecord): Decod
   let value = '';
   for (let i = bytes.length - 1; i >= 0; i--) { value += bytes[i].toString(16).padStart(2, '0'); }
   return {
-    cpu: r.cpu, pc: r.pc, where: near && labelText(near), write: a.write, space: a.address.space,
+    cpu: r.cpu, pc: r.pc, where, write: a.write, space: a.address.space,
     address: a.address.address, register: hit && (offset ? `${hit.register.name}+${offset}` : hit.register.name),
     length: a.length, value,
   };

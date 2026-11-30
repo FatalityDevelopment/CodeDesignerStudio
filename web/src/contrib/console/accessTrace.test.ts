@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Region, TargetDescription } from './cdp';
-import { decodeAccess, parseTraceRange } from './accessTrace';
+import { decodeAccess, namedFromNow, parseTraceRange } from './accessTrace';
 import { createLabelSet } from './labels';
 
 const cdvd: Region = {
@@ -37,5 +37,29 @@ describe('access traces', () => {
     const inside = decodeAccess(d, { index: 4, frame: 0, cpu: 'iop', pc: 0, access: { address: { space: 'iop', address: 0x1f402017 }, length: 1, write: false } });
     expect(inside?.register).toBeUndefined();
     labels.dispose();
+  });
+
+  it('name records from the module that ran, after it unloaded', () => {
+    const labels = createLabelSet('t', 'modules', 'test');
+    // Before the IOP reboots, cdvdman's code is at 0x2d000; after, another module's is.
+    labels.update([{ space: 'iop-ram', address: 0x2d000, name: 'sceCdApplySCmd', module: 'iop:cdvdman@0x2d000' }]);
+    labels.update([{ space: 'iop-ram', address: 0x2d000, name: 'modload_14', module: 'iop:modload@0x2d000' }]);
+    const at = (module: string | undefined, module_offset = 0) => decodeAccess(d, {
+      index: 0, frame: 0, cpu: 'iop', pc: 0x2d040, module, module_offset,
+      access: { address: { space: 'iop', address: 0x1f402016 }, length: 1, write: true },
+    })?.where;
+    expect(at('iop:cdvdman@0x2d000')).toBe('sceCdApplySCmd+0x40');
+    expect(at(undefined)).toBe('modload_14+0x40');
+    expect(at('iop:sifman@0x1000', 0x40), 'a module never scanned: its id and offset').toBe('iop:sifman@0x1000+0x40');
+    labels.dispose();
+    expect(at('iop:cdvdman@0x2d000', 0x40), 'gone with its set').toBe('iop:cdvdman@0x2d000+0x40');
+  });
+
+  it('flag records no module claims once modules changed', () => {
+    const record = (module?: string) => ({ index: 0, frame: 0, cpu: 'iop', pc: 0x2d040, module });
+    const run = { running: false, records: [], modulesChanged: true };
+    expect(namedFromNow(run, record())).toBe(true);
+    expect(namedFromNow(run, record('iop:cdvdman@0x2d000'))).toBe(false);
+    expect(namedFromNow({ ...run, modulesChanged: false }, record()), 'the code loaded now is what ran').toBe(false);
   });
 });
