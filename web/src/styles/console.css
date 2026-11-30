@@ -81,6 +81,9 @@ select.cd-tool { padding: 0 4px; }
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--vscode-editor-foreground, #d4d4d4) 22%, transparent); }
 .cd-row.branch-target { background: color-mix(in srgb, var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.08)) 72%, #3a3d41);
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--vscode-editor-foreground, #d4d4d4) 36%, transparent); }
+.cd-row.search-match { background: #613214; }
+.cd-row.search-current { background: #4e3c1e; box-shadow: inset 3px 0 0 #d7ba7d; }
+.cd-row.watched .cd-addr { text-decoration: underline dotted #4fc1ff; }
 .cd-row.breakpoint { background: #3a1414; }
 .cd-row.current { background: #4a3800; }
 .cd-row.selected { background: var(--vscode-editor-selectionBackground, #264f78); }
@@ -149,7 +152,25 @@ select.cd-tool { padding: 0 4px; }
 .cd-thread-state.running { color: #89d185; }
 .cd-thread-state.waiting, .cd-thread-state.waiting_suspended { color: #d7ba7d; }
 .cd-thread-state.suspended, .cd-thread-state.dormant { color: var(--vscode-descriptionForeground); }
-.cd-tools-note { padding: 3px 10px; font-size: 11px; color: var(--vscode-descriptionForeground); }
+.cd-table tr.disabled td { opacity: 0.55; }
+.cd-search { display: flex; align-items: center; gap: 8px; margin: 6px 8px 2px; padding: 6px 10px; border: 1px solid var(--vscode-panel-border, #3e3e42);
+  border-radius: 8px; background: color-mix(in srgb, var(--vscode-editor-background) 88%, white 12%); }
+.cd-search > * { flex-shrink: 0; }
+.cd-search-input { position: relative; flex: 1 1 240px !important; min-width: 120px; max-width: 400px; }
+.cd-search-input .input { width: 100%; height: 24px; box-sizing: border-box; border-radius: 6px; padding-right: 24px; font-family: var(--vscode-editor-font-family); }
+.cd-search-input .input.error { border-color: #f48771; }
+.cd-search-clear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 0; }
+.cd-search-clear:hover { color: var(--vscode-foreground); }
+.cd-search-modes { display: flex; gap: 4px; }
+.cd-search-mode { height: 22px; min-width: 28px; padding: 0 6px; border-radius: 5px; border: 1px solid var(--vscode-panel-border, #3e3e42);
+  background: color-mix(in srgb, var(--vscode-editor-background) 80%, white 20%); color: var(--vscode-input-foreground, #ccc);
+  font-family: var(--vscode-editor-font-family); font-size: 11.5px; cursor: pointer; }
+.cd-search-mode:hover { background: color-mix(in srgb, var(--vscode-editor-background) 66%, white 34%); }
+.cd-search-mode.active { background: #0e639c; border-color: #1177bb; color: #fff; }
+.cd-search-status { flex: 1 1 0 !important; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px;
+  color: var(--vscode-descriptionForeground); }
+.cd-search-status.error { color: #f48771; }
+.cd-tools-note {padding: 3px 10px; font-size: 11px; color: var(--vscode-descriptionForeground); }
 .cd-tabs .action { background: none; border: none; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 0 4px; }
 .cd-tabs .action:hover { color: var(--vscode-foreground); }
 

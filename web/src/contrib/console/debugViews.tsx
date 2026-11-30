@@ -286,8 +286,48 @@ export function CallStackTable({ cpu, thread, onClear, refresh }: { cpu: Cpu; th
   );
 }
 
-export function BreakpointsView() {
-  const list = breakpoints();
+/** Breakpoints and watchpoints, or only one of the two (`only`). */
+/** Memory watchpoints, as Code Designer's Watches tab: where, which accesses, hits; click one to show its memory. */
+export function WatchesTable() {
+  const d = description();
+  const pauses = pauseCount();
+  const list = breakpoints().filter(b => b.kind !== 'BREAKPOINT_KIND_EXECUTE');
+  useEffect(() => { void refreshBreakpoints(); }, [pauses]);
+  if (!list.length) {
+    return <div className="run-empty"><p>No watches. Right-click an instruction and Add Watch, or right-click memory to break on reads and writes.</p></div>;
+  }
+  return (
+    <>
+      <div className="cd-tools-note">
+        <button className="link-button" onClick={() => void Promise.all(list.map(b => removeBreakpoint(b.id)))}>Clear all</button>
+      </div>
+      <table className="cd-table">
+        <thead><tr><th /><th>CPU</th><th>Range</th><th>Condition</th><th className="num">Hits</th><th /></tr></thead>
+        <tbody>
+          {list.map(b => {
+            const cpu = d?.cpus.find(c => c.id === b.cpu);
+            const digits = Math.max(4, Math.ceil((cpu?.address_bits ?? 32) / 4));
+            const end = b.address.address + Math.max(1, b.length);
+            const kind = b.kind.replace('BREAKPOINT_KIND_', '').toLowerCase();
+            return (
+              <tr key={b.id} className={b.enabled ? '' : 'disabled'} onClick={() => showMemory(b.address.space, b.address.address)} title="Show this memory">
+                <td><input type="checkbox" checked={b.enabled} onClick={e => e.stopPropagation()} onChange={e => void setBreakpointEnabled(b.id, e.target.checked)} aria-label="Enabled" /></td>
+                <td>{b.cpu}</td>
+                <td className="cd-table-address">0x{hex(b.address.address, digits).toUpperCase()}–0x{hex(end, digits).toUpperCase()}</td>
+                <td>{kind === 'access' ? 'read/write' : kind}{b.condition ? ` if ${b.condition}` : ''}</td>
+                <td className="num">{b.hits}</td>
+                <td><button className="action" title="Remove" onClick={e => { e.stopPropagation(); void removeBreakpoint(b.id); }}><Codicon name="trash" /></button></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+export function BreakpointsView({ only }: { only?: 'execute' | 'memory' } = {}) {
+  const list = breakpoints().filter(b => !only || (b.kind === 'BREAKPOINT_KIND_EXECUTE') === (only === 'execute'));
   const connected = status().state === 'connected';
   const d = description();
   const pauses = pauseCount();
