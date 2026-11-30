@@ -16,7 +16,7 @@ import { CdpError, cdp, description, hasCapability, paused, pauseCount, status }
 import { asciiOf, breakpoints, parseAddress, refreshBreakpoints, refreshRegisters, toggleBreakpoint } from './debugModel';
 import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelText } from './labels';
-import { branchDistance, commentTokens, operandTokens, type Token } from './disasmText';
+import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
 import { BreakpointsView, ModulesTable, RegisterPane, registerBytes } from './debugViews';
 import { showMemory } from './memoryEditor';
 
@@ -214,7 +214,8 @@ function Disassembly() {
   const digits = Math.max(4, Math.ceil(cpu.address_bits / 4));
   const focus = selected ?? pc ?? lines[0]?.address;
   const focusLength = lines.find(l => l.address === focus) ? fromBase64(lines.find(l => l.address === focus)!.bytes).length : 4;
-  const canSetPc = !!p && !!cpu.register_groups.flatMap(g => g.registers).find(r => r.id === pcRegister(cpu))?.writable;
+  const branchSpan = selectedBranch(lines.find(l => l.address === selected));
+  const canSetPc =!!p && !!cpu.register_groups.flatMap(g => g.registers).find(r => r.id === pcRegister(cpu))?.writable;
 
   const toggle = (key: string, value: boolean, set: (v: boolean) => void) => { set(value); store(key, value ? 'on' : 'off'); };
 
@@ -284,6 +285,9 @@ function Disassembly() {
             if ((e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft'))) { e.preventDefault(); back(); }
           }}>
           {shown.map(line => {
+            const span = branchSpan;
+            const onPath = span !== null && line.address > span.low && line.address < span.high;
+            const isTarget = span !== null && line.address === span.target && line.address !== selected;
             const mark = marks.get(line.address);
             const current = line.address === pc;
             const label = labelAt(cpu.code_space, labelKey(line.address));
@@ -294,7 +298,7 @@ function Disassembly() {
             const comment = line.hint || (name ? `→ ${name}` : '');
             return (
               <div key={line.address}
-                className={`cd-row${current ? ' current' : ''}${selected === line.address ? ' selected' : ''}${mark ? ' breakpoint' : ''}${line.in_delay_slot ? ' delay' : ''}`}
+                className={`cd-row${current ? ' current' : ''}${selected === line.address ? ' selected' : ''}${mark ? ' breakpoint' : ''}${line.in_delay_slot ? ' delay' : ''}${isTarget ? ' branch-target' : ''}${onPath ? ' branch-path' : ''}`}
                 onClick={() => setSelected(line.address)}
                 onDoubleClick={() => { if (hasTarget) { go(line.target!); } }}
                 onContextMenu={e => showContextMenu(e, [

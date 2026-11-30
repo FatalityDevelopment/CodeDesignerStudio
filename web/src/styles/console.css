@@ -77,6 +77,10 @@ select.cd-tool { padding: 0 4px; }
   align-items: center; height: 20px; line-height: 20px; padding-right: 8px; white-space: pre; cursor: default; }
 .cd-row > span { overflow: hidden; text-overflow: ellipsis; }
 .cd-row:hover { background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.05)); }
+.cd-row.branch-path { background: color-mix(in srgb, var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.08)) 46%, transparent);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--vscode-editor-foreground, #d4d4d4) 22%, transparent); }
+.cd-row.branch-target { background: color-mix(in srgb, var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.08)) 72%, #3a3d41);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--vscode-editor-foreground, #d4d4d4) 36%, transparent); }
 .cd-row.breakpoint { background: #3a1414; }
 .cd-row.current { background: #4a3800; }
 .cd-row.selected { background: var(--vscode-editor-selectionBackground, #264f78); }
