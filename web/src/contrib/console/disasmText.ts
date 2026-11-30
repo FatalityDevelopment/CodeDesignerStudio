@@ -69,3 +69,14 @@ export function groupedHex(hex: string): string {
   for (let end = upper.length; end > 0; end -= 8) { groups.unshift(upper.slice(Math.max(0, end - 8), end)); }
   return groups.join('_');
 }
+
+/** The span a selected branch covers, for marking its target and the rows it jumps over as Code Designer
+ *  does. Only conditional and PC-relative branches (`bne`, `bal`…) count; `j` and `jal` mark nothing. */
+export function selectedBranch(line: { address: number; flow: string; mnemonic: string; target?: number | null } | undefined):
+  { target: number; low: number; high: number } | null {
+  if (!line || line.target === null || line.target === undefined) { return null; }
+  const branch = line.flow === 'INSTRUCTION_FLOW_BRANCH'
+    || (line.flow === 'INSTRUCTION_FLOW_CALL' && line.mnemonic.toLowerCase().startsWith('b'));
+  if (!branch) { return null; }
+  return { target: line.target, low: Math.min(line.address, line.target), high: Math.max(line.address, line.target) };
+}

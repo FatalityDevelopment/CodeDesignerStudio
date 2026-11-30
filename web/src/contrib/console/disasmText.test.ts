@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchDistance, commentTokens, groupedHex, operandTokens } from './disasmText';
+import { branchDistance, commentTokens, groupedHex, operandTokens, selectedBranch } from './disasmText';
 
 describe('disassembly text', () => {
   it('colour operands by register role', () => {
@@ -34,5 +34,13 @@ describe('disassembly text', () => {
   it('group wide values as Code Designer does', () => {
     expect(groupedHex('0034c7c0')).toBe('0034C7C0');
     expect(groupedHex('78614d6b636f6e4b0000000000000000')).toBe('78614D6B_636F6E4B_00000000_00000000');
+  });
+  it('mark a selected branch target and the rows it jumps over, but not for a jump', () => {
+    const at = (flow: string, mnemonic: string, address: number, target: number) => ({ address, flow, mnemonic, target });
+    expect(selectedBranch(at('INSTRUCTION_FLOW_BRANCH', 'bne', 0x100, 0xf0))).toEqual({ target: 0xf0, low: 0xf0, high: 0x100 });
+    expect(selectedBranch(at('INSTRUCTION_FLOW_CALL', 'bal', 0x100, 0x120))).toEqual({ target: 0x120, low: 0x100, high: 0x120 });
+    expect(selectedBranch(at('INSTRUCTION_FLOW_JUMP', 'j', 0x100, 0x200))).toBeNull();
+    expect(selectedBranch(at('INSTRUCTION_FLOW_CALL', 'jal', 0x100, 0x200))).toBeNull();
+    expect(selectedBranch(undefined)).toBeNull();
   });
 });
