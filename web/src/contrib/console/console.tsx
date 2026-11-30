@@ -13,6 +13,7 @@ import { showFileDialog } from '../../platform/fileDialog';
 import { showInputBox, showQuickPick } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { updateLayout } from '../../workbench/layout';
+import { followSymbols, refreshSymbols } from './symbols';
 import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
 import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
@@ -220,6 +221,7 @@ export function activateConsole(): void {
       });
     },
   });
+  registerCommand({ id: 'console.refreshSymbols', title: 'Refresh Symbols', category: 'Run', enabled: () => hasCapability('symbols'), run: () => refreshSymbols() });
   registerCommand({ id: 'console.stop', title: 'Stop Emulator', category: 'Run', enabled: () => status().state !== 'idle', run: () => guarded('Stop', stop) });
   registerCommand({ id: 'console.pause', title: 'Pause', category: 'Run', enabled: () => status().state === 'connected' && !paused(), run: () => guarded('Pause', () => cdp('Execution', 'Pause')) });
   registerCommand({ id: 'console.resume', title: 'Continue', category: 'Run', enabled: () => !!paused(), run: () => guarded('Continue', () => cdp('Execution', 'Resume')) });
@@ -303,5 +305,6 @@ export function activateConsole(): void {
   });
 
   followConsole();
+  followSymbols();
   void restoreActiveWorkspace();
 }
