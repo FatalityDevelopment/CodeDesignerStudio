@@ -20,6 +20,11 @@ export interface Label {
   size?: number;
   /** A line on where it came from ("cdvdman export 6"). */
   detail?: string;
+  /**
+   * The module (its Modules.List id) whose code holds it. These labels are kept after the module unloads, so trace
+   * records made while it ran are named from its code ({@link moduleLabelNear}), not from what is there now.
+   */
+  module?: string;
 }
 
 export interface ResolvedLabel extends Label { layer: LabelLayer; source: string }
@@ -33,14 +38,37 @@ export interface LabelSetHandle extends Disposable {
 
 const sets = signal<LabelSet[]>([]);
 
+/** Modules' labels, kept after they unload: by module id, sorted by address, with the set that gave them. */
+const byModule = new Map<string, { set: string; labels: ResolvedLabel[] }>();
+/** Modules whose labels are kept, at most (the oldest go first). */
+const KEPT_MODULES = 256;
+
+function keepModuleLabels(set: LabelSet, labels: Label[]): void {
+  const grouped = new Map<string, ResolvedLabel[]>();
+  for (const label of labels) {
+    if (label.module) { grouped.set(label.module, [...grouped.get(label.module) ?? [], { ...label, layer: set.layer, source: set.source }]); }
+  }
+  for (const [module, list] of grouped) {
+    byModule.delete(module); // re-inserted last: the newest
+    byModule.set(module, { set: set.id, labels: list.sort((a, b) => a.address - b.address) });
+  }
+  for (const oldest of byModule.keys()) {
+    if (byModule.size <= KEPT_MODULES) { break; }
+    byModule.delete(oldest);
+  }
+}
+
 /** Starts a label set; its labels show until it is disposed. A second set with the same id replaces the first. */
 export function createLabelSet(id: string, layer: LabelLayer, source: string): LabelSetHandle {
   const set: LabelSet = { id, layer, source, labels: [] };
   sets.update(list => [...list.filter(s => s.id !== id), set]);
   const replace = (labels: Label[]) => sets.update(list => list.map(s => s.id === id && s.source === source ? { ...s, labels } : s));
   return {
-    update: labels => replace(labels),
-    ...toDisposable(() => sets.update(list => list.filter(s => !(s.id === id && s.source === source)))),
+    update: labels => { keepModuleLabels(set, labels); replace(labels); },
+    ...toDisposable(() => {
+      sets.update(list => list.filter(s => !(s.id === id && s.source === source)));
+      for (const [module, kept] of byModule) { if (kept.set === id) { byModule.delete(module); } }
+    }),
   };
 }
 
@@ -85,6 +113,23 @@ export function labelNear(space: string, address: number, limit = 0x1000): { lab
   const label = s.at.get(s.sorted[found])!;
   const offset = address - label.address;
   return offset < (label.size ?? limit) ? { label, offset } : undefined;
+}
+
+/**
+ * The nearest label at or below an address in one module's code, as it was while the module was loaded (it may have
+ * unloaded since). Undefined when no labels were seen for it.
+ */
+export function moduleLabelNear(module: string, address: number, limit = 0x1000): { label: ResolvedLabel; offset: number } | undefined {
+  const labels = byModule.get(module)?.labels;
+  if (!labels) { return undefined; }
+  let found: ResolvedLabel | undefined;
+  for (let lo = 0, hi = labels.length - 1; lo <= hi;) {
+    const mid = (lo + hi) >> 1;
+    if (labels[mid].address <= address) { found = labels[mid]; lo = mid + 1; } else { hi = mid - 1; }
+  }
+  if (!found) { return undefined; }
+  const offset = address - found.address;
+  return offset < (found.size ?? limit) ? { label: found, offset } : undefined;
 }
 
 /** "name" or "name+0x14". */

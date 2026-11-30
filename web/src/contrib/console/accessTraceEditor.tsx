@@ -9,8 +9,8 @@ import * as editors from '../../workbench/editorService';
 import { description, hasCapability, status } from './consoleService';
 import { hex } from './cdp';
 import {
-  addTraceRange, decodeAccess, parseTraceRange, removeTraceRange, startTrace, stopTrace, traceRanges, traceRun,
-  type TraceRange,
+  addTraceRange, decodeAccess, namedFromNow, parseTraceRange, removeTraceRange, startTrace, stopTrace, traceRanges,
+  traceRun, type TraceRange,
 } from './accessTrace';
 import { showDisassembly } from './disassemblyEditor';
 import { showMemory } from './memoryEditor';
@@ -41,6 +41,7 @@ function AccessTrace() {
   if (!hasCapability('trace.access')) { return <div className="editor-message">This emulator does not trace memory accesses.</div>; }
   const rows = run.records.slice(0, SHOWN).map(r => ({ r, a: decodeAccess(d, r) })).filter(x => x.a);
   const total = run.total ?? run.records.length;
+  const guessed = run.records.filter(r => namedFromNow(run, r)).length;
 
   return (
     <div className="trace">
@@ -64,10 +65,11 @@ function AccessTrace() {
         </span>
       </div>
       {run.error && <div className="disasm-problem">{run.error}</div>}
-      {run.modulesChanged && (
+      {guessed > 0 && (
         <div className="trace-note">
-          <Codicon name="warning" /> Modules loaded or unloaded while this was recording. Functions are named from the
-          code loaded now, so records from before the change may name the wrong one.
+          <Codicon name="warning" /> {guessed.toLocaleString()} record{guessed === 1 ? '' : 's'} ran in code no loaded
+          module held (a module still starting, or the IOP rebooting). Modules changed while this was recording, so
+          their functions, marked ?, are named from the code loaded now and may not be what ran.
         </div>
       )}
       <div className="trace-table">
@@ -79,7 +81,9 @@ function AccessTrace() {
             <span className="muted">{r.index}</span>
             <span>{a!.cpu}</span>
             <button className="link-button" title="Show in Disassembly" onClick={() => showDisassembly(a!.cpu, a!.pc)}>{hex(a!.pc)}</button>
-            <span className="trace-where">{a!.where ?? ''}</span>
+            {namedFromNow(run, r)
+              ? <span className="trace-where muted" title="Named from the code loaded now, which may not be what ran">{a!.where ?? ''} ?</span>
+              : <span className="trace-where" title={r.module ? `Ran in ${r.module}` : undefined}>{a!.where ?? ''}</span>}
             <span className={a!.write ? 'trace-store' : 'trace-load'}>{a!.write ? 'store' : 'load'}</span>
             <span>{a!.register ?? ''}</span>
             <button className="link-button" title="Show in Memory" onClick={() => showMemory(a!.space, a!.address)}>{hex(a!.address)}</button>

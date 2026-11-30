@@ -21,8 +21,8 @@ export interface IopExportNames {
   modules: Record<string, Record<string, string>>;
 }
 
-/** A loaded module's code, for the scan: its name and where its text is. */
-export interface ModuleText { name: string; start: number; length: number }
+/** A loaded module's code, for the scan: its name and where its text is, and its Modules.List id when it has one. */
+export interface ModuleText { name: string; start: number; length: number; id?: string }
 
 const EXPORT_MAGIC = 0x41c0_0000;
 const IMPORT_MAGIC = 0x41e0_0000;
@@ -112,7 +112,8 @@ export function exportTables(ram: Uint8Array, texts: ModuleText[]): Map<number, 
 /** The labels the modules' code gives: exports at their functions, imports at their stubs. */
 export function scanIopRam(ram: Uint8Array, texts: ModuleText[], names: IopExportNames): Label[] {
   const labels: Label[] = [];
-  const owner = (at: number) => texts.find(t => at >= t.start && at < t.start + t.length)?.name ?? 'IOP RAM';
+  const holder = (at: number) => texts.find(t => at >= t.start && at < t.start + t.length);
+  const owner = (at: number) => holder(at)?.name ?? 'IOP RAM';
   for (const [at, table] of exportTables(ram, texts)) {
     // Libraries point unused indices at one placeholder: one label there, named by its first index.
     const indices = new Map<number, number[]>();
@@ -121,6 +122,7 @@ export function scanIopRam(ram: Uint8Array, texts: ModuleText[], names: IopExpor
       labels.push({
         space: IOP_SPACE, address: fn, name: exportName(names, table.library, list[0]), kind: 'function',
         detail: `${table.library} export${list.length > 1 ? 's' : ''} ${list.join(', ')} (in ${owner(at)})`,
+        module: holder(fn)?.id,
       });
     }
   }
@@ -137,7 +139,7 @@ export function scanIopRam(ram: Uint8Array, texts: ModuleText[], names: IopExpor
         const index = delay & 0xffff;
         labels.push({
           space: IOP_SPACE, address: k, name: exportName(names, library, index), kind: 'function', size: 8,
-          detail: `${text.name} import of ${library} ${index}`,
+          detail: `${text.name} import of ${library} ${index}`, module: text.id,
         });
       }
     }
@@ -145,7 +147,11 @@ export function scanIopRam(ram: Uint8Array, texts: ModuleText[], names: IopExpor
   return labels;
 }
 
-/** Keeps the "IOP modules" label set in line with the loaded modules: IOP RAM is read and scanned when they change. */
+/**
+ * Keeps the "IOP modules" label set in line with the loaded modules: IOP RAM is read and scanned when they change.
+ * Each label names its module, so Studio keeps a module's labels after it unloads (trace records from before an IOP
+ * reboot are named from the code that ran).
+ */
 export async function followIopModules(api: PackApi): Promise<void> {
   const names = await (await fetch(api.pack.url('knowledge/iop-exports.json'))).json() as IopExportNames;
   const set = api.labels.createSet('ps2.iop-modules', 'modules', 'IOP modules');
@@ -154,7 +160,9 @@ export async function followIopModules(api: PackApi): Promise<void> {
   api.effect(() => {
     const texts: ModuleText[] = api.target.modules().filter(m => m.cpu === 'iop').flatMap(m => {
       const text = m.sections.find(s => s.name === 'text');
-      return text && text.range.length ? [{ name: m.name, start: text.range.address & (IOP_RAM - 1), length: text.range.length }] : [];
+      return text && text.range.length
+        ? [{ name: m.name, start: text.range.address & (IOP_RAM - 1), length: text.range.length, id: m.id }]
+        : [];
     });
     const mine = ++generation;
     if (!texts.length) { set.update([]); return; }
@@ -162,6 +170,11 @@ export async function followIopModules(api: PackApi): Promise<void> {
       try {
         const reply = await api.target.call<{ data: string }>('Memory', 'Read', { range: { space: IOP_SPACE, address: 0, length: IOP_RAM } });
         if (mine !== generation) { return; } // the list changed while reading: the newer pass labels
+        // The emulator ran on while RAM was read: labels are kept per module, so make sure these modules still
+        // held it (during boot they come and go faster than the list is followed).
+        const now = await api.target.call<{ modules: Array<{ id: string }> }>('Modules', 'List', {});
+        const ids = new Set(now.modules.map(m => m.id));
+        if (mine !== generation || texts.some(t => t.id && !ids.has(t.id))) { return; }
         const raw = atob(reply.data);
         const ram = new Uint8Array(raw.length);
         for (let i = 0; i < raw.length; i++) { ram[i] = raw.charCodeAt(i); }

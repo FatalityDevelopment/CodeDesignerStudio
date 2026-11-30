@@ -4336,7 +4336,8 @@ function exportTables(ram, texts) {
 }
 function scanIopRam(ram, texts, names) {
   const labels = [];
-  const owner = (at) => texts.find((t) => at >= t.start && at < t.start + t.length)?.name ?? "IOP RAM";
+  const holder = (at) => texts.find((t) => at >= t.start && at < t.start + t.length);
+  const owner = (at) => holder(at)?.name ?? "IOP RAM";
   for (const [at, table] of exportTables(ram, texts)) {
     const indices = /* @__PURE__ */ new Map();
     table.exports.forEach((fn, index) => indices.set(fn, [...indices.get(fn) ?? [], index]));
@@ -4346,7 +4347,8 @@ function scanIopRam(ram, texts, names) {
         address: fn,
         name: exportName(names, table.library, list[0]),
         kind: "function",
-        detail: `${table.library} export${list.length > 1 ? "s" : ""} ${list.join(", ")} (in ${owner(at)})`
+        detail: `${table.library} export${list.length > 1 ? "s" : ""} ${list.join(", ")} (in ${owner(at)})`,
+        module: holder(fn)?.id
       });
     }
   }
@@ -4372,7 +4374,8 @@ function scanIopRam(ram, texts, names) {
           name: exportName(names, library, index),
           kind: "function",
           size: 8,
-          detail: `${text.name} import of ${library} ${index}`
+          detail: `${text.name} import of ${library} ${index}`,
+          module: text.id
         });
       }
     }
@@ -4386,7 +4389,7 @@ async function followIopModules(api) {
   api.effect(() => {
     const texts = api.target.modules().filter((m) => m.cpu === "iop").flatMap((m) => {
       const text = m.sections.find((s) => s.name === "text");
-      return text && text.range.length ? [{ name: m.name, start: text.range.address & IOP_RAM - 1, length: text.range.length }] : [];
+      return text && text.range.length ? [{ name: m.name, start: text.range.address & IOP_RAM - 1, length: text.range.length, id: m.id }] : [];
     });
     const mine = ++generation;
     if (!texts.length) {
@@ -4397,6 +4400,11 @@ async function followIopModules(api) {
       try {
         const reply = await api.target.call("Memory", "Read", { range: { space: IOP_SPACE, address: 0, length: IOP_RAM } });
         if (mine !== generation) {
+          return;
+        }
+        const now = await api.target.call("Modules", "List", {});
+        const ids = new Set(now.modules.map((m) => m.id));
+        if (mine !== generation || texts.some((t) => t.id && !ids.has(t.id))) {
           return;
         }
         const raw = atob(reply.data);
