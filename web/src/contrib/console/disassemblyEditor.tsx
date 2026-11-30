@@ -17,7 +17,7 @@ import { asciiOf, breakpoints, parseAddress, refreshBreakpoints, refreshRegister
 import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelText } from './labels';
 import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
-import { BreakpointsView, ModulesTable, RegisterPane, registerBytes } from './debugViews';
+import { BreakpointsView, CallStackTable, ModulesTable, RegisterPane, ThreadsTable, registerBytes } from './debugViews';
 import { showMemory } from './memoryEditor';
 
 export const DISASSEMBLY = 'console.disassembly';
@@ -110,8 +110,10 @@ function Disassembly() {
   useEffect(() => {
     if (!request) { return; }
     requested.current = true;
-    setCpuId(request.cpu);
     setFollow(false);
+    // The CPU shown: go there as a branch target does (Back returns). Another: switching loads at `top`.
+    if (request.cpu === cpu?.id && top !== null) { go(request.address); return; }
+    setCpuId(request.cpu);
     setTop(request.address);
     setSelected(request.address);
   }, [request?.serial]);
@@ -340,7 +342,7 @@ function Disassembly() {
         </div>
         {showRegs && <RegisterPane cpu={cpu} />}
       </div>
-      {showTools && <DebugTools />}
+      {showTools && <DebugTools key={cpu.id} cpu={cpu} />}
     </div>
   );
 }
@@ -395,14 +397,20 @@ function HexStrip({ space, address, length, digits, refresh }: { space: string; 
   );
 }
 
-/** Breakpoints and modules under the listing, as Code Designer's bottom panel. */
-function DebugTools() {
+/** Call stack, threads, breakpoints and modules under the listing, as Code Designer's bottom panel. */
+function DebugTools({ cpu }: { cpu: Cpu }) {
   const [tab, setTab] = useState<string>(() => stored('tab', 'breakpoints'));
+  // The thread whose calls Call Stack shows (picked in Threads); none for the CPU as it is now.
+  const [thread, setThread] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const tabs = [
+    ...(hasCapability('call-stack', cpu.id) ? [{ id: 'callstack', name: 'Call Stack', count: 0 }] : []),
+    ...(hasCapability('threads', cpu.id) ? [{ id: 'threads', name: 'Threads', count: 0 }] : []),
     { id: 'breakpoints', name: 'Breakpoints', count: breakpoints().length },
     ...(hasCapability('modules') ? [{ id: 'modules', name: 'Modules', count: 0 }] : []),
   ];
-  const current = tabs.find(t => t.id === tab) ?? tabs[0];
+  const current = tabs.find(t => t.id === tab) ?? tabs.find(t => t.id === 'breakpoints')!;
+  const live = current.id === 'callstack' || current.id === 'threads';
   return (
     <div className="cd-tools">
       <div className="cd-tabs">
@@ -411,9 +419,13 @@ function DebugTools() {
             {t.name}{t.count ? <span className="cd-tab-count">{t.count}</span> : null}
           </button>
         ))}
+        <span className="spacer" />
+        {live && <button className="action" title="Refresh" onClick={() => setRefresh(r => r + 1)}><Codicon name="refresh" /></button>}
       </div>
       <div className="cd-tools-body">
-        {current.id === 'modules' ? <ModulesTable /> : <BreakpointsView />}
+        {current.id === 'callstack' ? <CallStackTable cpu={cpu} thread={thread} onClear={() => setThread(null)} refresh={refresh} />
+          : current.id === 'threads' ? <ThreadsTable cpu={cpu} selected={thread} onSelect={setThread} refresh={refresh} />
+            : current.id === 'modules' ? <ModulesTable /> : <BreakpointsView />}
       </div>
     </div>
   );

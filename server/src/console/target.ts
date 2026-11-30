@@ -17,7 +17,7 @@ const FILES = ['common', 'target', 'session', 'debug', 'media', 'devices', 'anal
 /** The services a client may call through the proxy. */
 export const SERVICES = [
   'Target', 'Session', 'Execution', 'Breakpoints', 'Memory', 'Registers', 'Code', 'Media', 'Input', 'State',
-  'Storage', 'Expansions', 'Settings', 'Cheats', 'Search', 'Snapshots', 'Symbols', 'Modules', 'Trace',
+  'Storage', 'Expansions', 'Settings', 'Cheats', 'Search', 'Snapshots', 'Symbols', 'Modules', 'Threads', 'Trace',
 ] as const;
 export type ServiceName = typeof SERVICES[number];
 
