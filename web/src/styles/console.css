@@ -144,6 +144,14 @@ select.cd-tool { padding: 0 4px; }
 .cd-table .num { text-align: right; }
 .cd-table-name { color: #4ec9b0; }
 .cd-table-address { color: #c586c0; }
+.cd-table tr.selected td { background: var(--vscode-editor-selectionBackground, #264f78); }
+.cd-table tr.running td:first-child { box-shadow: inset 3px 0 0 #89d185; }
+.cd-thread-state.running { color: #89d185; }
+.cd-thread-state.waiting, .cd-thread-state.waiting_suspended { color: #d7ba7d; }
+.cd-thread-state.suspended, .cd-thread-state.dormant { color: var(--vscode-descriptionForeground); }
+.cd-tools-note { padding: 3px 10px; font-size: 11px; color: var(--vscode-descriptionForeground); }
+.cd-tabs .action { background: none; border: none; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 0 4px; }
+.cd-tabs .action:hover { color: var(--vscode-foreground); }
 
 /* Access Trace */
 .trace { display: flex; flex-direction: column; height: 100%; min-height: 0; }

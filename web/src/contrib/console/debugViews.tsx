@@ -12,10 +12,10 @@ import {
 } from './debugModel';
 import { showDisassembly } from './disassemblyEditor';
 import { showMemory } from './memoryEditor';
-import { hex, toBase64, valueHex, type Cpu, type IoRegister, type Module, type Region } from './cdp';
+import { hex, toBase64, valueHex, type Cpu, type IoRegister, type Module, type Region, type StackFrame, type Thread } from './cdp';
 import { groupedHex, operandTokens } from './disasmText';
 import { coverage, coverageText } from './hardwareMap';
-import { labelCount } from './labels';
+import { labelAddress, labelAt, labelCount, labelNear, labelText } from './labels';
 import { canTrace } from './accessTrace';
 import { showAccessTrace } from './accessTraceEditor';
 
@@ -187,6 +187,102 @@ export function ModulesTable() {
         })}
       </tbody>
     </table>
+  );
+}
+
+/** A CDP reply, loaded again whenever its request changes, the target pauses or `refresh` changes. */
+function useCdp<T>(service: string, method: string, request: Record<string, unknown>, refresh: number): { reply: T | null; failed: string } {
+  const pauses = pauseCount();
+  const [state, setState] = useState<{ reply: T | null; failed: string }>({ reply: null, failed: '' });
+  const key = JSON.stringify(request);
+  useEffect(() => {
+    let live = true;
+    cdp<T>(service, method, request)
+      .then(reply => { if (live) { setState({ reply, failed: '' }); } })
+      .catch((e: Error) => { if (live) { setState({ reply: null, failed: e.message }); } });
+    return () => { live = false; };
+  }, [service, method, key, pauses, refresh]);
+  return state;
+}
+
+/** "waiting suspended" from THREAD_STATE_WAITING_SUSPENDED. */
+function stateText(state: string): string {
+  const s = state.replace(/^THREAD_STATE_/, '').toLowerCase().replace(/_/g, ' ');
+  return s === 'unspecified' ? 'other' : s;
+}
+
+/** The OS's threads on a CPU, as Code Designer's Threads tab: click one to see its calls and go to its PC. */
+export function ThreadsTable({ cpu, selected, onSelect, refresh }: { cpu: Cpu; selected: string | null; onSelect: (id: string) => void; refresh: number }) {
+  const { reply, failed } = useCdp<{ threads: Thread[] }>('Threads', 'List', { cpu: cpu.id }, refresh);
+  if (failed) { return <div className="run-empty"><p>Threads could not be read: {failed}</p></div>; }
+  if (!reply) { return null; }
+  if (!reply.threads.length) { return <div className="run-empty"><p>No threads yet: the {cpu.name} OS is not up.</p></div>; }
+  const digits = Math.max(4, Math.ceil(cpu.address_bits / 4));
+  const addr = (a: number) => `0x${hex(a, digits).toUpperCase()}`;
+  return (
+    <table className="cd-table">
+      <thead><tr><th className="num">TID</th><th>Status</th><th>PC</th><th>SP</th><th className="num">Priority</th><th>Entry</th><th>Waiting for</th></tr></thead>
+      <tbody>
+        {reply.threads.map(t => (
+          <tr key={t.id} className={`${t.id === selected ? 'selected' : ''}${t.state === 'THREAD_STATE_RUNNING' ? ' running' : ''}`}
+            onClick={() => { onSelect(t.id); showDisassembly(cpu.id, t.pc); }} title={`Thread ${t.id}: show its calls and go to its PC`}>
+            <td className="num">{t.id}</td>
+            <td className={`cd-thread-state ${t.state.replace(/^THREAD_STATE_/, '').toLowerCase()}`}>{stateText(t.state)}</td>
+            <td className="cd-table-address">{addr(t.pc)}</td>
+            <td className="cd-table-address">{addr(t.sp)}</td>
+            <td className="num">{t.priority}</td>
+            <td className="cd-table-address">{addr(t.entry)}</td>
+            <td>{t.wait}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** The calls a thread (or the CPU as it is now) is in, innermost first, as Code Designer's Call Stack tab. */
+export function CallStackTable({ cpu, thread, onClear, refresh }: { cpu: Cpu; thread: string | null; onClear: () => void; refresh: number }) {
+  const d = description();
+  const { reply, failed } = useCdp<{ frames: StackFrame[] }>('Threads', 'CallStack', { cpu: cpu.id, thread: thread ?? '' }, refresh);
+  const digits = Math.max(4, Math.ceil(cpu.address_bits / 4));
+  const space = cpu.code_space;
+  const key = (a: number) => (d ? labelAddress(d, space, a) : a);
+  // The function's own label, else the emulator's symbol for it; with no function, the nearest label to the PC.
+  const name = (f: StackFrame) => {
+    if (f.function !== null && f.function !== undefined) {
+      const fn = labelAt(space, key(f.function))?.name || f.function_name || `sub_${hex(f.function, 8).toUpperCase()}`;
+      return f.pc > f.function ? `${fn}+0x${(f.pc - f.function).toString(16)}` : fn;
+    }
+    const near = labelNear(space, key(f.pc));
+    return near ? labelText(near) : '—';
+  };
+  return (
+    <>
+      <div className="cd-tools-note">
+        {thread === null
+          ? `Where the ${cpu.name} is now`
+          : <>Thread {thread} · <button className="link-button" onClick={onClear}>show where the CPU is now</button></>}
+      </div>
+      {failed
+        ? <div className="run-empty"><p>The stack could not be walked: {failed}</p></div>
+        : reply && (
+          <table className="cd-table">
+            <thead><tr><th className="num">#</th><th>PC</th><th>Function</th><th>SP</th><th className="num">Frame</th></tr></thead>
+            <tbody>
+              {!reply.frames.length && <tr><td colSpan={5} className="muted">No stack frames.</td></tr>}
+              {reply.frames.map((f, i) => (
+                <tr key={`${i}:${f.pc}`} onClick={() => showDisassembly(cpu.id, f.pc)} title="Go to this call">
+                  <td className="num">{i}</td>
+                  <td className="cd-table-address">0x{hex(f.pc, digits).toUpperCase()}</td>
+                  <td className="cd-table-name">{name(f)}</td>
+                  <td className="cd-table-address">0x{hex(f.sp, digits).toUpperCase()}</td>
+                  <td className="num">{f.frame_size || ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+    </>
   );
 }
 

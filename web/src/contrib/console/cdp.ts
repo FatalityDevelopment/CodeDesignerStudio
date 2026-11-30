@@ -128,6 +128,31 @@ export interface Module {
   source: string;
 }
 
+/** A thread the OS on a CPU keeps (Threads.List). */
+export interface Thread {
+  id: string;
+  cpu: string;
+  name: string;
+  state: string;
+  pc: number;
+  sp: number;
+  entry: number;
+  priority: number;
+  /** What it waits for ("semaphore 4"); empty when it is not waiting. */
+  wait: string;
+  stack?: AddressRange | null;
+}
+
+/** One call on a stack (Threads.CallStack), innermost first. */
+export interface StackFrame {
+  pc: number;
+  sp: number;
+  /** Where its function starts, when the emulator found it. */
+  function?: number | null;
+  function_name: string;
+  frame_size: number;
+}
+
 /** A Trace record; access traces fill `access`. */
 export interface TraceRecord {
   index: number;
