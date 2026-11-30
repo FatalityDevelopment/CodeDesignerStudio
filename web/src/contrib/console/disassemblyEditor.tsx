@@ -1,21 +1,30 @@
-// The Disassembly editor: a CPU's code as the emulator disassembles it (Code.Disassemble), following the
-// program counter when paused. Click the margin to toggle a breakpoint, a branch target to go there (Back
-// returns), right-click for Run to Here; the wheel and the keys scroll. Works for any ISA: instruction sizes
-// come from the emulator, and scrolling up asks for the instructions before the top line.
+// The Disassembly editor, laid out as Code Designer's: a toolbar (Regs, Debug Tools, Go To, Set PC, Back,
+// Hints), a hex strip over the line in focus, the listing (address, word, label, mnemonic, operands, the
+// emulator's hint comments), the CPU's registers docked on the right and the debug tools (breakpoints,
+// modules) below. A CPU's code as the emulator disassembles it (Code.Disassemble), following the program
+// counter when paused. Click the margin to toggle a breakpoint, a branch target to go there (Back returns),
+// right-click for Run to Here; the wheel and the keys scroll. Works for any ISA: instruction sizes come from
+// the emulator, and scrolling up asks for the instructions before the top line.
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { signal } from '../../base/signals';
 import { showContextMenu } from '../../platform/contextMenu';
 import { error as showError, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
 import { CdpError, cdp, description, hasCapability, paused, pauseCount, status } from './consoleService';
-import { breakpoints, parseAddress, refreshBreakpoints, toggleBreakpoint } from './debugModel';
+import { asciiOf, breakpoints, parseAddress, refreshBreakpoints, refreshRegisters, toggleBreakpoint } from './debugModel';
 import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelText } from './labels';
+import { branchDistance, commentTokens, operandTokens, type Token } from './disasmText';
+import { BreakpointsView, ModulesTable, RegisterPane, registerBytes } from './debugViews';
+import { showMemory } from './memoryEditor';
 
 export const DISASSEMBLY = 'console.disassembly';
 const ROW = 20;
+/** Bytes per hex strip row, and its rows. */
+const STRIP = 16;
+const STRIP_ROWS = 3;
 
 /** Where the Disassembly editor should show next (set by other views: "Show in Disassembly"). */
 export const disassemblyRequest = signal<{ cpu: string; address: number; serial: number } | null>(null);
@@ -26,8 +35,33 @@ export function showDisassembly(cpu?: string, address?: number): void {
   if (cpu !== undefined && address !== undefined) { disassemblyRequest.set({ cpu, address, serial: ++serial }); }
 }
 
-function bytesHex(base64: string): string {
-  return [...fromBase64(base64)].map(b => b.toString(16).padStart(2, '0')).join(' ');
+type HintLevel = 'full' | 'addresses' | 'off';
+const HINT_WIRE: Record<HintLevel, string> = { full: 'HINT_LEVEL_FULL', addresses: 'HINT_LEVEL_ADDRESSES', off: 'HINT_LEVEL_NONE' };
+
+/** Per-viewer layout choices, kept across sessions. */
+function stored<T extends string>(key: string, fallback: T): T {
+  try { return (localStorage.getItem(`disasm.${key}`) as T | null) ?? fallback; } catch { return fallback; }
+}
+function store(key: string, value: string): void {
+  try { localStorage.setItem(`disasm.${key}`, value); } catch { /* private window */ }
+}
+
+/** An instruction's bytes as Code Designer shows them: one word in the CPU's byte order when 2 or 4 bytes. */
+function wordText(base64: string, bigEndian: boolean): string {
+  const bytes = [...fromBase64(base64)];
+  if (bytes.length !== 2 && bytes.length !== 4) { return bytes.map(b => hex(b, 2)).join(' ').toUpperCase(); }
+  const ordered = bigEndian ? bytes : bytes.reverse();
+  return ordered.map(b => hex(b, 2)).join('').toUpperCase();
+}
+
+/** Whether a value looks like an address in one of the target's spaces (for colouring hints). */
+function looksLikeAddress(value: number): boolean {
+  const d = description();
+  return !!d?.spaces.some(s => s.kind === 'SPACE_KIND_CPU_BUS' && s.regions.some(r => r.kind !== 'REGION_KIND_IO' && value >= r.start && value < r.start + r.length && r.length >= 0x10000));
+}
+
+function Tokens({ tokens }: { tokens: Token[] }) {
+  return <>{tokens.map((t, i) => (t.cls ? <span key={i} className={t.cls}>{t.text}</span> : t.text))}</>;
 }
 
 function Disassembly() {
@@ -42,15 +76,24 @@ function Disassembly() {
   const [follow, setFollow] = useState(true);
   const [problem, setProblem] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
-  const [goto, setGoto] = useState('');
+  const [hints, setHints] = useState<HintLevel>(() => stored('hints', 'full'));
+  const [showRegs, setShowRegs] = useState(() => stored('regs', 'on') === 'on');
+  const [showTools, setShowTools] = useState(() => stored('tools', 'on') === 'on');
+  const [panel, setPanel] = useState<'goto' | 'setpc' | null>(null);
+  const [panelText, setPanelText] = useState('');
+  // The PC as Set PC left it, until the next pause reports it.
+  const [pcSet, setPcSet] = useState<{ pauses: number; address: number } | null>(null);
   const history = useRef<number[]>([]);
   // A request ("Show in Disassembly") was shown: the CPU change it made must not jump to the PC.
   const requested = useRef(false);
   const host = useRef<HTMLDivElement>(null);
+  // Loads in flight: only the latest one's reply is shown (replies can arrive out of order).
+  const loads = useRef(0);
   const p = paused();
-  const pc = cpu ? p?.pcs[cpu.id] : undefined;
   const pauses = pauseCount();
+  const pc = cpu ? (pcSet?.pauses === pauses ? pcSet.address : p?.pcs[cpu.id]) : undefined;
   const request = disassemblyRequest();
+  const hinting = !!cpu && hasCapability('code.hints', cpu.id);
 
   // How many rows fit.
   useLayoutEffect(() => {
@@ -83,31 +126,39 @@ function Disassembly() {
   // Opened while running: start at the CPU's program counter as it is now.
   useEffect(() => {
     if (!cpu || p || !follow || requested.current) { return; }
-    const pcId = cpu.register_groups.flatMap(g => g.registers).find(r => r.kind === 'REGISTER_KIND_PROGRAM_COUNTER')?.id ?? 'pc';
+    const asked = loads.current;
     void cdp<{ values: Record<string, { u64?: number | null }> }>('Registers', 'Read', { cpu: cpu.id })
-      .then(reply => { const now = reply.values[pcId]?.u64; if (typeof now === 'number') { void load(now, Math.floor(rows / 3)); } })
+      .then(reply => {
+        // Not when anything was loaded since (a pause shows its PC).
+        const now = reply.values[pcRegister(cpu)]?.u64;
+        if (typeof now === 'number' && loads.current === asked) { void load(now, Math.floor(rows / 3)); }
+      })
       .catch(() => {});
   }, [cpu?.id, connected]);
 
   // Loads `rows` lines starting `before` instructions above `address`.
   const load = async (address: number, before = 0) => {
     if (!cpu) { return; }
+    const mine = ++loads.current;
     try {
       const reply = await cdp<{ instructions: Instruction[] }>('Code', 'Disassemble', {
         cpu: cpu.id, address: { space: cpu.code_space, address }, count: rows + 2, before,
+        hints: hinting ? HINT_WIRE[hints] : undefined,
       });
+      if (mine !== loads.current) { return; }
       const start = Math.max(0, reply.instructions.findIndex(i => i.address >= address) - before);
       const shown = reply.instructions.slice(start);
       setLines(shown);
       setTop(shown[0]?.address ?? address);
       setProblem(shown.length ? null : 'Nothing can be read here.');
     } catch (err) {
+      if (mine !== loads.current) { return; }
       setLines([]);
       setProblem(err instanceof CdpError && err.unimplemented ? 'This CPU cannot be disassembled.' : (err as Error).message);
     }
   };
 
-  useEffect(() => { if (top !== null) { void load(top); } }, [rows, cpu?.id, top === null]);
+  useEffect(() => { if (top !== null) { void load(top); } }, [rows, cpu?.id, top === null, hints]);
 
   const scrollBy = (count: number) => {
     setFollow(false);
@@ -123,9 +174,34 @@ function Disassembly() {
     void load(address, 3);
   };
 
+  const back = () => {
+    const a = history.current.pop();
+    if (a !== undefined) { setFollow(false); void load(a); }
+  };
+
   const runTo = async (address: number) => {
     try { await cdp('Execution', 'RunTo', { cpu: cpu!.id, address }); }
     catch (err) { showError(`Run to: ${err instanceof CdpError && err.unimplemented ? 'not supported here' : (err as Error).message}`); }
+  };
+
+  const setPc = async (address: number) => {
+    if (!cpu) { return; }
+    const register = cpu.register_groups.flatMap(g => g.registers).find(r => r.id === pcRegister(cpu));
+    const bytes = register && registerBytes(address.toString(16), register.bits);
+    if (!register?.writable || !bytes) { showError('This CPU\'s program counter cannot be set.'); return; }
+    try {
+      await cdp('Registers', 'Write', { cpu: cpu.id, register: register.id, value: { bytes } });
+      setPcSet({ pauses, address });
+      void refreshRegisters(cpu.id);
+      go(address);
+    } catch (err) { showError(`Set PC: ${(err as Error).message}`); }
+  };
+
+  const submitPanel = () => {
+    const a = parseAddress(panelText);
+    if (a === null) { info('Type an address in hex (0x… or plain digits).'); return; }
+    if (panel === 'setpc') { void setPc(a); } else { go(a); }
+    setPanel(null);
   };
 
   if (!connected || !d) { return <div className="editor-message">No emulator is connected. Start one from Run and Debug.</div>; }
@@ -133,102 +209,209 @@ function Disassembly() {
 
   const labelKey = (a: number) => labelAddress(d, cpu.code_space, a);
   const targetName = (a: number) => { const near = labelNear(cpu.code_space, labelKey(a)); return near && labelText(near); };
-  // Labelled lines take a row for their label, so fewer instructions fit.
-  let used = 0;
-  const shown = lines.filter(line => {
-    used += labelAt(cpu.code_space, labelKey(line.address)) ? 2 : 1;
-    return used <= rows + 1;
-  });
+  const shown = lines.slice(0, rows + 1);
   const marks = new Map(breakpoints().filter(b => b.kind === 'BREAKPOINT_KIND_EXECUTE' && b.cpu === cpu.id).map(b => [b.address.address, b]));
   const digits = Math.max(4, Math.ceil(cpu.address_bits / 4));
+  const focus = selected ?? pc ?? lines[0]?.address;
+  const focusLength = lines.find(l => l.address === focus) ? fromBase64(lines.find(l => l.address === focus)!.bytes).length : 4;
+  const canSetPc = !!p && !!cpu.register_groups.flatMap(g => g.registers).find(r => r.id === pcRegister(cpu))?.writable;
+
+  const toggle = (key: string, value: boolean, set: (v: boolean) => void) => { set(value); store(key, value ? 'on' : 'off'); };
 
   return (
-    <div className="disasm">
-      <div className="disasm-toolbar">
-        <select className="select" value={cpu.id} onChange={e => { requested.current = false; setCpuId(e.target.value); setFollow(true); }} aria-label="CPU">
-          {cpus.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <button className="action" title="Back" disabled={!history.current.length} onClick={() => { const a = history.current.pop(); if (a !== undefined) { setFollow(false); void load(a); } }}>
-          <Codicon name="arrow-left" />
+    <div className="disasm cd">
+      <div className="cd-toolbar">
+        {cpus.length > 1 && (
+          <select className="cd-tool" value={cpu.id} onChange={e => { requested.current = false; setCpuId(e.target.value); setFollow(true); }} aria-label="CPU">
+            {cpus.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        )}
+        <button className={`cd-tool${showRegs ? ' active' : ''}`} title="Show or hide the registers" onClick={() => toggle('regs', !showRegs, setShowRegs)}>
+          <Codicon name="symbol-variable" /><span>Regs</span>
         </button>
-        <button className={`action${follow ? ' checked' : ''}`} title="Follow the program counter" onClick={() => { requested.current = false; setFollow(true); if (pc !== undefined) { void load(pc, Math.floor(rows / 3)); } }}>
-          <Codicon name="debug-stackframe-focused" />
+        <button className={`cd-tool${showTools ? ' active' : ''}`} title="Show or hide breakpoints and modules" onClick={() => toggle('tools', !showTools, setShowTools)}>
+          <Codicon name="tools" /><span>Debug Tools</span>
         </button>
-        <input className="input disasm-goto" placeholder="Go to address…" value={goto} spellCheck={false}
-          onChange={e => setGoto(e.target.value)}
-          onKeyDown={e => {
-            if (e.key !== 'Enter') { return; }
-            const a = parseAddress(goto);
-            if (a === null) { info('Type an address in hex (0x… or plain digits).'); return; }
-            go(a);
-          }} />
-        <span className="muted">{cpu.isa}{p ? '' : ' · running'}</span>
+        <button className={`cd-tool${panel === 'goto' ? ' active' : ''}`} title="Go to an address" onClick={() => { setPanel(panel === 'goto' ? null : 'goto'); setPanelText(''); }}>
+          <Codicon name="arrow-right" /><span>Go To</span>
+        </button>
+        {p && (
+          <button className={`cd-tool${panel === 'setpc' ? ' active' : ''}`} title="Move the program counter" disabled={!canSetPc}
+            onClick={() => { setPanel(panel === 'setpc' ? null : 'setpc'); setPanelText(selected !== null ? hex(selected, digits) : ''); }}>
+            <Codicon name="debug-start" /><span>Set PC</span>
+          </button>
+        )}
+        <button className="cd-tool" title="Back" disabled={!history.current.length} onClick={back}>
+          <Codicon name="arrow-left" /><span>Back</span>
+        </button>
+        <button className={`cd-tool${follow ? ' active' : ''}`} title="Follow the program counter"
+          onClick={() => { requested.current = false; setFollow(true); if (pc !== undefined) { void load(pc, Math.floor(rows / 3)); } }}>
+          <Codicon name="debug-stackframe-focused" /><span>PC</span>
+        </button>
+        {hinting && (
+          <select className="cd-tool" value={hints} title="Comment hints: everything, only addresses, calls and loads, or none"
+            onChange={e => { const level = e.target.value as HintLevel; setHints(level); store('hints', level); }}>
+            <option value="full">Hints: Full</option>
+            <option value="addresses">Hints: Addresses</option>
+            <option value="off">Hints: Off</option>
+          </select>
+        )}
+        <span className="spacer" />
+        <span className={`cd-state ${p ? 'paused' : 'live'}`}>{cpu.name} · {p ? 'paused' : 'running'}</span>
       </div>
+      {panel && (
+        <div className="cd-panel">
+          <input className="input" autoFocus placeholder={panel === 'setpc' ? 'New PC address (hex)' : 'Go to address (hex)'} value={panelText} spellCheck={false}
+            onChange={e => setPanelText(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') { submitPanel(); } else if (e.key === 'Escape') { setPanel(null); } }} />
+          <button className="cd-tool" onClick={submitPanel}>{panel === 'setpc' ? 'Set PC' : 'Go'}</button>
+          <button className="action" title="Close" onClick={() => setPanel(null)}><Codicon name="close" /></button>
+        </div>
+      )}
+      {focus !== undefined && <HexStrip space={cpu.code_space} address={focus} length={focusLength} digits={digits} refresh={pauses} />}
       {problem && <div className="disasm-problem">{problem}</div>}
-      <div className="disasm-lines" ref={host} tabIndex={0}
-        onWheel={e => scrollBy(Math.sign(e.deltaY) * 3)}
-        onKeyDown={e => {
-          const keys: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: rows - 2, PageUp: -(rows - 2) };
-          if (keys[e.key]) { e.preventDefault(); scrollBy(keys[e.key]); }
-          if (e.key === 'F9' && selected !== null) { e.preventDefault(); void toggleBreakpoint(cpu, selected); }
-        }}>
-        {shown.map(line => {
-          const mark = marks.get(line.address);
-          const current = line.address === pc;
-          const label = labelAt(cpu.code_space, labelKey(line.address));
-          return (
-            <Fragment key={line.address}>
-            {label && (
-              <div className="disasm-row disasm-label" title={`${label.detail ?? label.name} (${label.source})`}>
-                <span className="disasm-gutter" />{label.name}:
+      <div className="cd-body">
+        <div className="disasm-lines" ref={host} tabIndex={0}
+          onWheel={e => scrollBy(Math.sign(e.deltaY) * 3)}
+          onKeyDown={e => {
+            const keys: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: rows - 2, PageUp: -(rows - 2) };
+            if (keys[e.key]) { e.preventDefault(); scrollBy(keys[e.key]); }
+            if (e.key === 'F9' && selected !== null) { e.preventDefault(); void toggleBreakpoint(cpu, selected); }
+            if (e.key === 'Enter' && selected !== null) {
+              const line = lines.find(l => l.address === selected);
+              if (line?.target !== null && line?.target !== undefined) { e.preventDefault(); go(line.target); }
+            }
+            if ((e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft'))) { e.preventDefault(); back(); }
+          }}>
+          {shown.map(line => {
+            const mark = marks.get(line.address);
+            const current = line.address === pc;
+            const label = labelAt(cpu.code_space, labelKey(line.address));
+            const size = fromBase64(line.bytes).length;
+            const hasTarget = line.target !== null && line.target !== undefined;
+            const name = hasTarget ? targetName(line.target!) : undefined;
+            const branch = line.flow === 'INSTRUCTION_FLOW_BRANCH' && hasTarget;
+            const comment = line.hint || (name ? `→ ${name}` : '');
+            return (
+              <div key={line.address}
+                className={`cd-row${current ? ' current' : ''}${selected === line.address ? ' selected' : ''}${mark ? ' breakpoint' : ''}${line.in_delay_slot ? ' delay' : ''}`}
+                onClick={() => setSelected(line.address)}
+                onDoubleClick={() => { if (hasTarget) { go(line.target!); } }}
+                onContextMenu={e => showContextMenu(e, [
+                  { label: mark ? 'Remove Breakpoint' : 'Set Breakpoint', keybinding: 'F9', run: () => void toggleBreakpoint(cpu, line.address) },
+                  { label: 'Run to Here', disabled: !p || !hasCapability('execution.run-to', cpu.id), run: () => void runTo(line.address) },
+                  { label: 'Set PC Here', disabled: !canSetPc, run: () => void setPc(line.address) },
+                  null,
+                  { label: 'Go to Target Address', disabled: !hasTarget, run: () => go(line.target!) },
+                  { label: 'Show in Memory', run: () => showMemory(cpu.code_space, line.address) },
+                  null,
+                  { label: 'Copy Address', run: () => void navigator.clipboard?.writeText(hex(line.address, digits).toUpperCase()) },
+                  { label: 'Copy Line', run: () => void navigator.clipboard?.writeText(`${hex(line.address, digits).toUpperCase()}  ${line.text}${comment ? `  ; ${comment}` : ''}`) },
+                ])}>
+                <span className="cd-gutter" title={mark ? 'Remove breakpoint' : 'Set breakpoint'}
+                  onClick={e => { e.stopPropagation(); void toggleBreakpoint(cpu, line.address); }}>
+                  {mark && <span className={`disasm-bp${mark.enabled ? '' : ' disabled'}`} />}
+                  {current && <span className="cd-pc">▶</span>}
+                </span>
+                <span className="cd-addr">{hex(line.address, digits).toUpperCase()}</span>
+                <span className="cd-word">{wordText(line.bytes, cpu.big_endian)}</span>
+                <span className="cd-label" title={label ? `${label.detail ?? label.name} (${label.source})` : undefined}>{label?.name}</span>
+                <span className={`cd-op flow-${line.flow.replace('INSTRUCTION_FLOW_', '').toLowerCase()}`}>{line.mnemonic}</span>
+                <span className="cd-args">
+                  {operandTokens(line.operands).map((t, i) => {
+                    const value = t.cls === 'dis-num' ? Number(t.text) : NaN;
+                    if (hasTarget && value === line.target) {
+                      return <button key={i} className="link-button cd-target" title={name ? `Go to ${name}` : 'Go to target'} onClick={e => { e.stopPropagation(); go(line.target!); }}>{t.text}</button>;
+                    }
+                    return t.cls ? <span key={i} className={t.cls}>{t.text}</span> : t.text;
+                  })}
+                  {branch && <span className="cd-distance"> ({branchDistance(line.address, line.target!, size)})</span>}
+                </span>
+                <span className="cd-comment" title={comment || undefined}>
+                  {comment && <>; <Tokens tokens={commentTokens(comment, looksLikeAddress)} /></>}
+                </span>
               </div>
-            )}
-            <div className={`disasm-row${current ? ' current' : ''}${selected === line.address ? ' selected' : ''}${line.in_delay_slot ? ' delay' : ''}`}
-              onClick={() => setSelected(line.address)}
-              onContextMenu={e => showContextMenu(e, [
-                { label: mark ? 'Remove Breakpoint' : 'Add Breakpoint', keybinding: 'F9', run: () => void toggleBreakpoint(cpu, line.address) },
-                { label: 'Run to Here', disabled: !p || !hasCapability('execution.run-to', cpu.id), run: () => void runTo(line.address) },
-                null,
-                { label: 'Go to Target', disabled: line.target === null || line.target === undefined, run: () => go(line.target!) },
-                null,
-                { label: 'Copy Address', run: () => void navigator.clipboard?.writeText(hex(line.address, digits)) },
-                { label: 'Copy Line', run: () => void navigator.clipboard?.writeText(`${hex(line.address, digits)}  ${line.text}`) },
-              ])}>
-              <span className="disasm-gutter" title={mark ? 'Remove breakpoint' : 'Add breakpoint'}
-                onClick={e => { e.stopPropagation(); void toggleBreakpoint(cpu, line.address); }}>
-                {mark && <span className={`disasm-bp${mark.enabled ? '' : ' disabled'}`} />}
-                {current && <Codicon name="debug-stackframe" className="disasm-pc" />}
-              </span>
-              <span className="disasm-address">{hex(line.address, digits)}</span>
-              <span className="disasm-bytes">{bytesHex(line.bytes)}</span>
-              <span className={`disasm-mnemonic flow-${line.flow.replace('INSTRUCTION_FLOW_', '').toLowerCase()}`}>{line.mnemonic}</span>
-              <span className="disasm-operands">
-                {line.target !== null && line.target !== undefined
-                  ? <OperandsWithTarget operands={line.operands} target={line.target} name={targetName(line.target)} onGo={go} />
-                  : line.operands}
-              </span>
-            </div>
-            </Fragment>
-          );
-        })}
+            );
+          })}
+        </div>
+        {showRegs && <RegisterPane cpu={cpu} />}
       </div>
+      {showTools && <DebugTools />}
     </div>
   );
 }
 
-/** Operands with the branch target as a link. */
-function OperandsWithTarget({ operands, target, name, onGo }: { operands: string; target: number; name?: string; onGo: (a: number) => void }) {
-  const text = `0x${target.toString(16)}`;
-  const at = operands.toLowerCase().lastIndexOf(text);
-  const tag = name ? <span className="disasm-symbol"> &lt;{name}&gt;</span> : null;
-  if (at < 0) { return <>{operands} <button className="link-button" onClick={e => { e.stopPropagation(); onGo(target); }}>→ {name ?? text}</button></>; }
+/** The id of a CPU's program counter register. */
+function pcRegister(cpu: Cpu): string {
+  return cpu.register_groups.flatMap(g => g.registers).find(r => r.kind === 'REGISTER_KIND_PROGRAM_COUNTER')?.id ?? 'pc';
+}
+
+/** Three rows of memory around the line in focus, its bytes picked out. */
+function HexStrip({ space, address, length, digits, refresh }: { space: string; address: number; length: number; digits: number; refresh: number }) {
+  const start = Math.max(0, Math.floor(address / STRIP) * STRIP - STRIP);
+  const [data, setData] = useState<{ start: number; bytes: Uint8Array; unreadable: Array<[number, number]> } | null>(null);
+  useEffect(() => {
+    let live = true;
+    cdp<{ data: string; unreadable: Array<{ offset: number; length: number }> }>('Memory', 'Read', { range: { space, address: start, length: STRIP * STRIP_ROWS }, peek: true })
+      .then(reply => { if (live) { setData({ start, bytes: fromBase64(reply.data), unreadable: reply.unreadable.map(u => [u.offset, u.length]) }); } })
+      .catch(() => { if (live) { setData(null); } });
+    return () => { live = false; };
+  }, [space, start, refresh]);
+  const unreadable = (i: number) => !!data?.unreadable.some(([o, n]) => i >= o && i < o + n);
   return (
-    <>
-      {operands.slice(0, at)}
-      <button className="link-button disasm-target" title="Go to target" onClick={e => { e.stopPropagation(); onGo(target); }}>{operands.slice(at, at + text.length)}</button>
-      {operands.slice(at + text.length)}
-      {tag}
-    </>
+    <div className="cd-hex">
+      <div className="cd-hex-row cd-hex-head">
+        <span className="cd-hex-addr">{hex(start, digits).toUpperCase()}</span>
+        {Array.from({ length: STRIP }, (_, i) => <span key={i} className="cd-hex-byte">+{i.toString(16).toUpperCase()}</span>)}
+        <span className="cd-hex-ascii">ASCII</span>
+      </div>
+      {Array.from({ length: STRIP_ROWS }, (_, row) => {
+        const base = start + row * STRIP;
+        return (
+          <div key={row} className="cd-hex-row">
+            <span className="cd-hex-addr">{hex(base, digits).toUpperCase()}</span>
+            {Array.from({ length: STRIP }, (_, i) => {
+              const at = row * STRIP + i;
+              const byte = data && data.start === start && !unreadable(at) ? data.bytes[at] : undefined;
+              const on = base + i >= address && base + i < address + length;
+              return <span key={i} className={`cd-hex-byte${on ? ' on' : ''}`}>{byte === undefined ? '??' : hex(byte, 2).toUpperCase()}</span>;
+            })}
+            <span className="cd-hex-ascii">
+              {Array.from({ length: STRIP }, (_, i) => {
+                const at = row * STRIP + i;
+                const byte = data && data.start === start && !unreadable(at) ? data.bytes[at] : undefined;
+                const on = base + i >= address && base + i < address + length;
+                return <span key={i} className={on ? 'on' : undefined}>{byte === undefined ? '.' : asciiOf(byte)}</span>;
+              })}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Breakpoints and modules under the listing, as Code Designer's bottom panel. */
+function DebugTools() {
+  const [tab, setTab] = useState<string>(() => stored('tab', 'breakpoints'));
+  const tabs = [
+    { id: 'breakpoints', name: 'Breakpoints', count: breakpoints().length },
+    ...(hasCapability('modules') ? [{ id: 'modules', name: 'Modules', count: 0 }] : []),
+  ];
+  const current = tabs.find(t => t.id === tab) ?? tabs[0];
+  return (
+    <div className="cd-tools">
+      <div className="cd-tabs">
+        {tabs.map(t => (
+          <button key={t.id} className={`cd-tab${t.id === current.id ? ' active' : ''}`} onClick={() => { setTab(t.id); store('tab', t.id); }}>
+            {t.name}{t.count ? <span className="cd-tab-count">{t.count}</span> : null}
+          </button>
+        ))}
+      </div>
+      <div className="cd-tools-body">
+        {current.id === 'modules' ? <ModulesTable /> : <BreakpointsView />}
+      </div>
+    </div>
   );
 }
 

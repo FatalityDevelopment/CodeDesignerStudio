@@ -150,6 +150,8 @@ export interface Instruction {
   target?: number | null;
   flow: string;
   in_delay_slot: boolean;
+  /** What the instruction does with the values it sees, when hints were asked for (capability code.hints). */
+  hint?: string;
 }
 
 export interface Breakpoint {

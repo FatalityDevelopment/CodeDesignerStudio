@@ -67,42 +67,63 @@ function TargetView() {
   if (s.state === 'launching' || !d) {
     return <div className="run-empty"><p><Codicon name="loading" className="codicon-modifier-spin" /> Starting {s.name}…</p></div>;
   }
+  const reason = p?.reason.replace(/^PAUSE_REASON_/, '').toLowerCase().replace(/_/g, ' ').replace(/^unspecified$/, '');
   return (
     <div className="run-target">
-      <div className="run-toolbar">
-        {p
-          ? <button className="action" title="Continue (F5)" onClick={() => void executeCommand('console.resume')}><Codicon name="debug-continue" /></button>
-          : <button className="action" title="Pause (F6)" onClick={() => void executeCommand('console.pause')}><Codicon name="debug-pause" /></button>}
-        <button className="action" title="Step Over (F10)" disabled={!p} onClick={() => void executeCommand('console.stepOver')}><Codicon name="debug-step-over" /></button>
-        <button className="action" title="Step Into (F11)" disabled={!p} onClick={() => void executeCommand('console.stepInto')}><Codicon name="debug-step-into" /></button>
-        <button className="action" title="Step Out (Shift+F11)" disabled={!p} onClick={() => void executeCommand('console.stepOut')}><Codicon name="debug-step-out" /></button>
-        <button className="action" title={s.launched ? 'Stop (Shift+F5)' : 'Disconnect (Shift+F5)'} onClick={() => void executeCommand('console.stop')}>
-          <Codicon name={s.launched ? 'debug-stop' : 'debug-disconnect'} />
-        </button>
-        <span className="spacer" />
-        <button className="action" title="Game" onClick={openGameView}><Codicon name="device-desktop" /></button>
-        <button className="action" title="Disassembly" onClick={() => showDisassembly()}><Codicon name="symbol-misc" /></button>
-        <button className="action" title="Memory" onClick={() => showMemory()}><Codicon name="database" /></button>
-        <button className="action" title="Console Setup: controllers, memory cards, accessories, settings" onClick={() => showSetup()}><Codicon name="settings-gear" /></button>
-        <button className="action" title="Emulator output" onClick={() => getChannel(OUTPUT_CHANNEL).show()}><Codicon name="output" /></button>
+      <div className={`cd-status ${p ? 'paused' : 'live'}`}>
+        <div className="cd-status-head">
+          <span className="cd-status-dot" />
+          <span className="cd-status-word">{p ? 'Paused' : 'Live'}</span>
+          {reason && <span className="cd-status-reason">{reason}</span>}
+          <span className="spacer" />
+          <button className="action" title="Game" onClick={openGameView}><Codicon name="device-desktop" /></button>
+          <button className="action" title="Disassembly" onClick={() => showDisassembly()}><Codicon name="symbol-misc" /></button>
+          <button className="action" title="Memory" onClick={() => showMemory()}><Codicon name="database" /></button>
+          <button className="action" title="Console Setup: controllers, memory cards, accessories, settings" onClick={() => showSetup()}><Codicon name="settings-gear" /></button>
+          <button className="action" title="Emulator output" onClick={() => getChannel(OUTPUT_CHANNEL).show()}><Codicon name="output" /></button>
+          <button className="action" title={s.launched ? 'Stop (Shift+F5)' : 'Disconnect (Shift+F5)'} onClick={() => void executeCommand('console.stop')}>
+            <Codicon name={s.launched ? 'debug-stop' : 'debug-disconnect'} />
+          </button>
+        </div>
+        <div className="cd-status-buttons">
+          {p
+            ? <button className="cd-big" title="Continue (F5)" onClick={() => void executeCommand('console.resume')}><Codicon name="debug-continue" /> Resume</button>
+            : <button className="cd-big" title="Pause (F6)" onClick={() => void executeCommand('console.pause')}><Codicon name="debug-pause" /> Pause</button>}
+          <button className="cd-big" title="Step Over (F10)" disabled={!p} onClick={() => void executeCommand('console.stepOver')}><Codicon name="debug-step-over" /> Over</button>
+          <button className="cd-big" title="Step Into (F11)" disabled={!p} onClick={() => void executeCommand('console.stepInto')}><Codicon name="debug-step-into" /> Into</button>
+          <button className="cd-big" title="Step Out (Shift+F11)" disabled={!p} onClick={() => void executeCommand('console.stepOut')}><Codicon name="debug-step-out" /> Out</button>
+        </div>
       </div>
-      <dl className="run-facts">
-        <dt>Console</dt><dd>{d.system.name}{d.game?.title ? ` · ${d.game.title}` : ''}</dd>
-        <dt>Emulator</dt><dd>{s.hello?.emulator_name} {s.hello?.emulator_version} <span className="muted">· {s.address}</span></dd>
-        <dt>State</dt><dd>{p ? `Paused (${p.reason.replace(/^PAUSE_REASON_/, '').toLowerCase().replace(/_/g, ' ')})` : 'Running'}</dd>
-      </dl>
+      <div className="cd-card">
+        <div className="cd-card-title"><Codicon name="game" /> {d.game?.title ? 'Loaded game' : d.system.name}</div>
+        {d.game?.title ? (
+          <>
+            <div className="cd-game-title">{d.game.title}</div>
+            <div className="cd-badges">
+              {d.game.serial && <span className="cd-badge">{d.game.serial}</span>}
+              {d.game.region && <span className="cd-badge">{d.game.region}</span>}
+              {d.game.sha1 && <span className="muted cd-hash" title={`SHA-1 ${d.game.sha1}`}>{d.game.sha1.slice(0, 8).toUpperCase()}</span>}
+            </div>
+          </>
+        ) : <div className="muted cd-game-none">No game loaded.</div>}
+        <div className="muted cd-emulator">{s.hello?.emulator_name} {s.hello?.emulator_version} · {s.address}</div>
+      </div>
+      <div className="run-section">Memory regions</div>
+      <div className="cd-regions">
+        {d.spaces.map(sp => (
+          <button key={sp.id} className="cd-region" onClick={() => showMemory(sp.id, 0)}
+            title={`${sp.name} · ${sp.id} · ${sp.kind.replace('SPACE_KIND_', '').toLowerCase()}${sp.writable ? '' : ' · read-only'}`}>
+            <Codicon name={sp.kind === 'SPACE_KIND_CPU_BUS' ? 'symbol-namespace' : 'database'} />
+            <span className="cd-region-name">{sp.name}</span>
+            <span className="cd-region-size">{formatSize(sp.size)}</span>
+          </button>
+        ))}
+      </div>
       <div className="run-section">CPUs</div>
       {d.cpus.map(c => (
         <div key={c.id} className="run-row" title={`${c.isa}${c.capabilities.length ? `\n${c.capabilities.join(', ')}` : ''}`}>
           <Codicon name="chip" /> <span>{c.name}</span>
           {p?.pcs[c.id] !== undefined && <code className="run-pc">{hex(p.pcs[c.id])}</code>}
-        </div>
-      ))}
-      <div className="run-section">Memory</div>
-      {d.spaces.map(sp => (
-        <div key={sp.id} className="run-row" title={`${sp.id} · ${sp.kind.replace('SPACE_KIND_', '').toLowerCase()}${sp.writable ? '' : ' · read-only'}`}>
-          <Codicon name={sp.kind === 'SPACE_KIND_CPU_BUS' ? 'symbol-namespace' : 'database'} /> <span>{sp.name}</span>
-          <span className="muted run-size">{formatSize(sp.size)}</span>
         </div>
       ))}
       <div className="run-section">Devices</div>

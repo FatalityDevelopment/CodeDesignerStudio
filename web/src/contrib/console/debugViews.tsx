@@ -12,7 +12,8 @@ import {
 } from './debugModel';
 import { showDisassembly } from './disassemblyEditor';
 import { showMemory } from './memoryEditor';
-import { hex, toBase64, valueHex, type IoRegister, type Region } from './cdp';
+import { hex, toBase64, valueHex, type Cpu, type IoRegister, type Module, type Region } from './cdp';
+import { groupedHex, operandTokens } from './disasmText';
 import { coverage, coverageText } from './hardwareMap';
 import { labelCount } from './labels';
 import { canTrace } from './accessTrace';
@@ -96,6 +97,96 @@ export function RegistersView() {
         );
       })}
     </div>
+  );
+}
+
+/**
+ * A CPU's registers docked in the Disassembly editor, as Code Designer's: one tab per register group, values in
+ * upper-case hex grouped by 32 bits, changed ones picked out; double-click to edit while paused.
+ */
+export function RegisterPane({ cpu }: { cpu: Cpu }) {
+  const connected = status().state === 'connected';
+  const [groupId, setGroupId] = useState('');
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const pauses = pauseCount();
+  const current = registerValues()[cpu.id];
+  const group = cpu.register_groups.find(g => g.id === groupId) ?? cpu.register_groups[0];
+
+  useEffect(() => { if (connected) { void refreshRegisters(cpu.id); } }, [cpu.id, pauses, connected]);
+
+  if (!group) { return null; }
+  const changed = current ? changedRegisters(current.values, current.previous) : new Set<string>();
+  const commit = async (id: string, bits: number) => {
+    const bytes = registerBytes(draft, bits);
+    setEditing(null);
+    if (bytes === null) { showError(`A ${bits}-bit register takes up to ${Math.ceil(bits / 4)} hex digits.`); return; }
+    try { await cdp('Registers', 'Write', { cpu: cpu.id, register: id, value: { bytes } }); }
+    catch (err) { showError(`Write ${id}: ${(err as Error).message}`); }
+    void refreshRegisters(cpu.id);
+  };
+
+  return (
+    <div className="cd-regs">
+      <div className="cd-tabs">
+        {cpu.register_groups.map(g => (
+          <button key={g.id} className={`cd-tab${g.id === group.id ? ' active' : ''}`} title={g.name} onClick={() => setGroupId(g.id)}>{g.id.toUpperCase()}</button>
+        ))}
+        <span className="spacer" />
+        <button className="action" title="Refresh" onClick={() => void refreshRegisters(cpu.id)}><Codicon name="refresh" /></button>
+      </div>
+      <div className="cd-regs-head">{group.name}{paused() ? '' : ' · running, a snapshot'}</div>
+      <div className="cd-regs-list">
+        {group.registers.map(r => (
+          <div key={r.id} className={`cd-reg${changed.has(r.id) ? ' changed' : ''}`}
+            title={[r.aliases.join(', '), `${r.bits} bits`, r.writable ? 'double-click to edit' : 'read-only'].filter(Boolean).join(' · ')}
+            onDoubleClick={() => { if (r.writable && paused()) { setEditing(r.id); setDraft(valueHex(current?.values[r.id], r.bits)); } }}
+            onContextMenu={e => showContextMenu(e, [
+              { label: 'Copy Value', run: () => void navigator.clipboard?.writeText(valueHex(current?.values[r.id], r.bits)) },
+              { label: 'Show in Disassembly', disabled: r.bits > 64, run: () => showDisassembly(cpu.id, current?.values[r.id]?.u64 ?? 0) },
+              { label: 'Show in Memory', disabled: r.bits > 64, run: () => showMemory(cpu.code_space, current?.values[r.id]?.u64 ?? 0) },
+            ])}>
+            <span className={`cd-reg-name ${operandTokens(r.name)[0]?.cls ?? ''}`}>{r.name}</span>
+            {editing === r.id ? (
+              <input className="input regs-input" autoFocus value={draft} spellCheck={false}
+                onChange={e => setDraft(e.target.value)} onBlur={() => setEditing(null)}
+                onKeyDown={e => { if (e.key === 'Enter') { void commit(r.id, r.bits); } else if (e.key === 'Escape') { setEditing(null); } }} />
+            ) : <code className="cd-reg-value">{groupedHex(valueHex(current?.values[r.id], r.bits))}</code>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The loaded modules as a table (name, version, where their sections are), as Code Designer's Modules tab. */
+export function ModulesTable() {
+  const d = description();
+  const list = modules();
+  if (!list.length) { return <div className="run-empty"><p>No modules are loaded yet.</p></div>; }
+  const size = (m: Module, name: string) => m.sections.find(s => s.name === name)?.range.length;
+  return (
+    <table className="cd-table">
+      <thead><tr><th>Name</th><th>Version</th><th>CPU</th><th className="num">Text</th><th className="num">Text size</th><th className="num">Data</th><th className="num">BSS</th></tr></thead>
+      <tbody>
+        {list.map(m => {
+          const text = m.sections.find(s => s.name === 'text') ?? m.sections[0];
+          const cpu = d?.cpus.find(c => c.id === m.cpu);
+          const digits = Math.max(4, Math.ceil((cpu?.address_bits ?? 32) / 4));
+          return (
+            <tr key={m.id} onClick={() => text && showDisassembly(m.cpu, text.range.address)} title={`${m.name} ${m.version}: show its code`}>
+              <td className="cd-table-name">{m.name}</td>
+              <td>{m.version}</td>
+              <td>{m.cpu}</td>
+              <td className="num cd-table-address">{text ? `0x${hex(text.range.address, digits).toUpperCase()}` : ''}</td>
+              <td className="num">{size(m, 'text') ?? ''}</td>
+              <td className="num">{size(m, 'data') ?? ''}</td>
+              <td className="num">{size(m, 'bss') ?? ''}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
