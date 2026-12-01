@@ -3,7 +3,7 @@
 /* The memory card editor: a header, the space bar, then the save list beside the selected save's preview. */
 .ps2mc { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 20px 24px 16px; gap: 10px; overflow: hidden; }
 .ps2mc-header { display: flex; align-items: center; gap: 8px; flex: none; }
-.ps2mc-header h1 { margin: 0 4px 0 0; font-size: 20px; font-weight: 600; }
+.ps2mc-header h1 { margin: 0 4px 0 0; font-size: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .ps2mc-header .spacer { flex: 1; }
 .ps2mc-header .button { white-space: nowrap; flex: none; }
 .ps2mc-header > .muted { min-width: 0; }
@@ -48,3 +48,14 @@
 .ps2mc-files th { text-align: left; font-weight: 600; color: var(--vscode-descriptionForeground); padding: 3px 6px; border-bottom: 1px solid var(--vscode-widget-border); }
 .ps2mc-files td { padding: 2px 6px; }
 .ps2mc-files code { font-family: var(--vscode-editor-font-family); }
+
+/* The hard disk editor: the partition list beside the selected partition (its icon, header files and files). */
+.ps2hdd-body { grid-template-columns: minmax(240px, 1fr) minmax(360px, 1.4fr); }
+.ps2hdd-stage { max-width: 260px; width: 100%; }
+.ps2hdd-section { font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--vscode-descriptionForeground); margin-top: 10px; }
+.ps2hdd-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin: 4px 0; font-size: 12px; }
+.ps2hdd-crumbs .codicon { font-size: 12px; }
+.ps2hdd-folder-icon { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.ps2hdd-small-stage { width: 96px; }
+.ps2hdd-files td .codicon { font-size: 14px; vertical-align: text-bottom; color: var(--vscode-descriptionForeground); }
+.ps2hdd-dir { cursor: default; }
