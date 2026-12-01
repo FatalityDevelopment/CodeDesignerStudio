@@ -2,6 +2,7 @@
 // step, the Run side bar with what the target is, a status bar item, and the game view. Console-neutral: the
 // target describes itself over the Console Debug Protocol.
 
+import { renderSnapshotManager, showSnapshotManager, SNAPSHOT_MANAGER } from './snapshotManager';
 import { codeViewOf } from './regionCode';
 import { ARCHIVE_SETTING, CHEAT_ARCHIVE, renderCheatArchive, showCheatArchive } from './cheatArchive';
 import { COMPATIBILITY, renderCompatibility, showCompatibility } from './compatibility';
@@ -95,6 +96,7 @@ function TargetView() {
           <button className="action" title="Disassembly" onClick={() => showDisassembly()}><Codicon name="symbol-misc" /></button>
           <button className="action" title="Memory" onClick={() => showMemory()}><Codicon name="database" /></button>
           <button className="action" title="Controller: press buttons in the game, build Joker codes" onClick={() => showController()}><Codicon name="game" /></button>
+          <button className="action" title="Snapshots: save memory and the screen, compare, restore, address history" onClick={() => showSnapshotManager()}><Codicon name="device-camera" /></button>
           <button className="action" title="Console Setup: controllers, memory cards, accessories, settings" onClick={() => showSetup()}><Codicon name="settings-gear" /></button>
           <button className="action" title="Emulator output" onClick={() => getChannel(OUTPUT_CHANNEL).show()}><Codicon name="output" /></button>
           <button className="action" title={s.launched ? 'Stop (Shift+F5)' : 'Disconnect (Shift+F5)'} onClick={() => void executeCommand('console.stop')}>
@@ -257,6 +259,7 @@ export function activateConsole(): void {
   registerEditorType({ typeId: CHEAT_MANAGER, render: renderCheatManager });
   registerEditorType({ typeId: CONTROLLER, render: renderController });
   registerEditorType({ typeId: CHEAT_ARCHIVE, render: renderCheatArchive });
+  registerEditorType({ typeId: SNAPSHOT_MANAGER, render: renderSnapshotManager });
   registerEditorType({ typeId: COMPATIBILITY, render: renderCompatibility });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
   registerEditorType({ typeId: MEMORY_DIFF, render: renderMemoryDiff });
@@ -308,6 +311,7 @@ export function activateConsole(): void {
   registerCommand({ id: 'console.labelManager', title: 'Label Manager', category: 'Run', run: () => showLabelManager() });
   registerCommand({ id: 'console.cheatManager', title: 'Cheat Manager', category: 'Run', run: () => showCheatManager() });
   registerCommand({ id: 'console.cheatArchive', title: 'Cheat Archive', category: 'Run', run: () => showCheatArchive() });
+  registerCommand({ id: 'console.snapshots', title: 'Snapshot Manager', category: 'Run', run: () => showSnapshotManager() });
   registerCommand({ id: 'console.compatibility', title: 'Game Compatibility', category: 'Run', run: () => showCompatibility() });
   registerCommand({ id: 'console.controller', title: 'Controller', category: 'Run', run: () => showController() });
   registerCommand({ id: 'console.refreshSymbols', title: 'Refresh Symbols', category: 'Run', enabled: () => hasCapability('symbols'), run: () => refreshSymbols() });

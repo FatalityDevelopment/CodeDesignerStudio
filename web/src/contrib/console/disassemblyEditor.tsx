@@ -6,6 +6,7 @@
 // right-click for Run to Here; the wheel and the keys scroll. Works for any ISA: instruction sizes come from
 // the emulator, and scrolling up asks for the instructions before the top line.
 
+import { showAddressHistory } from './snapshotManager';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { signal } from '../../base/signals';
@@ -550,6 +551,7 @@ function Disassembly() {
                   { label: line.data ? `Format as… (now ${line.data})` : 'Format as…', run: () => void pickFormat(line.address) },
                   ...(line.data ? [{ label: 'Show as Code', keybinding: 'A', run: () => formatAs(line.address, null) }] : []),
                   { label: 'Show in Memory', run: () => showMemory(cpu.code_space, line.address) },
+                  { label: 'Address History (Snapshots)', run: () => showAddressHistory(cpu.id, line.address) },
                   null,
                   { label: 'Copy Address', run: () => void navigator.clipboard?.writeText(hex(line.address, digits).toUpperCase()) },
                   { label: 'Copy Line', run: () => void navigator.clipboard?.writeText(`${hex(line.address, digits).toUpperCase()}  ${line.text}${comment ? `  ; ${comment}` : ''}`) },
