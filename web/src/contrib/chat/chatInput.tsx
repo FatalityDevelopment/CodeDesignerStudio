@@ -2,6 +2,7 @@
 // pasted images), Add Context, `/` for skills and commands, and under it the model, effort, agent, mode and tools
 // pickers with Send / Stop.
 
+import { accountChoices } from '../accounts/claudeAccounts';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Codicon } from '../../base/Codicon';
@@ -268,7 +269,7 @@ export function ChatInput({ onSent }: { onSent: () => void }) {
           <EffortPicker />
           <AgentPicker />
           <Picker setting="chat.claude.permissionMode" options={MODES} title="What Claude may do without asking" />
-          <Picker setting="chat.claude.account" options={[['subscription', 'Claude subscription'], ['apiKey', 'API key']]} title="Account" />
+          <Picker setting="chat.claude.account" options={accountChoices()} title="Account: which Claude subscription (or the API key) the chat runs on" />
           <ToolsPicker />
           <span className="chat-input-spacer" />
           {busy

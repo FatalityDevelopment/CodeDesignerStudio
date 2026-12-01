@@ -3,8 +3,10 @@
 //   GET  /api/accounts?claudePath=           Claude Code's install and login, the API key (masked), Codex
 //   POST /api/accounts/anthropic-key         {key}: store the key (this machine only)
 //   POST /api/accounts/anthropic-key/remove
-//   POST /api/accounts/claude/logout         `claude auth logout`
-//   POST /api/accounts/claude/login          `claude auth login` in its own console window
+//   POST /api/accounts/claude/logout?account=          `claude auth logout` (of an added account, or the default)
+//   POST /api/accounts/claude/login?account=&email=    `claude auth login` in its own console window
+//   POST /api/accounts/claude/add            {label}: another Claude account, with a configuration folder of its own
+//   POST /api/accounts/claude/rename         {account, label};  POST …/remove?account=  (claudeAccounts.ts)
 //   GET  /api/claude/capabilities            Claude Code's models, agents and commands
 //   GET  /api/claude/customizations          agents, skills, commands, CLAUDE.md;  POST …/create
 //   GET  /api/claude/hooks                   hooks in the settings files;  POST …/add, …/remove
@@ -28,6 +30,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
 import { anthropicKeySummary, isPlausibleAnthropicKey, setAnthropicKey } from './accounts.ts';
 import { claudeLoginWindow, claudeLogout, claudeStatus } from './claudeCli.ts';
+import { addClaudeAccount, configDirFor, listClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from './claudeAccounts.ts';
 import { chatSession, deleteChat, isChatId, listChats, parseOptions } from './session.ts';
 import { claudeCapabilities } from './capabilities.ts';
 import { createCustomization, listCustomizations } from './customizations.ts';
@@ -59,8 +62,16 @@ export async function handleChatRoutes(req: IncomingMessage, res: ServerResponse
   try {
     switch (route) {
       case 'GET /api/accounts': {
-        const [claude, key] = await Promise.all([claudeStatus(url.searchParams.get('claudePath')), anthropicKeySummary()]);
-        json(res, 200, { claude, anthropicKey: key, codex: { installed: onPath(process.platform === 'win32' ? 'codex.exe' : 'codex') || onPath('codex') } });
+        const claudePath = url.searchParams.get('claudePath');
+        const added = await listClaudeAccounts();
+        const [claude, key, statuses] = await Promise.all([
+          claudeStatus(claudePath), anthropicKeySummary(),
+          Promise.all(added.map(async a => ({ ...a, status: await claudeStatus(claudePath, await configDirFor(a.id)) }))),
+        ]);
+        json(res, 200, {
+          claude, claudeAccounts: statuses, anthropicKey: key,
+          codex: { installed: onPath(process.platform === 'win32' ? 'codex.exe' : 'codex') || onPath('codex') },
+        });
         return true;
       }
       case 'POST /api/accounts/anthropic-key': {
@@ -74,18 +85,40 @@ export async function handleChatRoutes(req: IncomingMessage, res: ServerResponse
         await setAnthropicKey(null);
         json(res, 200, await anthropicKeySummary());
         return true;
-      case 'POST /api/accounts/claude/login':
-        json(res, 200, { started: claudeLoginWindow(url.searchParams.get('claudePath')) });
+      case 'POST /api/accounts/claude/login': {
+        const q = url.searchParams;
+        const dir = await configDirFor(q.get('account'));
+        json(res, 200, { started: claudeLoginWindow(q.get('claudePath'), dir, q.get('email') ?? undefined) });
         return true;
+      }
       case 'POST /api/accounts/claude/logout':
-        json(res, 200, { ok: await claudeLogout(url.searchParams.get('claudePath')) });
+        json(res, 200, { ok: await claudeLogout(url.searchParams.get('claudePath'), await configDirFor(url.searchParams.get('account'))) });
         return true;
+      case 'POST /api/accounts/claude/add':
+        try { json(res, 200, await addClaudeAccount(String((await readJson(req)).label ?? ''))); }
+        catch (err) { json(res, 400, { error: (err as Error).message }); }
+        return true;
+      case 'POST /api/accounts/claude/rename': {
+        const b = await readJson(req);
+        await renameClaudeAccount(String(b.account ?? ''), String(b.label ?? ''));
+        json(res, 200, {});
+        return true;
+      }
+      case 'POST /api/accounts/claude/remove': {
+        const id = url.searchParams.get('account') ?? '';
+        const dir = await configDirFor(id);
+        if (dir) { await claudeLogout(url.searchParams.get('claudePath'), dir); }
+        await removeClaudeAccount(id);
+        json(res, 200, {});
+        return true;
+      }
       case 'GET /api/claude/capabilities': {
         const q = url.searchParams;
         try {
           json(res, 200, await claudeCapabilities({
             claudePath: q.get('claudePath') || null, cwd: q.get('cwd') || null,
             auth: q.get('auth') === 'apiKey' ? 'apiKey' : 'subscription', refresh: q.get('refresh') === '1',
+            configDir: await configDirFor(q.get('account')),
           }));
         } catch (err) { json(res, 503, { error: (err as Error).message }); }
         return true;

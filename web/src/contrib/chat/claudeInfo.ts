@@ -2,6 +2,7 @@
 // and commands (skills). Loaded from the server (which asks Claude Code), again when the account, Claude Code's
 // path or the folder changes.
 
+import { chosenAccount } from '../accounts/claudeAccounts';
 import { effect, signal, untracked } from '../../base/signals';
 import { getSetting } from '../../platform/configuration';
 import { workspaceFolder } from '../files/workspace';
@@ -30,7 +31,8 @@ export async function loadCapabilities(refresh = false): Promise<void> {
   const params = new URLSearchParams({
     claudePath: getSetting<string>('chat.claude.path'),
     cwd: workspaceFolder() ?? '',
-    auth: getSetting<string>('chat.claude.account'),
+    auth: chosenAccount().auth,
+    account: chosenAccount().claudeAccount ?? '',
     ...(refresh ? { refresh: '1' } : {}),
   });
   try {

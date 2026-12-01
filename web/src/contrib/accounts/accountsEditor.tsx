@@ -1,4 +1,5 @@
-// Accounts: the logins the chat can use, as one screen. Claude Code's own sign-in (your Claude subscription, used
+// Accounts: the logins the chat can use, as one screen. Claude subscriptions: Claude Code's own sign-in and any added
+// accounts, each signed in on its own (claudeAccounts.ts). Claude Code's own sign-in (your Claude subscription, used
 // by Claude Code on this machine), an Anthropic API key (kept by the local server, shown masked), ChatGPT
 // through OpenAI's Codex CLI once its engine is added, and GitHub for installing emulators from private releases.
 
@@ -12,12 +13,12 @@ import { confirm } from '../../platform/dialogs';
 import { error, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
 import { newTerminal } from '../terminal/terminalView';
+import { showInputBox } from '../../platform/quickInput';
+import { claudeAccounts as claudeAccountsSignal, defaultClaudeStatus, refreshClaudeAccounts, type AddedClaudeAccount, type ClaudeStatus } from './claudeAccounts';
 
 interface Accounts {
-  claude: {
-    installed: boolean; path: string | null; version: string | null; loggedIn: boolean;
-    authMethod: string | null; account: string | null; subscription: string | null;
-  };
+  claude: ClaudeStatus;
+  claudeAccounts?: AddedClaudeAccount[];
   anthropicKey: { set: boolean; masked: string | null };
   codex: { installed: boolean };
 }
@@ -25,8 +26,86 @@ interface Accounts {
 async function fetchAccounts(): Promise<Accounts | null> {
   try {
     const res = await fetch(`/api/accounts?${new URLSearchParams({ claudePath: getSetting<string>('chat.claude.path') })}`);
-    return res.ok ? await res.json() : null;
+    if (!res.ok) { return null; }
+    const body = await res.json() as Accounts;
+    defaultClaudeStatus.set(body.claude);
+    claudeAccountsSignal.set(body.claudeAccounts ?? []);
+    return body;
   } catch { return null; }
+}
+
+const claudeQuery = (extra: Record<string, string> = {}) =>
+  new URLSearchParams({ claudePath: getSetting<string>('chat.claude.path'), ...extra });
+
+/** Signs an account in: Claude Code's sign-in in its own window, with the email to pre-fill. */
+async function signIn(status: ClaudeStatus, id?: string): Promise<void> {
+  const email = await showInputBox({
+    title: 'Sign in to Claude',
+    placeholder: 'The account\'s email (optional: fills in the sign-in page)',
+  });
+  if (email === undefined) { return; }
+  const res = await fetch(`/api/accounts/claude/login?${claudeQuery({ ...(id ? { account: id } : {}), ...(email.trim() ? { email: email.trim() } : {}) })}`, { method: 'POST' });
+  const started = res.ok && (await res.json()).started;
+  if (!started) {
+    // Without a console window of its own (not Windows): a terminal, for Claude Code's own sign-in only.
+    if (id) { error('Signing in an added account needs Windows here.'); return; }
+    void newTerminal(undefined, undefined, `& "${status.path}" auth login${email.trim() ? ` --email ${email.trim()}` : ''}`);
+  }
+  info('Claude Code opens the sign-in page in your browser. If the browser is signed in to a different Claude account, '
+    + 'copy the link from the Claude Code window into a private window (or a browser profile signed in to this account) and '
+    + 'approve it there. Then come back here: this page checks again.', { source: 'Accounts' });
+}
+
+async function addAccount(refresh: () => void): Promise<void> {
+  const label = await showInputBox({ title: 'Add a Claude account', placeholder: 'A name for it: its email, or "Work"' });
+  if (!label?.trim()) { return; }
+  const res = await fetch('/api/accounts/claude/add', { method: 'POST', body: JSON.stringify({ label }) });
+  const body = await res.json();
+  if (!res.ok) { error(body.error ?? 'The account could not be added.'); return; }
+  refresh();
+  info(`Added "${body.label}". Sign it in, then pick it for the chat.`);
+}
+
+/** One Claude account: its sign-in, Sign In / Sign Out, choosing it for the chat, and (an added one) rename and remove. */
+function ClaudeAccount({ id, label, detail, status, value, onChange }: {
+  id?: string; label: string; detail?: string; status: ClaudeStatus; value: string; onChange: () => void;
+}) {
+  const query = (extra: Record<string, string> = {}) => claudeQuery({ ...(id ? { account: id } : {}), ...extra });
+  return (
+    <div className="claude-account">
+      <div className="claude-account-head">
+        <strong>{label}</strong>{detail && <span className="muted"> · {detail}</span>}
+        <span className="spacer" />
+        {id && <button className="action" title="Rename" onClick={async () => {
+          const name = await showInputBox({ title: 'Rename the account', value: label });
+          if (!name?.trim()) { return; }
+          await fetch('/api/accounts/claude/rename', { method: 'POST', body: JSON.stringify({ account: id, label: name }) });
+          onChange();
+        }}><Codicon name="edit" /></button>}
+        {id && <button className="action" title="Remove" onClick={async () => {
+          if (!(await confirm(`Remove "${label}"?`, 'It is signed out and its folder (its sign-in and chat sessions) is deleted. Your agents, skills and the other accounts are kept.', 'Remove'))) { return; }
+          await fetch(`/api/accounts/claude/remove?${query()}`, { method: 'POST' });
+          if (getSetting<string>('chat.claude.account') === value) { await updateSetting('chat.claude.account', 'subscription'); }
+          onChange();
+        }}><Codicon name="trash" /></button>}
+      </div>
+      <div className="claude-account-status">
+        {status.loggedIn
+          ? <><Codicon name="pass-filled" className="ok" /> Signed in{status.account ? ` as ${status.account}` : ''}{status.subscription ? ` (${status.subscription})` : ''}{status.authMethod ? <span className="muted"> · {status.authMethod}</span> : null}</>
+          : <><Codicon name="circle-slash" className="off" /> Not signed in</>}
+      </div>
+      <div className="account-buttons">
+        {status.loggedIn
+          ? <button className="button secondary" onClick={async () => {
+              if (!(await confirm(`Sign out of ${label}?`, id ? 'Only this account signs out.' : 'Claude Code in your terminals signs out too.', 'Sign Out'))) { return; }
+              await fetch(`/api/accounts/claude/logout?${query()}`, { method: 'POST' });
+              onChange();
+            }}>Sign Out</button>
+          : <button className="button" onClick={() => void signIn(status, id)}>Sign In</button>}
+        <UseFor value={value} label={id ? `"${label}"` : 'Claude Code\'s own sign-in'} />
+      </div>
+    </div>
+  );
 }
 
 function UseFor({ value, label }: { value: string; label: string }) {
@@ -54,6 +133,7 @@ function AccountsEditor() {
   if (accounts === undefined) { return <div className="editor-loading" />; }
   if (accounts === null) { return <div className="editor-message">The Code Designer server is not running (npm start in server/), so accounts cannot be checked.</div>; }
   const { claude, anthropicKey, codex } = accounts;
+  const claudeAccounts = accounts.claudeAccounts ?? [];
 
   const saveKey = async () => {
     setBusy(true);
@@ -74,7 +154,7 @@ function AccountsEditor() {
         <p className="accounts-intro">The logins the chat can use. Credentials stay on this machine.</p>
 
         <section className="account-card">
-          <header><Codicon name="sparkle" /><h2>Claude subscription</h2>
+          <header><Codicon name="sparkle" /><h2>Claude subscriptions</h2>
             <button className="action" title="Refresh" onClick={refresh}><Codicon name="refresh" /></button></header>
           {!claude.installed ? (
             <>
@@ -84,29 +164,14 @@ function AccountsEditor() {
             </>
           ) : (
             <>
-              <dl className="account-facts">
-                <dt>Claude Code</dt><dd>{claude.version ?? 'installed'} <span className="muted">{claude.path}</span></dd>
-                <dt>Status</dt>
-                <dd>{claude.loggedIn
-                  ? <><Codicon name="pass-filled" className="ok" /> Signed in{claude.account ? ` as ${claude.account}` : ''}{claude.subscription ? ` (${claude.subscription})` : ''}{claude.authMethod ? <span className="muted"> · {claude.authMethod}</span> : null}</>
-                  : <><Codicon name="circle-slash" className="off" /> Not signed in</>}</dd>
-              </dl>
-              <p className="muted">The chat runs Claude Code on this machine with its own sign-in, so your Claude Pro or Max plan's usage applies.</p>
+              <p className="muted">The chat runs Claude Code {claude.version ?? ''} on this machine ({claude.path}) with a subscription's own
+                sign-in, so that plan's usage applies. Each account keeps its own sign-in; pick the one the chat uses.</p>
+              <ClaudeAccount label="Claude Code's own sign-in" detail="also the one your terminals use" status={claude} value="subscription" onChange={refresh} />
+              {claudeAccounts.map(a => (
+                <ClaudeAccount key={a.id} id={a.id} label={a.label} status={a.status} value={`claude:${a.id}`} onChange={refresh} />
+              ))}
               <div className="account-buttons">
-                {claude.loggedIn
-                  ? <button className="button secondary" onClick={async () => {
-                      if (!(await confirm('Sign out of Claude Code?', 'Claude Code in your terminals signs out too.', 'Sign Out'))) { return; }
-                      await fetch(`/api/accounts/claude/logout?${new URLSearchParams({ claudePath: getSetting<string>('chat.claude.path') })}`, { method: 'POST' });
-                      refresh();
-                    }}>Sign Out</button>
-                  : <button className="button" onClick={async () => {
-                      // Its own console window: the sign-in outlives this page reloading while the browser redirect is pending.
-                      const res = await fetch(`/api/accounts/claude/login?${new URLSearchParams({ claudePath: getSetting<string>('chat.claude.path') })}`, { method: 'POST' });
-                      const started = res.ok && (await res.json()).started;
-                      if (!started) { void newTerminal(undefined, undefined, `& "${claude.path}" auth login`); }
-                      info('Finish signing in in the browser window Claude Code opens, then come back here: this page checks again.');
-                    }}>Sign In</button>}
-                <UseFor value="subscription" label="your Claude subscription" />
+                <button className="button secondary" onClick={() => void addAccount(refresh)}><Codicon name="add" /> Add Another Claude Account…</button>
               </div>
             </>
           )}
@@ -190,6 +255,8 @@ function GithubCard() {
 }
 
 export function activateAccounts(): void {
+  // The chat's account picker names the added accounts: read them once at start.
+  void refreshClaudeAccounts();
   registerEditorType({ typeId: 'workbench.accounts', render: () => <AccountsEditor /> });
   registerCommand({
     id: 'workbench.action.openAccounts', title: 'Accounts', category: 'Preferences',
