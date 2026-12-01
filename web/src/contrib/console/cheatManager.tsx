@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import { Codicon } from '../../base/Codicon';
 import { signal } from '../../base/signals';
+import { loadJson, saveJson } from '../../base/storage';
 import { confirm } from '../../platform/dialogs';
 import { showFileDialog } from '../../platform/fileDialog';
 import { fs } from '../../platform/fileSystem';
@@ -25,7 +26,7 @@ import { status } from './consoleService';
 export const CHEAT_MANAGER = 'console.cheatManager';
 
 /** How Send sends, remembered across sessions. */
-const sendMode = signal<'engine' | 'once'>((localStorage.getItem('cheatManager.mode') as 'engine' | 'once') || 'engine');
+const sendMode = signal<'engine' | 'once'>(loadJson<{ mode: 'engine' | 'once' }>('cheatManager.mode', { mode: 'engine' }).mode);
 
 export function showCheatManager(): void {
   editors.openEditor({ typeId: CHEAT_MANAGER, resource: 'console-cheat-manager', title: 'Cheat Manager', icon: 'sparkle' });
@@ -182,7 +183,7 @@ function CheatManager() {
     }
   };
 
-  const setMode = (m: 'engine' | 'once') => { sendMode.set(m); localStorage.setItem('cheatManager.mode', m); };
+  const setMode = (m: 'engine' | 'once') => { sendMode.set(m); saveJson('cheatManager.mode', { mode: m }); };
   const dot = (c: Cheat) => {
     const r = results.get(c.source);
     if (!r) { return ''; }

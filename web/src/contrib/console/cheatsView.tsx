@@ -19,13 +19,13 @@ import { codeText, parseCodeText, parsePasted, plural } from './cheatModel';
 const PANEL_CHEAT = 'code entry';
 
 export function CheatsView() {
-  const [text, setText] = useState(() => loadJson<string>('cheatsView.text', ''));
-  const [mode, setMode] = useState<'engine' | 'once'>(() => loadJson<'engine' | 'once'>('cheatsView.mode', 'engine'));
+  const [text, setText] = useState(() => loadJson<{ text: string }>('cheatsView', { text: '' }).text);
+  const [mode, setMode] = useState<'engine' | 'once'>(() => loadJson<{ mode: 'engine' | 'once' }>('cheatsView.mode', { mode: 'engine' }).mode);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ from: string; r: CdsResult } | null>(null);
   const connected = status().state === 'connected';
 
-  const edit = (value: string) => { setText(value); saveJson('cheatsView.text', value); };
+  const edit = (value: string) => { setText(value); saveJson('cheatsView', { text: value }); };
   const folder = scriptFolder();
 
   const compile = async (source: string, path?: string): Promise<CdsResult | null> => {
@@ -91,7 +91,7 @@ export function CheatsView() {
         <button className="cd-tool" disabled={!text.trim()} title="Add these codes to the Cheat Manager's list" onClick={addToList}><Codicon name="add" /></button>
       </div>
       <div className="cv-actions">
-        <select className="cd-tool" value={mode} onChange={e => { const m = e.target.value as 'engine' | 'once'; setMode(m); saveJson('cheatsView.mode', m); }}>
+        <select className="cd-tool" value={mode} onChange={e => { const m = e.target.value as 'engine' | 'once'; setMode(m); saveJson('cheatsView.mode', { mode: m }); }}>
           <option value="engine">Engine (every frame)</option>
           <option value="once">Once (memory write)</option>
         </select>

@@ -51,7 +51,7 @@ const ownWrites = new Map<string, number>();
 
 async function readLists(game: string): Promise<ListFile[]> {
   const dir = cheatsDir();
-  if (!dir) { return loadJson<ListFile[]>(`cheatLists.${game}`, []); }
+  if (!dir) { return loadJson<{ lists: ListFile[] }>(`cheatLists.${game}`, { lists: [] }).lists; }
   const folder = joinPath(dir, game);
   const lists: ListFile[] = [];
   try {
@@ -67,7 +67,7 @@ async function readLists(game: string): Promise<ListFile[]> {
 
 async function writeList(game: string, entry: ListFile): Promise<void> {
   const dir = cheatsDir();
-  if (!dir) { saveJson(`cheatLists.${game}`, state().lists); return; }
+  if (!dir) { saveJson(`cheatLists.${game}`, { lists: state().lists }); return; }
   await fs.mkdir(dir).catch(() => {});
   await fs.mkdir(joinPath(dir, game)).catch(() => {});
   const path = joinPath(dir, game, `${entry.file}.json`);
@@ -102,7 +102,7 @@ export async function deleteList(file: string): Promise<void> {
   const { game, lists } = state();
   state.set({ game, lists: lists.filter(l => l.file !== file) });
   const dir = cheatsDir();
-  if (!dir) { saveJson(`cheatLists.${game}`, state().lists); return; }
+  if (!dir) { saveJson(`cheatLists.${game}`, { lists: state().lists }); return; }
   const path = joinPath(dir, game, `${file}.json`);
   ownWrites.set(basename(path).toLowerCase(), Date.now());
   await fs.delete(path).catch(() => {});
