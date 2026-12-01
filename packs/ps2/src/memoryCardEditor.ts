@@ -1,4 +1,4 @@
-// The PS2 memory card editor: a .ps2 card's saves with their 3D icons, titles, sizes and dates, a preview of the
+// The PS2 memory card editor: a card's saves (a .ps2 image, or a folder card as PCSX2 keeps them) with their 3D icons, titles, sizes and dates, a preview of the
 // selected save as the PS2 browser shows it, export and import as .psu, delete, and formatting a blank card. While
 // the card is in a running emulator's slot, the file is what was last saved and edits wait for the card to be ejected
 // (the emulator would write its own copy over them).
@@ -8,6 +8,7 @@ import type { EditorInput } from '../../../web/src/workbench/editors';
 import type { PackApi } from '../../../web/src/contrib/packs/packService';
 import { parseIcon, parseIconSys, type IconModel, type IconSys } from './icon';
 import { IconStage, type IconView } from './iconRenderer';
+import { FolderCard, ImageCard, type CardFiles, type CardSource } from './cardSource';
 import { iconSysTitle, MemoryCard, MemoryCardError, type Save } from './memcard';
 
 export const MEMORY_CARD_EDITOR = 'ps2.memoryCard';
@@ -52,6 +53,7 @@ function iconsOf(read: (file: string) => Uint8Array): SaveIcons {
 
 export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNode {
   const { React, h } = api;
+  const files: CardFiles = { read: api.files.read, write: api.files.write, list: api.files.list, mkdir: api.files.mkdir, delete: api.files.delete };
   let stage: IconStage | null | undefined;
   /** The one WebGL stage every icon on the page is drawn with; null when WebGL is not available. */
   const stageOf = () => {
@@ -123,7 +125,7 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
   }
 
   function CardView({ path }: { path: string }) {
-    const [card, setCard] = React.useState<MemoryCard | null>(null);
+    const [card, setCard] = React.useState<CardSource | null>(null);
     const [fileSize, setFileSize] = React.useState(0);
     const [problem, setProblem] = React.useState<{ message: string; unformatted: boolean } | null>(null);
     const [busy, setBusy] = React.useState(false);
@@ -132,9 +134,13 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
 
     const load = async () => {
       try {
-        const bytes = await api.files.read(path);
-        setFileSize(bytes.length);
-        setCard(new MemoryCard(bytes));
+        if ((await api.files.stat(path)).type === 'directory') {
+          setCard(await FolderCard.open(path, files));
+        } else {
+          const bytes = await api.files.read(path);
+          setFileSize(bytes.length);
+          setCard(new ImageCard(new MemoryCard(bytes), path, files));
+        }
         setProblem(null);
       } catch (err) {
         setCard(null);
@@ -179,8 +185,7 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
       }
       void change(async () => {
         if (!(await api.input.confirm(`Delete ${titleOf(save)} from this card?`, save.name, 'Delete'))) { return false; }
-        card!.deleteSave(save.name);
-        await api.files.write(path, card!.image);
+        await card!.deleteSave(save.name);
       });
     };
 
@@ -189,12 +194,11 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
       if (!source) { return false; }
       const bytes = await api.files.read(source);
       let name: string;
-      try { name = card!.importPsu(bytes); } catch (err) {
+      try { name = await card!.importPsu(bytes); } catch (err) {
         if (!(err instanceof MemoryCardError) || !/already on this card/.test(err.message)) { throw err; }
         if (!(await api.input.confirm(`${err.message} Replace it?`, undefined, 'Replace'))) { return false; }
-        name = card!.importPsu(bytes, { overwrite: true });
+        name = await card!.importPsu(bytes, { overwrite: true });
       }
-      await api.files.write(path, card!.image);
       setSelected(name);
       api.notifications.info(`Imported ${name}.`);
     });
@@ -217,7 +221,7 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
       h('div', { className: 'ps2mc-header' },
         h('h1', null, path.split(/[\\/]/).pop()),
         h('span', { className: 'muted' }, space
-          ? `PS2 memory card · ${saves.length} save${saves.length === 1 ? '' : 's'} · ${size(space.total - space.free)} used · ${size(space.free)} free${card!.hasEcc ? '' : ' · no ECC'}`
+          ? [`PS2 memory card`, `${saves.length} save${saves.length === 1 ? '' : 's'}`, `${size(space.total - space.free)} used`, `${size(space.free)} free`, ...card!.notes()].join(' · ')
           : 'PS2 memory card'),
         h('span', { className: 'spacer' }),
         card ? h('button', { className: 'button', disabled: busy || !!slot, onClick: importPsu }, 'Import .psu…') : null,
