@@ -54,6 +54,11 @@ debugger and its memory regions.
   - **Memory editor:** any memory space as hex and text, including 4 GiB address spaces. It has Go to, Live refresh
     while running, typed edits in writable spaces, highlights for changed bytes, u8/u16/u32 at the cursor, and
     break-on-read/write from the context menu.
+  - **Memory Diff** (the diff button on Memory Map, or the command): compare a snapshot with memory now or with
+    another snapshot (compared in the emulator, which keeps the snapshots), or a dump file with memory or another
+    dump. Changes show as hunks of changed words with both sides' values, the difference (and as floats), and what
+    each side disassembles to; filter by address range, open a hunk in Memory, or copy side B's words as raw cheat
+    codes.
   - **Run side bar:** Registers (per CPU and group, changes since the last pause highlighted, double-click to edit),
     Breakpoints (enable, hit counts, remove), and the Memory Map (every space and its regions, opening in Memory).
 - **Console Setup** (gear in the Run side bar or the Game view), built from what the emulator describes:

@@ -37,6 +37,11 @@ export interface CheatFormat {
   detect?: (text: string) => number;
   /** Settings this format needs when it is read or written. */
   options?: CheatOption[];
+  /**
+   * Codes that write `bytes` at `address` of memory space `space` (for a raw format: Memory Diff's Copy as Codes);
+   * undefined when codes cannot write there.
+   */
+  write?: (space: string, address: number, bytes: Uint8Array) => string[] | undefined;
 }
 
 const formats = signal<CheatFormat[]>([]);
@@ -79,4 +84,14 @@ export function convertCheats(text: string, from: CheatFormat, to: CheatFormat, 
   if (to.raw) { return raw; }
   if (!to.fromRaw) { throw new Error(`${to.name} cannot be written from raw codes.`); }
   return to.fromRaw(raw);
+}
+
+/** Codes writing `bytes` at `address` of `space` in the console's raw format, or undefined when it has none for it. */
+export function writeCodes(consoleId: string, space: string, address: number, bytes: Uint8Array): string[] | undefined {
+  for (const f of formats()) {
+    if (f.console !== consoleId || !f.write) { continue; }
+    const codes = f.write(space, address, bytes);
+    if (codes) { return codes; }
+  }
+  return undefined;
 }
