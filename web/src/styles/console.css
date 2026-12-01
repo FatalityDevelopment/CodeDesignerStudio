@@ -473,6 +473,7 @@ select.cd-tool { padding: 0 4px; }
 .ctl-empty { padding: 16px; color: var(--vscode-descriptionForeground); }
 .ctl-seg { display: inline-flex; gap: 1px; }
 .ctl-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; }
+.ctl.collapsed .ctl-body { grid-template-columns: minmax(0, 1fr); }
 .ctl-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px; min-height: 0; overflow: auto; background: radial-gradient(ellipse at center, #2a2a2e 0%, #1a1a1c 75%); }
 .ctl-pad { position: relative; width: 100%; max-width: 900px; user-select: none; }
 .ctl-pad img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -553,3 +554,72 @@ select.cd-tool { padding: 0 4px; }
 .scan-pointers-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--vscode-widget-border, #ffffff1a); }
 .scan-pointers-list { flex: 1; overflow: auto; padding: 6px 10px; font-size: 12px; }
 .scan-pointers-list code { font-family: var(--vscode-editor-font-family); }
+
+/* Game covers (gameCover.tsx): a DVD case's proportions. */
+.game-cover { position: relative; aspect-ratio: 0.71; flex: none; border-radius: 3px; overflow: hidden; background: linear-gradient(160deg, #2c3a55, #161b26); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); }
+.game-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity 0.15s; }
+.game-cover-blank { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, 0.55); font-weight: 600; font-size: 0.9em; letter-spacing: 0.04em; }
+.game-cover.tiny { width: 28px; font-size: 9px; }
+.game-cover.small { width: 44px; font-size: 11px; }
+.game-cover.medium { width: 72px; font-size: 14px; }
+.game-cover.large { width: 180px; font-size: 26px; }
+.cd-game { display: flex; gap: 10px; align-items: flex-start; }
+.cd-game-text { min-width: 0; flex: 1; }
+
+/* Game Compatibility (compatibility.tsx) and the Cheat Archive (cheatArchive.tsx): a long game list beside one game. */
+.compat, .archive { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 16px 20px 12px; gap: 10px; overflow: hidden; }
+.compat-header, .archive-header { display: flex; align-items: center; gap: 10px; flex: none; flex-wrap: wrap; }
+.compat-header h1, .archive-header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+.archive-header .spacer { flex: 1; }
+.archive-folder { display: inline-flex; align-items: center; gap: 4px; padding: 1px 2px 1px 8px; border-radius: 10px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.archive-folder .action { color: inherit; }
+.compat-stats { display: flex; flex-wrap: wrap; gap: 4px; flex: none; }
+.compat-stat { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--vscode-widget-border, #ffffff1f); border-radius: 12px; background: transparent; color: var(--vscode-foreground); cursor: pointer; }
+.compat-stat b { font-weight: 600; opacity: 0.8; }
+.compat-stat.active { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-color: transparent; }
+.compat-body, .archive-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 14px; }
+.compat-list-pane, .archive-list-pane { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.compat-filters { display: flex; gap: 6px; }
+.compat-filters .input { flex: 1; min-width: 0; }
+.compat-list { flex: 1; min-height: 0; border: 1px solid var(--vscode-widget-border, #ffffff14); border-radius: 4px; }
+.compat-row { display: flex; align-items: center; gap: 10px; height: 100%; padding: 0 10px; cursor: pointer; border-bottom: 1px solid var(--vscode-widget-border, #ffffff0d); box-sizing: border-box; }
+.compat-row:hover { background: var(--vscode-list-hoverBackground); }
+.compat-row.selected { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+.compat-row-text { flex: 1; min-width: 0; }
+.compat-row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compat-row-sub { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compat-none { padding: 8px; }
+.compat-pill { flex: none; font-size: 11px; padding: 1px 8px; border-radius: 9px; color: #fff; background: #4d4d55; }
+.compat-pill.untested { background: transparent; color: var(--vscode-descriptionForeground); border: 1px solid var(--vscode-widget-border, #ffffff26); }
+.compat-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #777; flex: none; }
+.compat-pill.nothing, .compat-dot.nothing { background: #c74e39; }
+.compat-pill.intro, .compat-dot.intro { background: #d18616; }
+.compat-pill.menus, .compat-dot.menus { background: #b89500; }
+.compat-pill.ingame, .compat-dot.ingame { background: #3794ff; }
+.compat-pill.playable, .compat-dot.playable { background: #2ea043; }
+.compat-pill.perfect, .compat-dot.perfect { background: #8957e5; }
+.compat-detail { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; align-content: flex-start; min-height: 0; overflow: auto; padding: 4px; }
+.compat-detail-text { flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 6px; }
+.compat-detail-text h2, .archive-game h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.compat-title { margin-top: 10px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); }
+.compat-choices { display: flex; flex-wrap: wrap; gap: 4px; }
+.compat-choice { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 4px; border: 1px solid var(--vscode-widget-border, #ffffff26); background: transparent; color: var(--vscode-foreground); cursor: pointer; }
+.compat-choice:hover { background: var(--vscode-list-hoverBackground); }
+.compat-choice.active { border-color: var(--vscode-focusBorder); background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+.compat-hint, .compat-tested { font-size: 12px; }
+.compat-notes { min-height: 90px; resize: vertical; font-family: inherit; }
+.cd-badge.live { background: #2ea043; color: #fff; }
+.archive-running { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
+.archive-detail { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.archive-game { display: flex; gap: 14px; align-items: flex-start; flex: none; }
+.archive-path { font-size: 11px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.archive-text { flex: 1; min-height: 0; resize: none; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; white-space: pre; }
+.archive-cheats { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--vscode-widget-border, #ffffff14); border-radius: 4px; }
+.archive-section-head { display: flex; align-items: center; gap: 4px; width: 100%; padding: 5px 8px; border: none; background: var(--vscode-sideBarSectionHeader-background, #ffffff08); color: var(--vscode-foreground); font-weight: 600; cursor: pointer; text-align: left; position: sticky; top: 0; z-index: 1; }
+.archive-cheat { display: flex; gap: 8px; align-items: flex-start; padding: 6px 10px; border-bottom: 1px solid var(--vscode-widget-border, #ffffff0d); cursor: pointer; }
+.archive-cheat:hover { background: var(--vscode-list-hoverBackground); }
+.archive-cheat.picked { background: var(--vscode-list-inactiveSelectionBackground); }
+.archive-cheat input { margin-top: 2px; }
+.archive-cheat-text { min-width: 0; flex: 1; }
+.archive-cheat-name { font-weight: 500; }
+.archive-codes { margin: 3px 0 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; color: var(--vscode-textPreformat-foreground, #d7ba7d); white-space: pre-wrap; }

@@ -2,6 +2,10 @@
 // step, the Run side bar with what the target is, a status bar item, and the game view. Console-neutral: the
 // target describes itself over the Console Debug Protocol.
 
+import { ARCHIVE_SETTING, CHEAT_ARCHIVE, renderCheatArchive, showCheatArchive } from './cheatArchive';
+import { COMPATIBILITY, renderCompatibility, showCompatibility } from './compatibility';
+import { gameBySerial } from '../../platform/gameInfo';
+import { GameCover } from './gameCover';
 import { Codicon } from '../../base/Codicon';
 import { executeCommand, registerCommand } from '../../platform/commands';
 import { registerConfiguration } from '../../platform/configuration';
@@ -107,16 +111,24 @@ function TargetView() {
       </div>
       <div className="cd-card">
         <div className="cd-card-title"><Codicon name="game" /> {d.game ? 'Loaded game' : d.system.name}</div>
-        {d.game ? (
-          <>
-            <div className="cd-game-title">{d.game.title || activeWorkspace()?.workspace.name || d.game.serial}</div>
-            <div className="cd-badges">
-              {d.game.serial && <span className="cd-badge">{d.game.serial}</span>}
-              {d.game.region && <span className="cd-badge">{d.game.region}</span>}
-              {d.game.sha1 && <span className="muted cd-hash" title={`SHA-1 ${d.game.sha1}`}>{d.game.sha1.slice(0, 8).toUpperCase()}</span>}
+        {d.game ? (() => {
+          const known = gameBySerial(d.system.id, d.game.serial);
+          const title = d.game.title || known?.title || activeWorkspace()?.workspace.name || d.game.serial;
+          const region = d.game.region || known?.region;
+          return (
+            <div className="cd-game">
+              <GameCover console={d.system.id} serial={d.game.serial} title={title} className="medium" />
+              <div className="cd-game-text">
+                <div className="cd-game-title">{title}</div>
+                <div className="cd-badges">
+                  {d.game.serial && <span className="cd-badge">{d.game.serial}</span>}
+                  {region && <span className="cd-badge">{region}</span>}
+                  {d.game.sha1 && <span className="muted cd-hash" title={`SHA-1 ${d.game.sha1}`}>{d.game.sha1.slice(0, 8).toUpperCase()}</span>}
+                </div>
+              </div>
             </div>
-          </>
-        ) : <div className="muted cd-game-none">No game loaded.</div>}
+          );
+        })() : <div className="muted cd-game-none">No game loaded.</div>}
         <div className="muted cd-emulator">{s.hello?.emulator_name} {s.hello?.emulator_version} · {s.address}</div>
       </div>
       <div className="run-section">Memory regions</div>
@@ -169,6 +181,10 @@ export function activateConsole(): void {
         type: 'object', default: {}, order: 2,
         description: 'Controller bindings per console and port, as Console Setup > Controllers saves them: {"<console>": {"<port>": {"keyboard": {"KeyX": "cross"}, "gamepad": {"b0": "cross", "a0": "l-stick-x"}}}}. Without one a port uses the defaults: arrows, X/C/Z/S, Q/E, 1/3, Enter and Right Shift on the keyboard, and the standard gamepad layout.',
       },
+      [ARCHIVE_SETTING]: {
+        type: 'array', items: { type: 'string' }, default: [], order: 3,
+        description: 'Folders the Cheat Archive shows: folders of cheat text files (.txt, .cht, CMP and Code Designer cheat files), each subfolder a database, such as the CheatCodeArchive\'s Database folder.',
+      },
     },
   });
 
@@ -181,6 +197,8 @@ export function activateConsole(): void {
       { command: 'console.start', icon: 'debug-start', title: 'Start Emulator…' },
       { command: 'console.openGame', icon: 'device-desktop', title: 'Game' },
       { command: 'console.setup', icon: 'settings-gear', title: 'Console Setup' },
+      { command: 'console.compatibility', icon: 'checklist', title: 'Game Compatibility' },
+      { command: 'console.cheatArchive', icon: 'library', title: 'Cheat Archive' },
     ],
   });
   registerView({
@@ -222,6 +240,8 @@ export function activateConsole(): void {
   registerEditorType({ typeId: LABEL_MANAGER, render: renderLabelManager });
   registerEditorType({ typeId: CHEAT_MANAGER, render: renderCheatManager });
   registerEditorType({ typeId: CONTROLLER, render: renderController });
+  registerEditorType({ typeId: CHEAT_ARCHIVE, render: renderCheatArchive });
+  registerEditorType({ typeId: COMPATIBILITY, render: renderCompatibility });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
   registerEditorType({ typeId: MEMORY_DIFF, render: renderMemoryDiff });
   registerEditorType({ typeId: SCANNER, render: renderScanner });
@@ -271,6 +291,8 @@ export function activateConsole(): void {
   });
   registerCommand({ id: 'console.labelManager', title: 'Label Manager', category: 'Run', run: () => showLabelManager() });
   registerCommand({ id: 'console.cheatManager', title: 'Cheat Manager', category: 'Run', run: () => showCheatManager() });
+  registerCommand({ id: 'console.cheatArchive', title: 'Cheat Archive', category: 'Run', run: () => showCheatArchive() });
+  registerCommand({ id: 'console.compatibility', title: 'Game Compatibility', category: 'Run', run: () => showCompatibility() });
   registerCommand({ id: 'console.controller', title: 'Controller', category: 'Run', run: () => showController() });
   registerCommand({ id: 'console.refreshSymbols', title: 'Refresh Symbols', category: 'Run', enabled: () => hasCapability('symbols'), run: () => refreshSymbols() });
   registerCommand({ id: 'console.stop', title: 'Stop Emulator', category: 'Run', enabled: () => status().state !== 'idle', run: () => guarded('Stop', stop) });
