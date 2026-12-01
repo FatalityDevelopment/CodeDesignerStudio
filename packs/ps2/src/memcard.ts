@@ -261,26 +261,13 @@ export class MemoryCard {
 
   // ---------------------------------------------------------------- .psu
 
-  /** A save as a .psu file (the folder's entry, "." and "..", then each file's entry and data padded to 1 KiB). */
+  /** A save as a .psu file. */
   exportPsu(save: string): Uint8Array {
     const dir = this.findSave(save);
-    const files = this.readDir(dir.cluster).filter(isFile);
-    const parts: Uint8Array[] = [
-      packEntry({ ...dir, mode: DIR_MODE, length: files.length + 2, cluster: 0, parentEntry: 0, attr: 0 }),
-      packEntry({ ...dir, mode: DIR_MODE, length: 0, cluster: 0, parentEntry: 0, attr: 0, name: '.' }),
-      packEntry({ ...dir, mode: PARENT_MODE, length: 0, cluster: 0, parentEntry: 0, attr: 0, name: '..' }),
-    ];
-    for (const f of files) {
-      const data = this.readData(f);
-      parts.push(packEntry({ ...f, mode: FILE_MODE, cluster: 0, parentEntry: 0, attr: 0 }));
-      const padded = new Uint8Array(Math.ceil(data.length / 1024) * 1024);
-      padded.set(data);
-      parts.push(padded);
-    }
-    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-    let at = 0;
-    for (const p of parts) { out.set(p, at); at += p.length; }
-    return out;
+    return writePsu({
+      name: dir.name, created: dir.created, modified: dir.modified,
+      files: this.readDir(dir.cluster).filter(isFile).map(f => ({ name: f.name, data: this.readData(f), created: f.created, modified: f.modified })),
+    });
   }
 
   /** Copies a .psu's save onto the card; overwrite replaces a save of the same name. Returns its name. */
@@ -502,6 +489,26 @@ export function readPsu(psu: Uint8Array): PsuSave {
     at += Math.ceil(f.length / 1024) * 1024;
   }
   return { name: head.name, created: head.created, modified: head.modified, files };
+}
+
+/** A .psu file: the folder's entry, "." and "..", then each file's entry and its data padded to 1 KiB. */
+export function writePsu(save: PsuSave): Uint8Array {
+  const base = { cluster: 0, parentEntry: 0, attr: 0, created: save.created, modified: save.modified };
+  const parts: Uint8Array[] = [
+    packEntry({ ...base, mode: DIR_MODE, length: save.files.length + 2, name: save.name }),
+    packEntry({ ...base, mode: DIR_MODE, length: 0, name: '.' }),
+    packEntry({ ...base, mode: PARENT_MODE, length: 0, name: '..' }),
+  ];
+  for (const f of save.files) {
+    parts.push(packEntry({ ...base, mode: FILE_MODE, length: f.data.length, created: f.created, modified: f.modified, name: f.name }));
+    const padded = new Uint8Array(Math.ceil(f.data.length / 1024) * 1024);
+    padded.set(f.data);
+    parts.push(padded);
+  }
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
 }
 
 /** A save's title from its icon.sys (Shift-JIS, two lines split at a byte offset), or undefined. */

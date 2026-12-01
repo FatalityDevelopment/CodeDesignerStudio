@@ -5,8 +5,10 @@
 .ps2mc-header { display: flex; align-items: center; gap: 8px; flex: none; }
 .ps2mc-header h1 { margin: 0 4px 0 0; font-size: 20px; font-weight: 600; }
 .ps2mc-header .spacer { flex: 1; }
-.ps2mc-space { flex: none; height: 4px; border-radius: 2px; background: var(--vscode-progressBar-background, #0e70c0); opacity: 0.25; position: relative; overflow: hidden; }
-.ps2mc-space > div { position: absolute; inset: 0 auto 0 0; background: var(--vscode-progressBar-background, #0e70c0); opacity: 1; }
+.ps2mc-header .button { white-space: nowrap; flex: none; }
+.ps2mc-header > .muted { min-width: 0; }
+.ps2mc-space { flex: none; height: 4px; border-radius: 2px; background: var(--vscode-widget-border, #ffffff1a); position: relative; overflow: hidden; }
+.ps2mc-space > div { position: absolute; inset: 0 auto 0 0; background: var(--vscode-progressBar-background, #0e70c0); }
 .ps2mc-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 1fr) minmax(300px, 380px); gap: 16px; }
 .ps2mc-list-pane { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
 .ps2mc-filter { flex: none; }

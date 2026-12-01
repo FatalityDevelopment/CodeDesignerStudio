@@ -201,6 +201,10 @@ function packApi(a: Applied) {
       read: async (path: string) => (await fs.read(path)).bytes,
       write: (path: string, bytes: Uint8Array) => fs.write(path, bytes, { create: true }),
       stat: fs.stat,
+      list: fs.list,
+      mkdir: fs.mkdir,
+      /** Deletes a file, or a folder and everything in it. */
+      delete: fs.delete,
     },
     emulators: { path: emulatorPath, setPath: setEmulatorPath },
     target: { status, description, modules, pauseCount, call: cdp },
