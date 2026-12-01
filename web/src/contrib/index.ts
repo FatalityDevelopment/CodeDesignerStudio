@@ -8,6 +8,7 @@ import { activateAccounts } from './accounts/accountsEditor';
 import { activateChat } from './chat/chat';
 import { activateCheats } from './cheats/cheatConverter';
 import { activateConsole } from './console/console';
+import { activateCds } from './console/cdsEditor';
 import { activatePacks } from './packs/packs';
 import { followCapabilities } from './chat/claudeInfo';
 import { activateCustomizations } from './customizations/customizationsEditor';
@@ -34,6 +35,7 @@ export function activateContributions(): void {
   activateOutput();
   activateTerminal();
   activateConsole();
+  activateCds();
   activatePacks();
   activateCheats();
   activateChat();

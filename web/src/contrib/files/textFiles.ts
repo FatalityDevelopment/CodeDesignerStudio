@@ -20,11 +20,23 @@ import type * as Monaco from 'monaco-editor';
 export type MonacoApi = typeof Monaco;
 
 let monacoLoad: Promise<MonacoApi> | null = null;
+let monacoLoaded: MonacoApi | null = null;
+const loadHooks: ((monaco: MonacoApi) => void)[] = [];
 
 /** Loads Monaco (once); everything that needs a model waits for it. */
 export function loadMonaco(): Promise<MonacoApi> {
-  monacoLoad ??= import('./monaco').then(m => m.monaco);
+  monacoLoad ??= import('./monaco').then(m => {
+    monacoLoaded = m.monaco;
+    for (const hook of loadHooks.splice(0)) { hook(m.monaco); }
+    return m.monaco;
+  });
   return monacoLoad;
+}
+
+/** Runs `hook` once Monaco is loaded (at once if it is), before any model is made: for contributions such as
+ *  languages, without loading Monaco early. */
+export function whenMonacoLoads(hook: (monaco: MonacoApi) => void): void {
+  if (monacoLoaded) { hook(monacoLoaded); } else { loadHooks.push(hook); }
 }
 
 export const FILE_EDITOR = 'file';

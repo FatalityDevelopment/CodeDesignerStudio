@@ -7,12 +7,15 @@
 //   POST /api/console/call          {service, method, request}: one CDP call; bytes are base64 both ways
 //   POST /api/console/collect       {service, method, request, limit?}: a server stream read to its end, as
 //                                   {items: [...]}
+//   POST /api/console/cds           {program, mode: check|compile, source, dir?, labels?}: CDS compiled by the
+//                                   emulator (cds.ts), its JSON
 //   WS   /api/console/events        {type:'status'|'output'|'event'} as they happen; send {type:'input', port,
 //                                   controls, pointers?} to set controller input
 //   WS   /api/console/frames?fps=   binary frames: width u32, height u32, frame u32 (little-endian), then RGBA
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
+import { runCds } from './cds.ts';
 import { describeError, SERVICES, statusCode, target, type ServiceName } from './target.ts';
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -91,6 +94,21 @@ export async function handleConsoleRoutes(req: IncomingMessage, res: ServerRespo
           json(res, 200, { items: await target.collect(service, b.method, b.request ?? {}, limit) });
         } catch (error) {
           json(res, httpStatus(statusCode(error)), { error: describeError(error), code: statusCode(error) });
+        }
+        return true;
+      }
+      case 'POST /api/console/cds': {
+        const b = await readJson(req);
+        const mode = b.mode === 'compile' ? 'compile' : 'check';
+        if (typeof b.program !== 'string' || !b.program.trim() || typeof b.source !== 'string') {
+          json(res, 400, { error: 'A CDS compile needs the emulator program and the source.' });
+          return true;
+        }
+        const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+        try {
+          json(res, 200, await runCds({ program: b.program, mode, source: b.source, dir: text(b.dir), labels: text(b.labels) }));
+        } catch (error) {
+          json(res, 502, { error: (error as Error).message });
         }
         return true;
       }

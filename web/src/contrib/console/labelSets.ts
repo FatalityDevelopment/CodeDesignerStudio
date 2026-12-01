@@ -16,6 +16,7 @@ import { description } from './consoleService';
 import { activeWorkspace } from './consoleWorkspace';
 import { DATA_KINDS, formatLength, type DataFormat, type DataKind } from './dataFormat';
 import { createLabelSet, type Label, type LabelSetHandle } from './labels';
+import { LABELS_README } from './labelsGuide';
 import {
   displayName, hexAddress, parseLabelSet, serializeLabelSet, typeOf, type LabelEntry, type LabelSetData,
 } from './labelModel';
@@ -72,6 +73,12 @@ function labelsDir(): string | null {
   return active ? joinPath(dirname(active.path), LABELS_FOLDER) : null;
 }
 
+/** The folder holding the current game's label sets (`labels/<serial>`); null with no workspace open. */
+export function gameLabelsFolder(): string | null {
+  const dir = labelsDir();
+  return dir ? joinPath(dir, current().game) : null;
+}
+
 /** A file name for a set: its name with the characters Windows refuses replaced. */
 export function setFileName(setName: string): string {
   return `${setName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || DEFAULT_SET}.json`;
@@ -119,8 +126,17 @@ async function readFolder(dir: string, game: string): Promise<{ sets: LabelSetDa
 /** Writes we made, so the folder watch does not read them back as someone else's. */
 const ownWrites = new Map<string, number>();
 
+/** Writes the assistant's guide (labels/README.md) into a labels folder that has none. */
+async function ensureGuide(dir: string): Promise<void> {
+  const path = joinPath(dir, 'README.md');
+  try { await fs.read(path); return; } catch { /* missing: write it */ }
+  ownWrites.set(basename(path).toLowerCase(), Date.now());
+  await fs.write(path, encode(LABELS_README), { create: true }).catch(() => {});
+}
+
 async function writeSet(dir: string, game: string, set: LabelSetData): Promise<void> {
   await fs.mkdir(joinPath(dir, game)).catch(() => {});
+  await ensureGuide(dir);
   const path = joinPath(dir, game, setFileName(set.setName));
   ownWrites.set(basename(path).toLowerCase(), Date.now());
   await fs.write(path, encode(serializeLabelSet({ ...set, gameId: set.gameId ?? game })), { create: true });
@@ -128,6 +144,7 @@ async function writeSet(dir: string, game: string, set: LabelSetData): Promise<v
 
 async function writeFormats(dir: string, game: string, formats: DataFormat[]): Promise<void> {
   await fs.mkdir(dir).catch(() => {});
+  await ensureGuide(dir);
   const path = joinPath(dir, `${game}.formats.json`);
   ownWrites.set(basename(path).toLowerCase(), Date.now());
   await fs.write(path, encode(serializeFormats(formats, game)), { create: true });
@@ -321,6 +338,9 @@ export function followLabelSets(): Disposable {
   const refresh = (game: string) => void load(game).then(({ sets, formats }) => {
     if (gameKey() !== game) { return; } // another game since
     current.set({ game, sets, formats });
+    // A folder of sets (made here, by Code Designer or by hand) gets the guide.
+    const dir = labelsDir();
+    if (dir && sets.length) { void ensureGuide(dir); }
     activeSetName.set(loadJson<{ name: string }>(`labelSets.active.${game}`, { name: DEFAULT_SET }).name);
   });
   effect(() => {
