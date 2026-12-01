@@ -50,7 +50,7 @@ describe('console packs', () => {
     const buttons = ['l2', 'r2', 'l1', 'r1', 'triangle', 'circle', 'cross', 'square', 'select', 'l3', 'r3', 'start', 'up', 'right', 'down', 'left'];
     const axes = ['l-stick-x', 'l-stick-y', 'r-stick-x', 'r-stick-y'];
     const [art] = consoleFromManifest(ps2, file => `/api/packs/ps2/files/${file}`).controllers;
-    expect(art.image).toBe('/api/packs/ps2/files/art/dualshock2.svg');
+    expect(art.image).toBe('/api/packs/ps2/files/art/dualshock2.webp');
     expect(Object.keys(art.buttons).filter(id => !buttons.includes(id))).toEqual([]);
     expect(art.sticks!.flatMap(st => [st.x, st.y]).filter(id => !axes.includes(id))).toEqual([]);
     // Every button is on the picture, the stick presses on the sticks.

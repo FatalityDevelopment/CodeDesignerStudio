@@ -203,9 +203,24 @@ function onEvent(event: { kind?: string; paused?: { reason: string; pcs: Record<
   }
 }
 
-/** Sends controller input for a port (control id to value). */
-export function sendInput(port: string, controls: Record<string, number>): void {
-  if (socket?.readyState === WebSocket.OPEN) { socket.send(JSON.stringify({ type: 'input', port, controls })); }
+/** Where input comes from: the keyboard and gamepads (the game view), or the virtual controller's clicks. */
+export type InputSource = 'devices' | 'virtual';
+
+const deviceInput = new Map<string, Record<string, number>>();
+const virtualInput = new Map<string, Record<string, number>>();
+/** What each port was last sent: devices and virtual controller together, for showing on the controller. */
+export const portInput = signal<Record<string, Record<string, number>>>({});
+
+/**
+ * Sends controller input for a port (control id to value). The emulator takes a port's whole state at once, so each
+ * source's state is kept and the two are sent together: the virtual controller lists only the controls it presses or
+ * moves, which win over the devices'.
+ */
+export function sendInput(port: string, controls: Record<string, number>, source: InputSource = 'devices'): void {
+  (source === 'devices' ? deviceInput : virtualInput).set(port, controls);
+  const merged = { ...deviceInput.get(port), ...virtualInput.get(port) };
+  portInput.update(all => ({ ...all, [port]: merged }));
+  if (socket?.readyState === WebSocket.OPEN) { socket.send(JSON.stringify({ type: 'input', port, controls: merged })); }
 }
 
 /**

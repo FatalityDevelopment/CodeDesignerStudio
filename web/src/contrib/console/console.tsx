@@ -25,6 +25,7 @@ import { LABEL_MANAGER, renderLabelManager, showLabelManager } from './labelMana
 import { CHEAT_MANAGER, renderCheatManager, showCheatManager } from './cheatManager';
 import { followCheatLists } from './cheatLists';
 import { CheatsView } from './cheatsView';
+import { CONTROLLER, renderController, showController } from './controllerEditor';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
 import { activeWorkspace, restoreActiveWorkspace, workspaceConsole } from './consoleWorkspace';
@@ -85,6 +86,7 @@ function TargetView() {
           <button className="action" title="Game" onClick={openGameView}><Codicon name="device-desktop" /></button>
           <button className="action" title="Disassembly" onClick={() => showDisassembly()}><Codicon name="symbol-misc" /></button>
           <button className="action" title="Memory" onClick={() => showMemory()}><Codicon name="database" /></button>
+          <button className="action" title="Controller: press buttons in the game, build Joker codes" onClick={() => showController()}><Codicon name="game" /></button>
           <button className="action" title="Console Setup: controllers, memory cards, accessories, settings" onClick={() => showSetup()}><Codicon name="settings-gear" /></button>
           <button className="action" title="Emulator output" onClick={() => getChannel(OUTPUT_CHANNEL).show()}><Codicon name="output" /></button>
           <button className="action" title={s.launched ? 'Stop (Shift+F5)' : 'Disconnect (Shift+F5)'} onClick={() => void executeCommand('console.stop')}>
@@ -210,6 +212,7 @@ export function activateConsole(): void {
   registerEditorType({ typeId: ACCESS_TRACE, render: renderAccessTrace });
   registerEditorType({ typeId: LABEL_MANAGER, render: renderLabelManager });
   registerEditorType({ typeId: CHEAT_MANAGER, render: renderCheatManager });
+  registerEditorType({ typeId: CONTROLLER, render: renderController });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
   registerEditorType({ typeId: SETUP, render: renderSetup });
   registerEditorType({ typeId: WORKSPACE_EDITOR, render: renderWorkspace });
@@ -257,6 +260,7 @@ export function activateConsole(): void {
   });
   registerCommand({ id: 'console.labelManager', title: 'Label Manager', category: 'Run', run: () => showLabelManager() });
   registerCommand({ id: 'console.cheatManager', title: 'Cheat Manager', category: 'Run', run: () => showCheatManager() });
+  registerCommand({ id: 'console.controller', title: 'Controller', category: 'Run', run: () => showController() });
   registerCommand({ id: 'console.refreshSymbols', title: 'Refresh Symbols', category: 'Run', enabled: () => hasCapability('symbols'), run: () => refreshSymbols() });
   registerCommand({ id: 'console.stop', title: 'Stop Emulator', category: 'Run', enabled: () => status().state !== 'idle', run: () => guarded('Stop', stop) });
   registerCommand({ id: 'console.pause', title: 'Pause', category: 'Run', enabled: () => status().state === 'connected' && !paused(), run: () => guarded('Pause', () => cdp('Execution', 'Pause')) });

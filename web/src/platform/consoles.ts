@@ -38,8 +38,12 @@ export interface ControllerArt {
   height: number;
   /** Control id: [x %, y %]. */
   buttons: Record<string, [number, number]>;
-  /** Analog sticks: their two axes, the button pressing them, the centre and radius (percent of the width). */
-  sticks?: Array<{ x: string; y: string; press?: string; at: [number, number]; radius: number }>;
+  /** Where each button is on the picture, in its pixels (width × height), for clicking it: a rectangle or a circle.
+   *  Buttons without one are a small spot at their point. */
+  shapes?: Record<string, { x: number; y: number; w: number; h: number } | { cx: number; cy: number; r: number }>;
+  /** Analog sticks: their two axes, the button pressing them, the centre and the radius it is grabbed within
+   *  (percent of the width), how far the cap moves at full tilt and the cap's radius (percent of the width). */
+  sticks?: Array<{ x: string; y: string; press?: string; at: [number, number]; radius: number; travel?: number; cap?: number }>;
 }
 
 export interface ConsoleInfo {
