@@ -1,14 +1,48 @@
 /* The PS2 pack's views. */
-.ps2mc-table { width: 100%; border-collapse: collapse; margin-top: 12px; }
-.ps2mc-table th { text-align: left; font-weight: 600; font-size: 12px; color: var(--vscode-descriptionForeground); padding: 4px 8px; border-bottom: 1px solid var(--vscode-widget-border); }
-.ps2mc-table td { padding: 6px 8px; vertical-align: middle; }
-.ps2mc-row { cursor: pointer; border-bottom: 1px solid #ffffff0a; }
-.ps2mc-row:hover { background: var(--vscode-list-hoverBackground); }
-.ps2mc-row td:first-child { width: 16px; }
+
+/* The memory card editor: a header, the space bar, then the save list beside the selected save's preview. */
+.ps2mc { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 20px 24px 16px; gap: 10px; overflow: hidden; }
+.ps2mc-header { display: flex; align-items: center; gap: 8px; flex: none; }
+.ps2mc-header h1 { margin: 0 4px 0 0; font-size: 20px; font-weight: 600; }
+.ps2mc-header .spacer { flex: 1; }
+.ps2mc-space { flex: none; height: 4px; border-radius: 2px; background: var(--vscode-progressBar-background, #0e70c0); opacity: 0.25; position: relative; overflow: hidden; }
+.ps2mc-space > div { position: absolute; inset: 0 auto 0 0; background: var(--vscode-progressBar-background, #0e70c0); opacity: 1; }
+.ps2mc-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 1fr) minmax(300px, 380px); gap: 16px; }
+.ps2mc-list-pane { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
+.ps2mc-filter { flex: none; }
+.ps2mc-list { flex: 1; overflow: auto; border: 1px solid var(--vscode-widget-border, #ffffff1a); border-radius: 4px; outline: none; }
+.ps2mc-list:focus-visible { border-color: var(--vscode-focusBorder); }
+.ps2mc-empty { padding: 8px 12px; }
+
+.ps2mc-save { display: flex; align-items: center; gap: 10px; padding: 4px 10px 4px 4px; cursor: pointer; border-bottom: 1px solid #ffffff0a; }
+.ps2mc-save:hover { background: var(--vscode-list-hoverBackground); }
+.ps2mc-save.selected { background: var(--vscode-list-inactiveSelectionBackground); }
+.ps2mc-list:focus .ps2mc-save.selected { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+.ps2mc-thumb { width: 48px; height: 48px; flex: none; display: block; }
+.ps2mc-noicon { display: flex; align-items: center; justify-content: center; color: var(--vscode-descriptionForeground); }
+.ps2mc-noicon .codicon { font-size: 22px; }
+.ps2mc-save-text { flex: 1; min-width: 0; }
+.ps2mc-save-text > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps2mc-save-meta { flex: none; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
 .ps2mc-title { font-weight: 600; }
 .ps2mc-folder { font-size: 12px; font-family: var(--vscode-editor-font-family); }
 .ps2mc-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ps2mc-actions { white-space: nowrap; text-align: right; }
-.ps2mc-actions .button { margin-left: 6px; }
-.ps2mc-file td { padding: 2px 8px; font-size: 12px; }
-.ps2mc-file code { font-family: var(--vscode-editor-font-family); }
+
+.ps2mc-preview { overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.ps2mc-stage { position: relative; flex: none; aspect-ratio: 1; border-radius: 6px; overflow: hidden; background: #1b1b1f; }
+.ps2mc-stage-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.ps2mc-stage-canvas.ps2mc-noicon .codicon { font-size: 64px; }
+.ps2mc-stage-note { position: absolute; left: 8px; right: 8px; bottom: 8px; font-size: 12px; text-align: center; }
+.ps2mc-variants { display: flex; gap: 4px; }
+.ps2mc-variant { background: none; border: 1px solid transparent; border-radius: 3px; color: var(--vscode-foreground); padding: 2px 8px; cursor: pointer; font: inherit; font-size: 12px; }
+.ps2mc-variant:hover { background: var(--vscode-toolbar-hoverBackground); }
+.ps2mc-variant.active { border-color: var(--vscode-focusBorder); }
+.ps2mc-preview-title { font-size: 15px; font-weight: 600; margin-top: 4px; }
+.ps2mc-details { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 4px 0; font-size: 12px; }
+.ps2mc-details dt { color: var(--vscode-descriptionForeground); }
+.ps2mc-details dd { margin: 0; font-variant-numeric: tabular-nums; }
+.ps2mc-preview-actions { display: flex; gap: 6px; }
+.ps2mc-files { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+.ps2mc-files th { text-align: left; font-weight: 600; color: var(--vscode-descriptionForeground); padding: 3px 6px; border-bottom: 1px solid var(--vscode-widget-border); }
+.ps2mc-files td { padding: 2px 6px; }
+.ps2mc-files code { font-family: var(--vscode-editor-font-family); }
