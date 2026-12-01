@@ -163,7 +163,7 @@ export function activateConsole(): void {
     id: 'console', title: 'Emulators', order: 14, properties: {
       'console.launchConfigurations': {
         type: 'array', default: [], order: 1,
-        description: 'How emulators are started, as VS Code\'s launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it. Until you set your own, the console packs\' launch configurations are used.',
+        description: 'How emulators are started, as VS Code\'s launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${configFlag:<setting>:<flag>} (the flag when a checkbox setting is on), ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it. Until you set your own, the console packs\' launch configurations are used.',
       },
       'console.controllers': {
         type: 'object', default: {}, order: 2,

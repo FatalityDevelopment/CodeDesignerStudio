@@ -115,6 +115,7 @@ function apply(pack: InstalledPack, order: number): void {
     declarations.push(registerFileEditor({
       id: `${pack.id}:${f.editor}`,
       matches: path => globMatches(f.pattern, path),
+      folders: f.folders,
       input: path => ({ typeId: f.editor, resource: path, title: basename(path), icon: f.icon ?? 'file-binary', description: path }),
     }));
   }

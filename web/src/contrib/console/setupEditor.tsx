@@ -9,6 +9,7 @@ import { getSetting } from '../../platform/configuration';
 import { controllerArt, type ControllerArt } from '../../platform/consoles';
 import { fileEditorFor } from '../../platform/contributions';
 import { showFileDialog } from '../../platform/fileDialog';
+import { showQuickPick } from '../../platform/quickInput';
 import { error as showError, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
 import { CdpError, cdp, description, refreshDescription, status } from './consoleService';
@@ -228,6 +229,10 @@ function Controllers() {
 
 // ------------------------------------------------------------------ storage
 
+function sizeLabel(n: number): string {
+  return n >= 2 ** 30 ? `${+(n / 2 ** 30).toFixed(1)} GB` : `${+(n / 2 ** 20).toFixed(1)} MB`;
+}
+
 function StorageTab() {
   const d = description()!;
   const slots = d.storage;
@@ -250,12 +255,19 @@ function StorageTab() {
             <h2>{slot.name}</h2>
             <span className="muted">{slot.hot_swap ? 'can be swapped while playing' : 'swap while stopped'}</span>
           </header>
-          <p>{slot.current ? <><Codicon name={slot.formats.find(f => f.id === slot.current!.format)?.extensions.length === 0 ? 'folder' : 'file'} /> <code>{slot.current.path || '(a card without a file)'}</code> <span className="muted">· {(slot.current.size / 2 ** 20).toFixed(1)} MiB</span></> : <span className="muted">Empty</span>}</p>
+          <p>{slot.current ? <><Codicon name={slot.formats.find(f => f.id === slot.current!.format)?.extensions.length === 0 ? 'folder' : 'file'} /> <code>{slot.current.path || '(a card without a file)'}</code> <span className="muted">· {sizeLabel(slot.current.size)}</span></> : <span className="muted">Empty</span>}</p>
           <div className="account-buttons">
             <button className="button" onClick={async () => {
               const format = slot.formats.find(f => f.extensions.length) ?? slot.formats[0];
+              // Media made in several sizes (hard disks) ask which; sparse images take room only as written.
+              let size = format?.sizes[0] ?? 0;
+              if ((format?.sizes.length ?? 0) > 1) {
+                const picked = await showQuickPick(format!.sizes.map((n, i) => ({ label: sizeLabel(n), description: i === 0 ? 'default' : undefined, data: n })), `Size of the new ${format!.name}`);
+                if (!picked) { return; }
+                size = picked.data as number;
+              }
               const path = await showFileDialog({ title: `New ${format?.name ?? 'medium'}`, save: true, filters: fileFilters(slot), key: `storage:${slot.kind}` });
-              if (path && await run('New', () => cdp('Storage', 'Create', { slot: slot.id, format: format?.id ?? '', size: format?.sizes[0] ?? 0, path, insert: true }))) { await after(); }
+              if (path && await run('New', () => cdp('Storage', 'Create', { slot: slot.id, format: format?.id ?? '', size, path, insert: true }))) { await after(); }
             }}><Codicon name="new-file" /> New…</button>
             <button className="button secondary" onClick={async () => {
               const path = await showFileDialog({ title: `Insert into ${slot.name}`, filters: fileFilters(slot), key: `storage:${slot.kind}` });

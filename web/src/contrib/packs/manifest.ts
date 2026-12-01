@@ -24,9 +24,10 @@ export interface PackManifest {
     launchConfigurations?: ContributedLaunch[];
     /**
      * Files the pack's script opens in its own editor ({pattern: "*.ps2", editor: "ps2.memoryCard"}). Declared here so
-     * opening one starts the script, which registers the editor type.
+     * opening one starts the script, which registers the editor type. With `folders`, a folder of that name opens in
+     * the editor too (PCSX2's folder memory cards, named like Mcd001.ps2).
      */
-    fileEditors?: Array<{ pattern: string; editor: string; icon?: string }>;
+    fileEditors?: Array<{ pattern: string; editor: string; icon?: string; folders?: boolean }>;
     /** Controller pictures for Console Setup; `image` is a file in the pack. */
     controllers?: ControllerArt[];
     /** Cheat formats the script registers; opening Convert Cheat Codes loads it ("onCheatFormats"). */

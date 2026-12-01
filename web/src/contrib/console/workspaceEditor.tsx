@@ -32,9 +32,11 @@ export const LAYOUT_EDITORS: Array<{ id: string; name: string; command: string }
   { id: 'setup', name: 'Console Setup', command: 'console.setup' },
 ];
 
-function PathField({ label, value, file, onChange, title, filters }: {
+function PathField({ label, value, file, onChange, title, filters, folders }: {
   label: string; value: string | undefined; file: string; title: string;
   filters?: Array<{ label: string; extensions: string[] }>; onChange: (next: string | undefined) => void;
+  /** Also offer a folder (a slot taking PCSX2's folder memory cards). */
+  folders?: boolean;
 }) {
   return (
     <>
@@ -46,6 +48,10 @@ function PathField({ label, value, file, onChange, title, filters }: {
           const picked = await showFileDialog({ title, filters, defaultPath: value ? fromWorkspacePath(file, value) : undefined, key: `ws:${label}` });
           if (picked) { onChange(toWorkspacePath(file, picked)); }
         }}>Browse…</button>
+        {folders && <button className="button secondary" title="A folder of saves, as PCSX2's folder memory cards" onClick={async () => {
+          const picked = await showFileDialog({ title: `${title} (a folder)`, folders: true, defaultPath: value ? fromWorkspacePath(file, value) : undefined, key: `ws:${label}:folder` });
+          if (picked) { onChange(toWorkspacePath(file, picked)); }
+        }}>Folder…</button>}
         {value && <button className="action" title="Clear" onClick={() => onChange(undefined)}><Codicon name="close" /></button>}
       </div>
     </>
@@ -169,6 +175,7 @@ function WorkspaceForm({ path }: { path: string }) {
             {slots.map(slot => (
               <PathField key={slot} label={d?.storage.find(s => s.id === slot)?.name ?? slot} value={workspace.storage?.[slot]} file={path}
                 title={`Choose the card for ${slot}`}
+                folders={!d || !!d.storage.find(s => s.id === slot)?.formats.some(f => !f.extensions.length)}
                 onChange={value => {
                   const storage = { ...(workspace.storage ?? {}) };
                   if (value) { storage[slot] = value; } else { delete storage[slot]; }

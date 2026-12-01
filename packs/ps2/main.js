@@ -4285,18 +4285,18 @@ function exportName(names, library, index) {
 var word = (ram, at) => at >= 0 && at + 4 <= ram.length ? (ram[at] | ram[at + 1] << 8 | ram[at + 2] << 16 | ram[at + 3] << 24) >>> 0 : 0;
 var ramOffset = (address) => (address & 536870911) < IOP_RAM ? address & IOP_RAM - 1 : void 0;
 function libraryName(ram, table) {
-  let name = "";
+  let name2 = "";
   for (let k = 0; k < 8; k++) {
     const c = ram[table + 12 + k];
     if (c === 0) {
-      return name && ram.subarray(table + 12 + k, table + 20).every((b) => b === 0) ? name : void 0;
+      return name2 && ram.subarray(table + 12 + k, table + 20).every((b) => b === 0) ? name2 : void 0;
     }
     if (c < 33 || c > 126) {
       return void 0;
     }
-    name += String.fromCharCode(c);
+    name2 += String.fromCharCode(c);
   }
-  return name;
+  return name2;
 }
 function exportsOf(ram, table) {
   const out = [];
@@ -4563,9 +4563,9 @@ var Pfs = class {
         break;
       }
       const nameLen = raw[o + 5];
-      const name = ascii(raw, o + 8, nameLen);
-      if (nameLen && name !== "." && name !== "..") {
-        out.push({ name, ref: { number: u325(raw, o), sub: raw[o + 4], count: 1 } });
+      const name2 = ascii(raw, o + 8, nameLen);
+      if (nameLen && name2 !== "." && name2 !== "..") {
+        out.push({ name: name2, ref: { number: u325(raw, o), sub: raw[o + 4], count: 1 } });
       }
       o += len;
     }
@@ -4783,13 +4783,13 @@ function parseIconSys(bytes, titleOf) {
     throw new IconError("icon.sys does not start with PS2D.");
   }
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const u327 = (at) => v.getUint32(at, true);
+  const u328 = (at) => v.getUint32(at, true);
   const f32 = (at) => v.getFloat32(at, true);
-  const rgbU = (at) => [u327(at) & 255, u327(at + 4) & 255, u327(at + 8) & 255];
+  const rgbU = (at) => [u328(at) & 255, u328(at + 4) & 255, u328(at + 8) & 255];
   const rgbF = (at) => [f32(at), f32(at + 4), f32(at + 8)];
   return {
     title: titleOf(bytes) ?? "",
-    backgroundAlpha: u327(12),
+    backgroundAlpha: u328(12),
     background: [rgbU(16), rgbU(32), rgbU(48), rgbU(64)],
     lightDirections: [rgbF(80), rgbF(96), rgbF(112)],
     lightColors: [rgbF(128), rgbF(144), rgbF(160)],
@@ -5188,8 +5188,8 @@ var IconStage = class {
     const gpu = this.upload(model);
     const { shape, next, t } = animationAt(model, seconds);
     gl.useProgram(program);
-    const attrib = (name, buffer, size3) => {
-      const at = gl.getAttribLocation(program, name);
+    const attrib = (name2, buffer, size3) => {
+      const at = gl.getAttribLocation(program, name2);
       if (at < 0) {
         return;
       }
@@ -5202,7 +5202,7 @@ var IconStage = class {
     attrib("normal", gpu.normals, 3);
     attrib("uv", gpu.uvs, 2);
     attrib("color", gpu.colors, 4);
-    const u = (name) => gl.getUniformLocation(program, name);
+    const u = (name2) => gl.getUniformLocation(program, name2);
     gl.uniform1f(u("tween"), t);
     gl.uniformMatrix4fv(u("projection"), false, perspective(Math.PI / 6, aspect, 0.1, 20));
     gl.uniformMatrix4fv(u("model"), false, modelMatrix(0.4 + seconds * 0.6, 0.12, gpu.fit.scale, gpu.fit.center, 4.2));
@@ -5360,9 +5360,9 @@ function packEntry(e) {
   put32(b, 20, e.parentEntry);
   writeTod(b, 24, e.modified);
   put32(b, 32, e.attr);
-  const name = e.name.slice(0, 31);
-  for (let i = 0; i < name.length; i++) {
-    b[64 + i] = name.charCodeAt(i) & 127;
+  const name2 = e.name.slice(0, 31);
+  for (let i = 0; i < name2.length; i++) {
+    b[64 + i] = name2.charCodeAt(i) & 127;
   }
   return b;
 }
@@ -5524,7 +5524,10 @@ var MemoryCard = class {
   }
   /** Copies a .psu's save onto the card; overwrite replaces a save of the same name. Returns its name. */
   importPsu(psu, options = {}) {
-    const save = readPsu(psu);
+    return this.importSave(readPsu(psu), options);
+  }
+  /** Copies a save (read from any save file) onto the card; overwrite replaces a save of the same name. */
+  importSave(save, options = {}) {
     if (this.readDir(this.rootCluster).some((e) => isDir2(e) && same(e.name, save.name))) {
       if (!options.overwrite) {
         throw new MemoryCardError(`${save.name} is already on this card.`);
@@ -5563,11 +5566,11 @@ var MemoryCard = class {
     this.writeFat();
     return save.name;
   }
-  deleteSave(name) {
+  deleteSave(name2) {
     const root = this.readDir(this.rootCluster);
-    const i = root.findIndex((e) => isDir2(e) && same(e.name, name));
+    const i = root.findIndex((e) => isDir2(e) && same(e.name, name2));
     if (i < 0) {
-      throw new MemoryCardError(`${name} is not on this card.`);
+      throw new MemoryCardError(`${name2} is not on this card.`);
     }
     for (const f of this.readDir(root[i].cluster)) {
       if (isFile(f) && f.length) {
@@ -5733,10 +5736,10 @@ var MemoryCard = class {
       this.writeCluster(this.allocOffset + c, cluster);
     });
   }
-  findSave(name) {
-    const e = this.readDir(this.rootCluster).find((x) => isDir2(x) && same(x.name, name));
+  findSave(name2) {
+    const e = this.readDir(this.rootCluster).find((x) => isDir2(x) && same(x.name, name2));
     if (!e) {
-      throw new MemoryCardError(`${name} is not on this card.`);
+      throw new MemoryCardError(`${name2} is not on this card.`);
     }
     return e;
   }
@@ -5824,9 +5827,9 @@ function size(n) {
 var sep = (path) => path.includes("\\") ? "\\" : "/";
 async function partitionInfo(hdd, p) {
   const header = await hdd.headerFiles(p);
-  const file = (name) => header.find((f) => f.name === name);
-  const model = async (name) => {
-    const f = file(name);
+  const file = (name2) => header.find((f) => f.name === name2);
+  const model = async (name2) => {
+    const f = file(name2);
     if (!f) {
       return void 0;
     }
@@ -5941,11 +5944,11 @@ function hddEditor(api) {
       h(
         "div",
         { className: "ps2hdd-crumbs" },
-        [part.id, ...path].map((name, i) => h(
+        [part.id, ...path].map((name2, i) => h(
           React.Fragment,
           { key: i },
           i ? h("span", { className: "codicon codicon-chevron-right muted" }) : null,
-          h("button", { className: "link-button", onClick: () => onOpen(path.slice(0, i)) }, name)
+          h("button", { className: "link-button", onClick: () => onOpen(path.slice(0, i)) }, name2)
         ))
       ),
       icon ? h(
@@ -6119,7 +6122,7 @@ function allocatableClusters(sizeMb = 8) {
   const allocOffset = 8 + 1 + fatClusters;
   return (clustersPerCard * 2 / 16 - 2) * 8 - allocOffset;
 }
-var join = (dir, name) => `${dir.replace(/[\\/]+$/, "")}${dir.includes("\\") ? "\\" : "/"}${name}`;
+var join = (dir, name2) => `${dir.replace(/[\\/]+$/, "")}${dir.includes("\\") ? "\\" : "/"}${name2}`;
 var ImageCard = class {
   constructor(card, path, files) {
     this.card = card;
@@ -6142,13 +6145,16 @@ var ImageCard = class {
   exportPsu(save) {
     return this.card.exportPsu(save);
   }
-  async importPsu(psu, options) {
-    const name = this.card.importPsu(psu, options);
-    await this.files.write(this.path, this.card.image);
-    return name;
+  importPsu(psu, options) {
+    return this.importSave(readPsu(psu), options);
   }
-  async deleteSave(name) {
-    this.card.deleteSave(name);
+  async importSave(save, options) {
+    const name2 = this.card.importSave(save, options);
+    await this.files.write(this.path, this.card.image);
+    return name2;
+  }
+  async deleteSave(name2) {
+    this.card.deleteSave(name2);
     await this.files.write(this.path, this.card.image);
   }
 };
@@ -6179,7 +6185,7 @@ function parseIndex(text) {
       entry.modified = n;
     }
   };
-  const name = (key) => key === "%ROOT" ? "$ROOT" : key;
+  const name2 = (key) => key === "%ROOT" ? "$ROOT" : key;
   const flow = /("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s{},:][^{},:]*?)\s*:\s*\{([^{}]*)\}/g;
   let m;
   let any = false;
@@ -6192,7 +6198,7 @@ function parseIndex(text) {
         set(entry, k.trim(), v);
       }
     }
-    out.set(name(unquote(m[1])), entry);
+    out.set(name2(unquote(m[1])), entry);
   }
   if (any) {
     return out;
@@ -6208,7 +6214,7 @@ function parseIndex(text) {
     }
     if (!kv[1]) {
       current = {};
-      out.set(name(unquote(kv[2])), current);
+      out.set(name2(unquote(kv[2])), current);
     } else if (current) {
       set(current, kv[2].trim(), kv[3]);
     }
@@ -6245,7 +6251,7 @@ var FolderCard = class _FolderCard {
     saves.sort((a, b) => a.name.localeCompare(b.name));
     return new _FolderCard(root, files, saves);
   }
-  static async readSave(dir, name, mtime, files) {
+  static async readSave(dir, name2, mtime, files) {
     const entries = await files.list(dir);
     const tryRead = async (file) => {
       try {
@@ -6288,7 +6294,7 @@ var FolderCard = class _FolderCard {
     }
     const clusters = Math.ceil((saveFiles.length + 2) / 2) + saveFiles.reduce((n, f) => n + Math.ceil(f.size / CLUSTER), 0);
     return {
-      name,
+      name: name2,
       dir,
       data,
       created,
@@ -6324,8 +6330,10 @@ var FolderCard = class _FolderCard {
       files: s.files.map((f) => ({ name: f.name, data: this.readFile(s.name, f.name), created: f.created, modified: f.modified }))
     });
   }
-  async importPsu(psu, options = {}) {
-    const save = readPsu(psu);
+  importPsu(psu, options = {}) {
+    return this.importSave(readPsu(psu), options);
+  }
+  async importSave(save, options = {}) {
     if (!/^[^\\/:*?"<>|]+$/.test(save.name) || save.name.startsWith(META_PREFIX) || save.name === "." || save.name === "..") {
       throw new MemoryCardError(`${save.name} cannot be a folder's name.`);
     }
@@ -6351,19 +6359,663 @@ var FolderCard = class _FolderCard {
     this.list = [...this.list.filter((s) => s !== existing), read].sort((a, b) => a.name.localeCompare(b.name));
     return save.name;
   }
-  async deleteSave(name) {
-    const s = this.find(name);
+  async deleteSave(name2) {
+    const s = this.find(name2);
     await this.files.delete(s.dir);
     this.list = this.list.filter((x) => x !== s);
   }
-  find(name) {
-    const s = this.list.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  find(name2) {
+    const s = this.list.find((x) => x.name.toLowerCase() === name2.toLowerCase());
     if (!s) {
-      throw new MemoryCardError(`${name} is not on this card.`);
+      throw new MemoryCardError(`${name2} is not on this card.`);
     }
     return s;
   }
 };
+
+// ../packs/ps2/src/saveFormats.ts
+var SAVE_FORMATS = [
+  { id: "psu", name: "EMS / uLaunchELF", extensions: ["psu"] },
+  { id: "max", name: "Action Replay Max", extensions: ["max"] },
+  { id: "cbs", name: "CodeBreaker", extensions: ["cbs"] },
+  { id: "sps", name: "SharkPort / X-Port", extensions: ["sps", "xps"] },
+  { id: "psv", name: "PS3 export", extensions: ["psv"] }
+];
+var u163 = (b, o) => b[o] | b[o + 1] << 8;
+var u327 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+var DIR = 32;
+var FILE = 16;
+function name(b, o, length) {
+  let s = "";
+  for (let i = 0; i < length && b[o + i]; i++) {
+    s += String.fromCharCode(b[o + i]);
+  }
+  return s;
+}
+function time(b, o) {
+  const t = readTod(b, o);
+  return t.getTime() ? t : /* @__PURE__ */ new Date();
+}
+var Reader = class {
+  constructor(b, what) {
+    this.b = b;
+    this.what = what;
+  }
+  at = 0;
+  take(n) {
+    if (n < 0 || this.at + n > this.b.length) {
+      throw new MemoryCardError(`This ${this.what} file ends early.`);
+    }
+    const s = this.b.subarray(this.at, this.at + n);
+    this.at += n;
+    return s;
+  }
+  u32() {
+    return u327(this.take(4), 0);
+  }
+};
+var MAGIC2 = {
+  max: "Ps2PowerSave",
+  cbs: "CFU\0",
+  sps: "\r\0\0\0SharkPortSave",
+  psv: "\0VSP"
+};
+var startsWith = (b, magic) => b.length >= magic.length && [...magic].every((c, i) => b[i] === c.charCodeAt(0));
+function saveFormatOf(bytes) {
+  if (startsWith(bytes, MAGIC2.max)) {
+    return "max";
+  }
+  if (startsWith(bytes, MAGIC2.cbs)) {
+    return "cbs";
+  }
+  if (startsWith(bytes, MAGIC2.sps)) {
+    return "sps";
+  }
+  if (startsWith(bytes, MAGIC2.psv)) {
+    return "psv";
+  }
+  if (bytes.length >= 512 * 3 && u163(bytes, 0) & DIR && bytes[64]) {
+    return "psu";
+  }
+  return void 0;
+}
+async function readSave(bytes) {
+  switch (saveFormatOf(bytes)) {
+    case "max":
+      return readMax(bytes);
+    case "cbs":
+      return readCbs(bytes);
+    case "sps":
+      return readSharkPort(bytes);
+    case "psv":
+      return readPsv(bytes);
+    case "psu":
+      return readPsu(bytes);
+    default:
+      throw new MemoryCardError("This is not a PS2 save file (.psu, .max, .cbs, .sps, .xps or .psv).");
+  }
+}
+function readMax(bytes) {
+  const r = new Reader(bytes, ".max");
+  const head = r.take(92);
+  const folder = name(head, 16, 32);
+  const compressedLength = u327(head, 80);
+  const files = u327(head, 84);
+  const length = u327(head, 88);
+  const body = compressedLength === length ? bytes.subarray(92) : r.take(compressedLength - 4);
+  const data = lzariDecode(body, length);
+  const now = /* @__PURE__ */ new Date();
+  const out = { name: folder, created: now, modified: now, files: [] };
+  let at = 0;
+  for (let i = 0; i < files; i++) {
+    if (at + 36 > data.length) {
+      throw new MemoryCardError("This .max file ends early.");
+    }
+    const size3 = u327(data, at);
+    const file = name(data, at + 4, 32);
+    at += 36;
+    if (at + size3 > data.length) {
+      throw new MemoryCardError(`${file} in the .max is cut short.`);
+    }
+    out.files.push({ name: file, data: data.slice(at, at + size3), created: now, modified: now });
+    at += size3;
+    at = Math.ceil((at + 8) / 16) * 16 - 8;
+  }
+  return out;
+}
+var HIST_LEN = 4096;
+var MIN_MATCH = 3;
+var MAX_MATCH = 60;
+var Q1 = 1 << 15;
+var Q2 = Q1 * 2;
+var Q3 = Q1 * 3;
+var Q4 = Q1 * 4;
+var MAX_CUM = Q1 - 1;
+var MAX_CHAR = 256 + MAX_MATCH - MIN_MATCH + 1;
+function lzariDecode(src, length) {
+  let bit = 0;
+  const next = () => {
+    const byte = bit >> 3;
+    const v = byte < src.length ? src[byte] >> 7 - (bit & 7) & 1 : 0;
+    bit++;
+    return v;
+  };
+  const symCum = Array.from({ length: MAX_CHAR + 1 }, (_, i) => i);
+  const symFreq = [0, ...new Array(MAX_CHAR).fill(1)];
+  const symbolToChar = [0, ...Array.from({ length: MAX_CHAR }, (_, i) => i)];
+  const positionCum = new Array(HIST_LEN + 1).fill(0);
+  for (let i = HIST_LEN, a = 0; i > 0; i--) {
+    a += Math.floor(1e4 / (200 + i));
+    positionCum[i - 1] = a;
+  }
+  let low = 0;
+  let high = Q4;
+  let code = 0;
+  for (let i = 0; i < 17; i++) {
+    code = code * 2 + next();
+  }
+  const renormalize = () => {
+    for (; ; ) {
+      if (low < Q2) {
+        if (low < Q1 || high > Q3) {
+          if (high > Q2) {
+            return;
+          }
+        } else {
+          low -= Q1;
+          code -= Q1;
+          high -= Q1;
+        }
+      } else {
+        low -= Q2;
+        code -= Q2;
+        high -= Q2;
+      }
+      low *= 2;
+      high *= 2;
+      code = code * 2 + next();
+    }
+  };
+  const updateModel = (symbol) => {
+    if (symCum[MAX_CHAR] >= MAX_CUM) {
+      let c = 0;
+      for (let i = MAX_CHAR; i > 0; i--) {
+        symCum[MAX_CHAR - i] = c;
+        const a = symFreq[i] + 1 >> 1;
+        symFreq[i] = a;
+        c += a;
+      }
+      symCum[MAX_CHAR] = c;
+    }
+    const freq = symFreq[symbol];
+    let to = symbol;
+    while (symFreq[to - 1] === freq) {
+      to--;
+    }
+    if (to !== symbol) {
+      const swap = symbolToChar[to];
+      symbolToChar[to] = symbolToChar[symbol];
+      symbolToChar[symbol] = swap;
+    }
+    symFreq[to] = freq + 1;
+    for (let i = MAX_CHAR - to + 1; i <= MAX_CHAR; i++) {
+      symCum[i]++;
+    }
+  };
+  const decodeChar = () => {
+    const range = high - low;
+    const total = symCum[MAX_CHAR];
+    const n = Math.floor(((code - low + 1) * total - 1) / range);
+    let lo = 1;
+    let hi = MAX_CHAR + 1;
+    while (lo < hi) {
+      const mid = lo + hi >> 1;
+      if (symCum[mid] <= n) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    const i = lo;
+    high = low + Math.floor(symCum[i] * range / total);
+    low += Math.floor(symCum[i - 1] * range / total);
+    const symbol = MAX_CHAR + 1 - i;
+    renormalize();
+    const char = symbolToChar[symbol];
+    updateModel(symbol);
+    return char;
+  };
+  const decodePosition = () => {
+    const range = high - low;
+    const total = positionCum[0];
+    const x = Math.floor(((code - low + 1) * total - 1) / range);
+    let c = 1;
+    let s = HIST_LEN;
+    for (; ; ) {
+      const a = s + c >> 1;
+      if (positionCum[a] <= x) {
+        s = a;
+      } else {
+        c = a + 1;
+      }
+      if (c >= s) {
+        break;
+      }
+    }
+    const pos = c - 1;
+    high = low + Math.floor(positionCum[pos] * range / total);
+    low += Math.floor(positionCum[pos + 1] * range / total);
+    renormalize();
+    return pos;
+  };
+  const out = new Uint8Array(length);
+  const history = new Uint8Array(HIST_LEN).fill(32, 0, HIST_LEN - MAX_MATCH);
+  let hist = HIST_LEN - MAX_MATCH;
+  let at = 0;
+  while (at < length) {
+    const char = decodeChar();
+    if (char < 256) {
+      out[at++] = char;
+      history[hist] = char;
+      hist = (hist + 1) % HIST_LEN;
+      continue;
+    }
+    const pos = decodePosition();
+    const base = (hist - pos - 1 + HIST_LEN) % HIST_LEN;
+    for (let k = 0; k < char - 256 + MIN_MATCH && at < length; k++) {
+      const v = history[(base + k) % HIST_LEN];
+      out[at++] = v;
+      history[hist] = v;
+      hist = (hist + 1) % HIST_LEN;
+    }
+  }
+  return out;
+}
+var CBS_RC4 = [
+  95,
+  31,
+  133,
+  111,
+  49,
+  170,
+  59,
+  24,
+  33,
+  185,
+  206,
+  28,
+  7,
+  76,
+  156,
+  180,
+  129,
+  184,
+  239,
+  152,
+  89,
+  174,
+  249,
+  38,
+  227,
+  128,
+  163,
+  41,
+  45,
+  115,
+  81,
+  98,
+  124,
+  100,
+  70,
+  244,
+  52,
+  26,
+  246,
+  225,
+  186,
+  58,
+  13,
+  130,
+  121,
+  10,
+  92,
+  22,
+  113,
+  73,
+  142,
+  172,
+  140,
+  159,
+  53,
+  25,
+  69,
+  148,
+  63,
+  86,
+  12,
+  145,
+  0,
+  11,
+  215,
+  176,
+  221,
+  57,
+  102,
+  161,
+  118,
+  82,
+  19,
+  87,
+  243,
+  187,
+  78,
+  229,
+  220,
+  240,
+  101,
+  132,
+  178,
+  214,
+  223,
+  21,
+  60,
+  99,
+  29,
+  137,
+  20,
+  189,
+  210,
+  54,
+  254,
+  177,
+  202,
+  139,
+  164,
+  198,
+  158,
+  103,
+  71,
+  55,
+  66,
+  109,
+  106,
+  3,
+  146,
+  112,
+  5,
+  125,
+  150,
+  47,
+  64,
+  144,
+  196,
+  241,
+  62,
+  61,
+  1,
+  247,
+  104,
+  30,
+  195,
+  252,
+  114,
+  181,
+  84,
+  207,
+  231,
+  65,
+  228,
+  77,
+  131,
+  85,
+  18,
+  34,
+  9,
+  120,
+  250,
+  222,
+  167,
+  6,
+  8,
+  35,
+  191,
+  15,
+  204,
+  193,
+  151,
+  97,
+  197,
+  74,
+  230,
+  160,
+  17,
+  194,
+  234,
+  116,
+  2,
+  135,
+  213,
+  209,
+  157,
+  183,
+  126,
+  56,
+  96,
+  83,
+  149,
+  141,
+  37,
+  119,
+  16,
+  94,
+  155,
+  127,
+  216,
+  110,
+  218,
+  162,
+  46,
+  32,
+  79,
+  205,
+  143,
+  203,
+  190,
+  90,
+  224,
+  237,
+  44,
+  154,
+  212,
+  226,
+  175,
+  208,
+  169,
+  232,
+  173,
+  122,
+  188,
+  168,
+  242,
+  238,
+  235,
+  245,
+  166,
+  153,
+  40,
+  36,
+  108,
+  43,
+  117,
+  93,
+  248,
+  211,
+  134,
+  23,
+  251,
+  192,
+  123,
+  179,
+  88,
+  219,
+  199,
+  75,
+  255,
+  4,
+  80,
+  233,
+  136,
+  105,
+  201,
+  42,
+  171,
+  253,
+  91,
+  27,
+  138,
+  217,
+  236,
+  39,
+  68,
+  14,
+  51,
+  200,
+  107,
+  147,
+  50,
+  72,
+  182,
+  48,
+  67,
+  165
+];
+function cbsCrypt(data) {
+  const s = CBS_RC4.slice();
+  const out = data.slice();
+  let j = 0;
+  for (let k = 0; k < out.length; k++) {
+    const i = k + 1 & 255;
+    j = j + s[i] & 255;
+    [s[i], s[j]] = [s[j], s[i]];
+    out[k] ^= s[s[i] + s[j] & 255];
+  }
+  return out;
+}
+async function inflate(data) {
+  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function readCbs(bytes) {
+  const r = new Reader(bytes, ".cbs");
+  r.take(8);
+  const headerLength = r.u32();
+  if (headerLength < 92 + 32 || headerLength > bytes.length) {
+    throw new MemoryCardError("This .cbs file's header is too short.");
+  }
+  const head = bytes.subarray(0, headerLength);
+  const folder = name(head, 20, 32);
+  const created = time(head, 52);
+  const modified = time(head, 60);
+  let body;
+  try {
+    body = await inflate(cbsCrypt(bytes.subarray(headerLength)));
+  } catch {
+    throw new MemoryCardError("This .cbs file's data does not unpack.");
+  }
+  const out = { name: folder, created, modified, files: [] };
+  for (let at = 0; at < body.length; ) {
+    if (at + 64 > body.length) {
+      throw new MemoryCardError("This .cbs file ends early.");
+    }
+    const size3 = u327(body, at + 16);
+    const mode = u163(body, at + 20);
+    const file = name(body, at + 32, 32);
+    if (!(mode & FILE)) {
+      throw new MemoryCardError(`${folder} has a folder inside it; only files can be imported.`);
+    }
+    if (at + 64 + size3 > body.length) {
+      throw new MemoryCardError(`${file} in the .cbs is cut short.`);
+    }
+    out.files.push({ name: file, data: body.slice(at + 64, at + 64 + size3), created: time(body, at), modified: time(body, at + 8) });
+    at += 64 + size3;
+  }
+  return out;
+}
+function readSharkPort(bytes) {
+  const r = new Reader(bytes, "SharkPort");
+  r.take(17 + 4);
+  for (let i = 0; i < 3; i++) {
+    r.take(r.u32());
+  }
+  r.u32();
+  const entry = () => {
+    const at = r.at;
+    const headerLength = u163(r.take(2), 0);
+    if (headerLength < 98) {
+      throw new MemoryCardError("This SharkPort file has a header too short.");
+    }
+    r.at = at;
+    const h = r.take(headerLength);
+    const mode = h[78] << 8 | h[79];
+    return { name: name(h, 2, 64), length: u327(h, 66), mode, created: time(h, 82), modified: time(h, 90) };
+  };
+  const dir = entry();
+  if (!(dir.mode & DIR) || dir.length < 2) {
+    throw new MemoryCardError("This SharkPort file's folder entry is broken.");
+  }
+  const out = { name: dir.name, created: dir.created, modified: dir.modified, files: [] };
+  for (let i = 0; i < dir.length - 2; i++) {
+    const f = entry();
+    if (!(f.mode & FILE)) {
+      throw new MemoryCardError(`${dir.name} has a folder inside it; only files can be imported.`);
+    }
+    out.files.push({ name: f.name, data: r.take(f.length).slice(), created: f.created, modified: f.modified });
+  }
+  return out;
+}
+function readPsv(bytes) {
+  const r = new Reader(bytes, ".psv");
+  const head = r.take(64);
+  if (u327(head, 4) !== 0) {
+    throw new MemoryCardError("This .psv file is a version this does not read.");
+  }
+  const type = u327(head, 60);
+  if (type === 1) {
+    throw new MemoryCardError("This .psv holds a PS1 save; only PS2 saves go on a PS2 memory card.");
+  }
+  if (type !== 2) {
+    throw new MemoryCardError("This .psv holds neither a PS1 nor a PS2 save.");
+  }
+  const count = u327(r.take(40), 36);
+  const info = () => {
+    const b = r.take(56);
+    return { created: time(b, 0), modified: time(b, 8), size: u327(b, 16), mode: u327(b, 20), name: name(b, 24, 32) };
+  };
+  const dir = info();
+  if (!(dir.mode & DIR)) {
+    throw new MemoryCardError("This .psv file's folder entry is broken.");
+  }
+  const entries = Array.from({ length: count }, () => ({ ...info(), offset: r.u32() }));
+  const out = { name: dir.name, created: dir.created, modified: dir.modified, files: [] };
+  for (const e of entries) {
+    if (e.mode & DIR) {
+      throw new MemoryCardError(`${dir.name} has a folder inside it; only files can be imported.`);
+    }
+    if (e.offset + e.size > bytes.length) {
+      throw new MemoryCardError(`${e.name} in the .psv is cut short.`);
+    }
+    out.files.push({ name: e.name, data: bytes.slice(e.offset, e.offset + e.size), created: e.created, modified: e.modified });
+  }
+  return out;
+}
+function saveFromFiles(folder, files) {
+  const now = /* @__PURE__ */ new Date();
+  const kept = files.filter((f) => !f.name.startsWith("_pcsx2_"));
+  if (!kept.length) {
+    throw new MemoryCardError(`${folder} has no files to import.`);
+  }
+  return { name: folder, created: now, modified: now, files: kept.map((f) => ({ ...f, created: now, modified: now })) };
+}
 
 // ../packs/ps2/src/memoryCardEditor.ts
 var MEMORY_CARD_EDITOR = "ps2.memoryCard";
@@ -6495,6 +7147,8 @@ function memoryCardEditor(api) {
     const [busy, setBusy] = React.useState(false);
     const [selected, setSelected] = React.useState(null);
     const [filter, setFilter] = React.useState("");
+    const [dragging, setDragging] = React.useState(false);
+    const [version, setVersion] = React.useState(0);
     const load = async () => {
       try {
         if ((await api.files.stat(path)).type === "directory") {
@@ -6514,7 +7168,7 @@ function memoryCardEditor(api) {
       void load();
     }, [path]);
     const slot = insertedIn(path);
-    const saves = React.useMemo(() => card?.saves() ?? [], [card]);
+    const saves = React.useMemo(() => card?.saves() ?? [], [card, version]);
     const icons = React.useMemo(() => new Map(saves.map((s) => [s.name, iconsOf((file) => card.readFile(s.name, file))])), [card, saves]);
     const shown = saves.filter((s) => {
       const q = filter.trim().toLowerCase();
@@ -6523,18 +7177,28 @@ function memoryCardEditor(api) {
     const current = saves.find((s) => s.name === selected) ?? shown[0];
     const titleOf = (s) => icons.get(s.name)?.sys?.title || s.name;
     const change = async (work) => {
-      if (insertedIn(path)) {
-        api.notifications.warn("Eject the card in Console Setup first: the running emulator would write its own copy over the change.");
-        return;
-      }
       setBusy(true);
+      const held = insertedIn(path);
+      let ejected = false;
       try {
-        if (await work() !== false) {
-          await load();
+        let target = card;
+        if (held) {
+          await api.target.call("Storage", "Flush", { slot: held.id });
+          await api.target.call("Storage", "Eject", { slot: held.id });
+          ejected = true;
+          target = (await api.files.stat(path)).type === "directory" ? await FolderCard.open(path, files) : new ImageCard(new MemoryCard(await api.files.read(path)), path, files);
+        }
+        await work(target);
+        if (target === card) {
+          setVersion((v) => v + 1);
         }
       } catch (err) {
         api.notifications.error(err instanceof MemoryCardError ? err.message : `The memory card: ${err.message}`);
       } finally {
+        if (held && ejected) {
+          await api.target.call("Storage", "Insert", { slot: held.id, path }).catch((err) => api.notifications.error(`Putting the card back in ${held.name}: ${err.message}`));
+        }
+        await load();
         setBusy(false);
       }
     };
@@ -6556,40 +7220,106 @@ function memoryCardEditor(api) {
         })().catch((err) => api.notifications.error(err.message));
         return;
       }
-      void change(async () => {
+      void (async () => {
         if (!await api.input.confirm(`Delete ${titleOf(save)} from this card?`, save.name, "Delete")) {
-          return false;
+          return;
         }
-        await card.deleteSave(save.name);
+        await change(async (target) => {
+          await target.deleteSave(save.name);
+        });
+      })();
+    };
+    const importSaves = (sources) => {
+      const inEmulator = !!insertedIn(path);
+      return change(async (target) => {
+        const done = [];
+        for (const source of sources) {
+          let save;
+          try {
+            save = await source.read();
+          } catch (err) {
+            api.notifications.error(`${source.label}: ${err.message}`);
+            continue;
+          }
+          let name2;
+          try {
+            name2 = await target.importSave(save);
+          } catch (err) {
+            if (!(err instanceof MemoryCardError) || !/already on this card/.test(err.message)) {
+              api.notifications.error(`${source.label}: ${err.message}`);
+              continue;
+            }
+            if (!await api.input.confirm(`${err.message} Replace it?`, source.label, "Replace")) {
+              continue;
+            }
+            name2 = await target.importSave(save, { overwrite: true });
+          }
+          done.push(name2);
+        }
+        if (done.length) {
+          setSelected(done[done.length - 1]);
+          api.notifications.info(`Imported ${done.join(", ")}${inEmulator ? " (the card was taken out and put back in the emulator)" : ""}.`);
+        }
       });
     };
-    const importPsu = () => void change(async () => {
-      const source = await api.input.file({ title: "Import a PS2 save", key: "ps2.psu", filters: [{ label: "PS2 saves", extensions: ["psu"] }] });
+    const importFile = async () => {
+      const source = await api.input.file({
+        title: "Import a PS2 save",
+        key: "ps2.psu",
+        filters: [{ label: "PS2 saves", extensions: SAVE_FORMATS.flatMap((f) => f.extensions) }, ...SAVE_FORMATS.map((f) => ({ label: f.name, extensions: f.extensions }))]
+      });
+      if (source) {
+        await importSaves([{ label: source.split(/[\\/]/).pop() ?? source, read: async () => readSave(await api.files.read(source)) }]);
+      }
+    };
+    const importFolder = async () => {
+      const source = await api.input.file({ title: "Import a save folder (its files go on the card as one save)", key: "ps2.saveFolder", folders: true });
       if (!source) {
-        return false;
+        return;
       }
-      const bytes = await api.files.read(source);
-      let name;
-      try {
-        name = await card.importPsu(bytes);
-      } catch (err) {
-        if (!(err instanceof MemoryCardError) || !/already on this card/.test(err.message)) {
-          throw err;
+      const folder = source.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? source;
+      await importSaves([{
+        label: folder,
+        read: async () => {
+          const entries = (await api.files.list(source)).filter((e) => e.type === "file");
+          return saveFromFiles(folder, await Promise.all(entries.map(async (e) => ({ name: e.name, data: await api.files.read(e.path) }))));
         }
-        if (!await api.input.confirm(`${err.message} Replace it?`, void 0, "Replace")) {
-          return false;
-        }
-        name = await card.importPsu(bytes, { overwrite: true });
+      }]);
+    };
+    const onDrop = (e) => {
+      e.preventDefault();
+      setDragging(false);
+      if (busy || !card) {
+        return;
       }
-      setSelected(name);
-      api.notifications.info(`Imported ${name}.`);
-    });
-    const format = () => void change(async () => {
+      const items = [...e.dataTransfer?.items ?? []].map((i) => i.webkitGetAsEntry?.()).filter((x) => !!x);
+      const fileOf = (entry) => new Promise((ok, fail) => entry.file(ok, fail));
+      void importSaves(items.map((entry) => ({
+        label: entry.name,
+        read: async () => {
+          if (entry.isFile) {
+            return readSave(new Uint8Array(await (await fileOf(entry)).arrayBuffer()));
+          }
+          const children = await new Promise((ok, fail) => entry.createReader().readEntries(ok, fail));
+          const files2 = await Promise.all(children.filter((c) => c.isFile).map(async (c) => ({ name: c.name, data: new Uint8Array(await (await fileOf(c)).arrayBuffer()) })));
+          return saveFromFiles(entry.name, files2);
+        }
+      })));
+    };
+    const format = async () => {
       if (!await api.input.confirm("Format this memory card?", "Everything on it is erased.", "Format")) {
-        return false;
+        return;
       }
-      await api.files.write(path, MemoryCard.format({ ecc: fileSize === 0 || fileSize >= ECC_SIZE }));
-    });
+      setBusy(true);
+      try {
+        await api.files.write(path, MemoryCard.format({ ecc: fileSize === 0 || fileSize >= ECC_SIZE }));
+        await load();
+      } catch (err) {
+        api.notifications.error(`Formatting: ${err.message}`);
+      } finally {
+        setBusy(false);
+      }
+    };
     const onKeyDown = (e) => {
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") {
         return;
@@ -6604,14 +7334,29 @@ function memoryCardEditor(api) {
     const space = card?.space();
     return h(
       "div",
-      { className: "ps2mc" },
+      {
+        className: `ps2mc${dragging ? " ps2mc-dragging" : ""}`,
+        onDragOver: (e) => {
+          if (card && e.dataTransfer?.types.includes("Files")) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        },
+        onDragLeave: (e) => {
+          if (e.currentTarget === e.target) {
+            setDragging(false);
+          }
+        },
+        onDrop
+      },
       h(
         "div",
         { className: "ps2mc-header" },
         h("h1", null, path.split(/[\\/]/).pop()),
         h("span", { className: "muted" }, space ? [`PS2 memory card`, `${saves.length} save${saves.length === 1 ? "" : "s"}`, `${size2(space.total - space.free)} used`, `${size2(space.free)} free`, ...card.notes()].join(" · ") : "PS2 memory card"),
         h("span", { className: "spacer" }),
-        card ? h("button", { className: "button", disabled: busy || !!slot, onClick: importPsu }, "Import .psu…") : null,
+        card ? h("button", { className: "button", disabled: busy, title: "A save file: .psu, .max (Action Replay Max), .cbs (CodeBreaker), .sps / .xps (SharkPort, X-Port), .psv (PS3). You can also drop save files and save folders here.", onClick: () => void importFile() }, "Import Save…") : null,
+        card ? h("button", { className: "button secondary", disabled: busy, title: "A folder holding one save's files (icon.sys and the rest)", onClick: () => void importFolder() }, "Import Folder…") : null,
         h("button", { className: "button secondary", disabled: busy, onClick: () => void load() }, "Reload")
       ),
       space ? h(
@@ -6623,7 +7368,7 @@ function memoryCardEditor(api) {
         "div",
         { className: "chat-notice" },
         h("span", { className: "codicon codicon-info" }),
-        h("span", null, `In ${slot.name} of the running emulator. This is the file as last saved; to change it, eject the card first.`),
+        h("span", null, `In ${slot.name} of the running emulator. This is the card as last saved; importing or deleting saves it, takes it out, makes the change and puts it back.`),
         h("button", { className: "link-button", onClick: () => void api.target.call("Storage", "Flush", { slot: slot.id }).then(load) }, "Save Now and Reload"),
         h("button", { className: "link-button", onClick: () => void api.target.call("Storage", "Eject", { slot: slot.id }).then(load) }, "Eject")
       ) : null,
@@ -6634,7 +7379,7 @@ function memoryCardEditor(api) {
         problem.unformatted ? h(
           "p",
           null,
-          h("button", { className: "button", disabled: busy || !!slot, onClick: format }, "Format"),
+          h("button", { className: "button", disabled: busy || !!slot, onClick: () => void format() }, "Format"),
           h("span", { className: "muted" }, " or let the game or the PS2 browser format it.")
         ) : null
       ) : null,
@@ -6652,7 +7397,7 @@ function memoryCardEditor(api) {
             shown.length ? null : h("p", { className: "muted ps2mc-empty" }, "No saves match.")
           )
         ),
-        current ? h(Preview, { save: current, icons: icons.get(current.name), busy: busy || !!slot, act }) : null
+        current ? h(Preview, { save: current, icons: icons.get(current.name), busy, act }) : null
       ) : h("p", { className: "muted" }, "No saves on this card.") : null
     );
   }

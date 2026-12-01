@@ -93,7 +93,7 @@ const put16 = (b: Uint8Array, o: number, v: number) => { b[o] = v & 0xff; b[o + 
 const put32 = (b: Uint8Array, o: number, v: number) => { for (let i = 0; i < 4; i++) { b[o + i] = (v >>> (8 * i)) & 0xff; } };
 
 /** The card's 8-byte time of day: in Japan time (UTC+9). */
-function readTod(b: Uint8Array, o: number): Date {
+export function readTod(b: Uint8Array, o: number): Date {
   const [sec, min, hour, day, month] = [b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5]];
   const year = u16(b, o + 6);
   if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1) { return new Date(0); }
@@ -272,7 +272,11 @@ export class MemoryCard {
 
   /** Copies a .psu's save onto the card; overwrite replaces a save of the same name. Returns its name. */
   importPsu(psu: Uint8Array, options: { overwrite?: boolean } = {}): string {
-    const save = readPsu(psu);
+    return this.importSave(readPsu(psu), options);
+  }
+
+  /** Copies a save (read from any save file) onto the card; overwrite replaces a save of the same name. */
+  importSave(save: PsuSave, options: { overwrite?: boolean } = {}): string {
     if (this.readDir(this.rootCluster).some(e => isDir(e) && same(e.name, save.name))) {
       if (!options.overwrite) { throw new MemoryCardError(`${save.name} is already on this card.`); }
       this.deleteSave(save.name);

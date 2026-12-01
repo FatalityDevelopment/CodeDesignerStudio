@@ -1,7 +1,8 @@
 // The PS2 memory card editor: a card's saves (a .ps2 image, or a folder card as PCSX2 keeps them) with their 3D icons, titles, sizes and dates, a preview of the
-// selected save as the PS2 browser shows it, export and import as .psu, delete, and formatting a blank card. While
-// the card is in a running emulator's slot, the file is what was last saved and edits wait for the card to be ejected
-// (the emulator would write its own copy over them).
+// selected save as the PS2 browser shows it, export as .psu, import (.psu, .max, .cbs, .sps, .xps, .psv, a folder of
+// files, or any of them dropped on the editor), delete, and formatting a blank card. While the card is in a running
+// emulator's slot, the file is what was last saved: a change saves and ejects the card, makes the change and puts the
+// card back (the game sees the card taken out and put back, as when swapping cards on a PS2).
 
 import type { ReactNode } from 'react';
 import type { EditorInput } from '../../../web/src/workbench/editors';
@@ -9,7 +10,8 @@ import type { PackApi } from '../../../web/src/contrib/packs/packService';
 import { parseIcon, parseIconSys, type IconModel, type IconSys } from './icon';
 import { iconCanvas } from './iconCanvas';
 import { FolderCard, ImageCard, type CardFiles, type CardSource } from './cardSource';
-import { iconSysTitle, MemoryCard, MemoryCardError, type Save } from './memcard';
+import { iconSysTitle, MemoryCard, MemoryCardError, type PsuSave, type Save } from './memcard';
+import { readSave, SAVE_FORMATS, saveFromFiles } from './saveFormats';
 
 export const MEMORY_CARD_EDITOR = 'ps2.memoryCard';
 const ECC_SIZE = 8_650_752;
@@ -115,6 +117,9 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
     const [busy, setBusy] = React.useState(false);
     const [selected, setSelected] = React.useState<string | null>(null);
     const [filter, setFilter] = React.useState('');
+    const [dragging, setDragging] = React.useState(false);
+    /** Bumped when the card changed in place, so what is shown is read again before the file is reloaded. */
+    const [version, setVersion] = React.useState(0);
 
     const load = async () => {
       try {
@@ -134,7 +139,7 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
     React.useEffect(() => { void load(); }, [path]);
 
     const slot = insertedIn(path);
-    const saves = React.useMemo(() => card?.saves() ?? [], [card]);
+    const saves = React.useMemo(() => card?.saves() ?? [], [card, version]);
     const icons = React.useMemo(() => new Map(saves.map(s => [s.name, iconsOf(file => card!.readFile(s.name, file))] as const)), [card, saves]);
     const shown = saves.filter(s => {
       const q = filter.trim().toLowerCase();
@@ -143,15 +148,36 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
     const current = saves.find(s => s.name === selected) ?? shown[0];
     const titleOf = (s: Save) => icons.get(s.name)?.sys?.title || s.name;
 
-    /** Runs a change and writes the card back, unless an emulator holds it. */
-    const change = async (work: () => Promise<boolean | void>) => {
-      if (insertedIn(path)) { api.notifications.warn('Eject the card in Console Setup first: the running emulator would write its own copy over the change.'); return; }
+    /**
+     * Runs a change and writes the card back. A card in a running emulator's slot is saved and ejected first and put
+     * back after, so the emulator's copy does not overwrite the change.
+     */
+    const change = async (work: (card: CardSource) => Promise<boolean | void>) => {
       setBusy(true);
+      const held = insertedIn(path);
+      let ejected = false;
       try {
-        if ((await work()) !== false) { await load(); }
+        let target = card!;
+        if (held) {
+          await api.target.call('Storage', 'Flush', { slot: held.id });
+          await api.target.call('Storage', 'Eject', { slot: held.id });
+          ejected = true;
+          // What the emulator just saved.
+          target = (await api.files.stat(path)).type === 'directory' ? await FolderCard.open(path, files) : new ImageCard(new MemoryCard(await api.files.read(path)), path, files);
+        }
+        await work(target);
+        // Show the change at once (the card was changed in place); the reload below follows.
+        if (target === card) { setVersion(v => v + 1); }
       } catch (err) {
         api.notifications.error(err instanceof MemoryCardError ? err.message : `The memory card: ${(err as Error).message}`);
-      } finally { setBusy(false); }
+      } finally {
+        if (held && ejected) {
+          await api.target.call('Storage', 'Insert', { slot: held.id, path })
+            .catch(err => api.notifications.error(`Putting the card back in ${held.name}: ${(err as Error).message}`));
+        }
+        await load();
+        setBusy(false);
+      }
     };
 
     const act = (what: 'export' | 'delete', save: Save) => {
@@ -167,30 +193,85 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
         })().catch(err => api.notifications.error((err as Error).message));
         return;
       }
-      void change(async () => {
-        if (!(await api.input.confirm(`Delete ${titleOf(save)} from this card?`, save.name, 'Delete'))) { return false; }
-        await card!.deleteSave(save.name);
-      });
+      void (async () => {
+        if (!(await api.input.confirm(`Delete ${titleOf(save)} from this card?`, save.name, 'Delete'))) { return; }
+        await change(async target => { await target.deleteSave(save.name); });
+      })();
     };
 
-    const importPsu = () => void change(async () => {
-      const source = await api.input.file({ title: 'Import a PS2 save', key: 'ps2.psu', filters: [{ label: 'PS2 saves', extensions: ['psu'] }] });
-      if (!source) { return false; }
-      const bytes = await api.files.read(source);
-      let name: string;
-      try { name = await card!.importPsu(bytes); } catch (err) {
-        if (!(err instanceof MemoryCardError) || !/already on this card/.test(err.message)) { throw err; }
-        if (!(await api.input.confirm(`${err.message} Replace it?`, undefined, 'Replace'))) { return false; }
-        name = await card!.importPsu(bytes, { overwrite: true });
+    /** Copies saves onto the card, asking before replacing one already there. */
+    const importSaves = (sources: Array<{ label: string; read: () => Promise<PsuSave> }>) => { const inEmulator = !!insertedIn(path); return change(async target => {
+      const done: string[] = [];
+      for (const source of sources) {
+        let save: PsuSave;
+        try { save = await source.read(); } catch (err) {
+          api.notifications.error(`${source.label}: ${(err as Error).message}`);
+          continue;
+        }
+        let name: string;
+        try { name = await target.importSave(save); } catch (err) {
+          if (!(err instanceof MemoryCardError) || !/already on this card/.test(err.message)) {
+            api.notifications.error(`${source.label}: ${(err as Error).message}`);
+            continue;
+          }
+          if (!(await api.input.confirm(`${err.message} Replace it?`, source.label, 'Replace'))) { continue; }
+          name = await target.importSave(save, { overwrite: true });
+        }
+        done.push(name);
       }
-      setSelected(name);
-      api.notifications.info(`Imported ${name}.`);
-    });
+      if (done.length) {
+        setSelected(done[done.length - 1]);
+        api.notifications.info(`Imported ${done.join(', ')}${inEmulator ? ' (the card was taken out and put back in the emulator)' : ''}.`);
+      }
+    }); };
 
-    const format = () => void change(async () => {
-      if (!(await api.input.confirm('Format this memory card?', 'Everything on it is erased.', 'Format'))) { return false; }
-      await api.files.write(path, MemoryCard.format({ ecc: fileSize === 0 || fileSize >= ECC_SIZE }));
-    });
+    const importFile = async () => {
+      const source = await api.input.file({
+        title: 'Import a PS2 save', key: 'ps2.psu',
+        filters: [{ label: 'PS2 saves', extensions: SAVE_FORMATS.flatMap(f => f.extensions) }, ...SAVE_FORMATS.map(f => ({ label: f.name, extensions: f.extensions }))],
+      });
+      if (source) { await importSaves([{ label: source.split(/[\\/]/).pop() ?? source, read: async () => readSave(await api.files.read(source)) }]); }
+    };
+
+    const importFolder = async () => {
+      const source = await api.input.file({ title: 'Import a save folder (its files go on the card as one save)', key: 'ps2.saveFolder', folders: true });
+      if (!source) { return; }
+      const folder = source.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? source;
+      await importSaves([{
+        label: folder,
+        read: async () => {
+          const entries = (await api.files.list(source)).filter(e => e.type === 'file');
+          return saveFromFiles(folder, await Promise.all(entries.map(async e => ({ name: e.name, data: await api.files.read(e.path) }))));
+        },
+      }]);
+    };
+
+    /** Save files and save folders dropped from the desktop. */
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      setDragging(false);
+      if (busy || !card) { return; }
+      const items = [...(e.dataTransfer?.items ?? [])].map(i => i.webkitGetAsEntry?.()).filter((x): x is FileSystemEntry => !!x);
+      const fileOf = (entry: FileSystemFileEntry) => new Promise<File>((ok, fail) => entry.file(ok, fail));
+      void importSaves(items.map(entry => ({
+        label: entry.name,
+        read: async () => {
+          if (entry.isFile) { return readSave(new Uint8Array(await (await fileOf(entry as FileSystemFileEntry)).arrayBuffer())); }
+          const children = await new Promise<FileSystemEntry[]>((ok, fail) => (entry as FileSystemDirectoryEntry).createReader().readEntries(ok, fail));
+          const files = await Promise.all(children.filter(c => c.isFile).map(async c =>
+            ({ name: c.name, data: new Uint8Array(await (await fileOf(c as FileSystemFileEntry)).arrayBuffer()) })));
+          return saveFromFiles(entry.name, files);
+        },
+      })));
+    };
+
+    const format = async () => {
+      if (!(await api.input.confirm('Format this memory card?', 'Everything on it is erased.', 'Format'))) { return; }
+      setBusy(true);
+      try { await api.files.write(path, MemoryCard.format({ ecc: fileSize === 0 || fileSize >= ECC_SIZE })); await load(); }
+      catch (err) { api.notifications.error(`Formatting: ${(err as Error).message}`); }
+      finally { setBusy(false); }
+    };
 
     /** Up and down move the selection through the list. */
     const onKeyDown = (e: { key: string; preventDefault(): void }) => {
@@ -201,26 +282,32 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
     };
 
     const space = card?.space();
-    return h('div', { className: 'ps2mc' },
+    return h('div', {
+      className: `ps2mc${dragging ? ' ps2mc-dragging' : ''}`,
+      onDragOver: (e: DragEvent) => { if (card && e.dataTransfer?.types.includes('Files')) { e.preventDefault(); setDragging(true); } },
+      onDragLeave: (e: DragEvent) => { if (e.currentTarget === e.target) { setDragging(false); } },
+      onDrop,
+    },
       h('div', { className: 'ps2mc-header' },
         h('h1', null, path.split(/[\\/]/).pop()),
         h('span', { className: 'muted' }, space
           ? [`PS2 memory card`, `${saves.length} save${saves.length === 1 ? '' : 's'}`, `${size(space.total - space.free)} used`, `${size(space.free)} free`, ...card!.notes()].join(' · ')
           : 'PS2 memory card'),
         h('span', { className: 'spacer' }),
-        card ? h('button', { className: 'button', disabled: busy || !!slot, onClick: importPsu }, 'Import .psu…') : null,
+        card ? h('button', { className: 'button', disabled: busy, title: 'A save file: .psu, .max (Action Replay Max), .cbs (CodeBreaker), .sps / .xps (SharkPort, X-Port), .psv (PS3). You can also drop save files and save folders here.', onClick: () => void importFile() }, 'Import Save…') : null,
+        card ? h('button', { className: 'button secondary', disabled: busy, title: 'A folder holding one save\'s files (icon.sys and the rest)', onClick: () => void importFolder() }, 'Import Folder…') : null,
         h('button', { className: 'button secondary', disabled: busy, onClick: () => void load() }, 'Reload')),
       space ? h('div', { className: 'ps2mc-space', title: `${size(space.total - space.free)} of ${size(space.total)}` },
         h('div', { style: { width: `${((space.total - space.free) / space.total) * 100}%` } })) : null,
       slot ? h('div', { className: 'chat-notice' },
         h('span', { className: 'codicon codicon-info' }),
-        h('span', null, `In ${slot.name} of the running emulator. This is the file as last saved; to change it, eject the card first.`),
+        h('span', null, `In ${slot.name} of the running emulator. This is the card as last saved; importing or deleting saves it, takes it out, makes the change and puts it back.`),
         h('button', { className: 'link-button', onClick: () => void api.target.call('Storage', 'Flush', { slot: slot.id }).then(load) }, 'Save Now and Reload'),
         h('button', { className: 'link-button', onClick: () => void api.target.call('Storage', 'Eject', { slot: slot.id }).then(load) }, 'Eject')) : null,
       problem ? h('div', { className: 'account-card' },
         h('p', null, problem.message),
         problem.unformatted ? h('p', null,
-          h('button', { className: 'button', disabled: busy || !!slot, onClick: format }, 'Format'),
+          h('button', { className: 'button', disabled: busy || !!slot, onClick: () => void format() }, 'Format'),
           h('span', { className: 'muted' }, ' or let the game or the PS2 browser format it.')) : null) : null,
       card ? (saves.length
         ? h('div', { className: 'ps2mc-body' },
@@ -229,7 +316,7 @@ export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNod
             h('div', { className: 'ps2mc-list', role: 'listbox', tabIndex: 0, onKeyDown },
               shown.map(s => h(SaveRow, { key: s.name, save: s, icons: icons.get(s.name), selected: s.name === current?.name, onSelect: () => setSelected(s.name) })),
               shown.length ? null : h('p', { className: 'muted ps2mc-empty' }, 'No saves match.'))),
-          current ? h(Preview, { save: current, icons: icons.get(current.name), busy: busy || !!slot, act }) : null)
+          current ? h(Preview, { save: current, icons: icons.get(current.name), busy, act }) : null)
         : h('p', { className: 'muted' }, 'No saves on this card.')) : null);
   }
 

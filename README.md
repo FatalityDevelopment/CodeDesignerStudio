@@ -89,9 +89,14 @@ debugger and its memory regions.
   - **Memory Cards & Storage:** each slot's medium, with New (a fresh card), Insert, Eject and Save Now, swappable
     while playing. Ejecting saves a card to its own file, and Stop saves every card before ending the emulator.
     Where the emulator keeps cards as folders (Ps2Emulator, as PCSX2's folder cards), New Folder… and Insert
-    Folder… use a folder of saves instead; a workspace's card without a file extension is created as one.
+    Folder… use a folder of saves instead; a workspace's card without a file extension is created as one. A hard
+    disk slot's New… asks the size (images are sparse: they take room as written).
   - **Accessories** (expansion paks and add-ons) and **Settings** (the emulator's settings form) for emulators
-    that report them.
+    that report them. Ps2Emulator's expansion bay takes the network adapter, with or without its hard disk; the
+    disk's image is then chosen under Memory Cards & Storage. Changes apply when the game next starts.
+- **Ps2Emulator settings:** Memory Card 1 and 2 (an image or a folder card, as PCSX2's), Network (plugs in the
+  network adapter, `--network`) and Hard Disk (an image for it, `--hdd`) go on every launch. Launch arguments
+  take `${configFlag:<setting>:<flag>}`, the flag when a checkbox setting is on.
 - **Consoles (console packs):** each console comes from a pack (`packs/<id>/console.json`, see
   `docs/console-packs.md`): its game files, firmware, the emulators that run it and how they start. The Consoles
   view lists them with each emulator's state; a pack's page has Use Existing… (where its emulator is on this
@@ -106,9 +111,12 @@ debugger and its memory regions.
 - **PS2 memory cards** (the PS2 pack): a `.ps2` card opens as its saves, with their titles, sizes and dates,
   and each save's 3D icon turning and animating as the PS2 browser shows it (the selected save's lit icon over its
   own background, with its copy and delete icons when it has them, and its files). Folder cards as PCSX2 keeps them
-  (a folder of save folders; Open Memory Card Folder…) open the same way, their `_pcsx2_index` times kept. Export
-  and Import as `.psu`, Delete, and Format for a blank card. Console Setup's Browse opens the card in a slot
-  (saved first); while an emulator has the card, edits wait until it is ejected. Pages are written with the ECC the
+  (a folder of save folders; Open Memory Card Folder…, or double-click one in the Explorer) open the same way,
+  their `_pcsx2_index` times kept. Export as `.psu`; Import Save… takes `.psu`, `.max` (Action Replay Max),
+  `.cbs` (CodeBreaker), `.sps`/`.xps` (SharkPort, X-Port) and `.psv` (PS3), Import Folder… a folder of a save's
+  files, and save files or folders dropped on the editor. Delete, and Format for a blank card. Console Setup's
+  Browse opens the card in a slot (saved first); a change to a card an emulator holds saves and ejects it, makes
+  the change and puts it back. Pages are written with the ECC the
   PS2 computes.
 - **PS2 hard disks** (the PS2 pack): an HDD image (`*hdd*.raw`, or Open Hard Disk Image…) opens as its APA
   partitions, installed games with their 3D icons and titles from the partition header; a partition shows its
