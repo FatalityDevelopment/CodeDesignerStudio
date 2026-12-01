@@ -2,6 +2,7 @@
 // step, the Run side bar with what the target is, a status bar item, and the game view. Console-neutral: the
 // target describes itself over the Console Debug Protocol.
 
+import { codeViewOf } from './regionCode';
 import { ARCHIVE_SETTING, CHEAT_ARCHIVE, renderCheatArchive, showCheatArchive } from './cheatArchive';
 import { COMPATIBILITY, renderCompatibility, showCompatibility } from './compatibility';
 import { gameBySerial } from '../../platform/gameInfo';
@@ -133,14 +134,29 @@ function TargetView() {
       </div>
       <div className="run-section">Memory regions</div>
       <div className="cd-regions">
-        {d.spaces.map(sp => (
-          <button key={sp.id} className="cd-region" onClick={() => showMemory(sp.id, 0)}
-            title={`${sp.name} · ${sp.id} · ${sp.kind.replace('SPACE_KIND_', '').toLowerCase()}${sp.writable ? '' : ' · read-only'}`}>
-            <Codicon name={sp.kind === 'SPACE_KIND_CPU_BUS' ? 'symbol-namespace' : 'database'} />
-            <span className="cd-region-name">{sp.name}</span>
-            <span className="cd-region-size">{formatSize(sp.size)}</span>
-          </button>
-        ))}
+        {d.spaces.map(sp => {
+          // Code opens in Disassembly (as Code Designer's regions did), data in Memory.
+          const code = codeViewOf(sp, d.cpus, d.spaces, p?.pcs);
+          const cpuName = code ? d.cpus.find(c => c.id === code.cpu)?.name ?? code.cpu : '';
+          const about = `${sp.name} · ${sp.id} · ${sp.kind.replace('SPACE_KIND_', '').toLowerCase()}${sp.writable ? '' : ' · read-only'}`;
+          return (
+            <div key={sp.id} className="cd-region">
+              <button className="cd-region-open" onClick={() => (code ? showDisassembly(code.cpu, code.address) : showMemory(sp.id, 0))}
+                title={code ? `${about}
+Click: Disassembly (${cpuName} at ${hex(code.address)})` : `${about}
+Click: Memory`}>
+                <Codicon name={code ? 'symbol-misc' : sp.kind === 'SPACE_KIND_CPU_BUS' ? 'symbol-namespace' : 'database'} />
+                <span className="cd-region-name">{sp.name}</span>
+                <span className="cd-region-size">{formatSize(sp.size)}</span>
+              </button>
+              {code && (
+                <button className="action cd-region-memory" title={`Open ${sp.name} in Memory (bytes)`} onClick={() => showMemory(sp.id, 0)}>
+                  <Codicon name="database" />
+                </button>
+              )}
+            </div>
+          );
+        })}
       </div>
       <div className="run-section">CPUs</div>
       {d.cpus.map(c => (
