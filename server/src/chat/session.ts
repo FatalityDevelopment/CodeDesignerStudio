@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type { WebSocket } from 'ws';
 import { userDataDir } from '../files.ts';
 import { anthropicKey } from './accounts.ts';
+import { configDirFor } from './claudeAccounts.ts';
 import { findClaudeCli } from './claudeCli.ts';
 import { Transcript, type ChatItem } from './transcript.ts';
 import { EDIT_TOOLS, EditTracker, editedPath } from './edits.ts';
@@ -32,10 +33,12 @@ export interface ChatOptions {
   disallowedTools: string[];
   claudePath: string | null;
   mcpServers: Record<string, McpServer>;
+  /** Which Claude account (an added one's id; null for Claude Code's own), when auth is the subscription. */
+  claudeAccount: string | null;
 }
 
 export const DEFAULT_OPTIONS: ChatOptions = {
-  cwd: null, auth: 'subscription', model: 'default', effort: 'default', permissionMode: 'ask', agent: null, disallowedTools: [], claudePath: null, mcpServers: {},
+  cwd: null, auth: 'subscription', model: 'default', effort: 'default', permissionMode: 'ask', agent: null, disallowedTools: [], claudePath: null, mcpServers: {}, claudeAccount: null,
 };
 
 const ID = /^[a-z0-9-]{8,64}$/;
@@ -44,7 +47,7 @@ const chatsDir = () => join(userDataDir(), 'chats');
 
 export interface ChatSummary { id: string; title: string; updated: number }
 
-interface Saved { id: string; title: string; created: number; updated: number; sessionId: string | null; items: ChatItem[] }
+interface Saved { id: string; title: string; created: number; updated: number; sessionId: string | null; items: ChatItem[]; account?: string | null }
 
 /** The command-line arguments for a chat's Claude Code process. */
 export function claudeArgs(options: ChatOptions, resume: string | null): string[] {
@@ -96,7 +99,11 @@ export class ChatSession {
     this.updated = saved?.updated ?? this.created;
     this.transcript = new Transcript(saved?.items ?? []);
     this.transcript.sessionId = saved?.sessionId ?? null;
+    this.account = saved?.account ?? null;
   }
+
+  /** The account the Claude Code session belongs to (its transcript lives in that account's folder). */
+  private account: string | null = null;
 
   attach(socket: WebSocket): void {
     this.sockets.add(socket);
@@ -150,6 +157,16 @@ export class ChatSession {
       delete env.ANTHROPIC_API_KEY;
       delete env.ANTHROPIC_AUTH_TOKEN;
     }
+    const dir = options.auth === 'subscription' ? await configDirFor(options.claudeAccount) : undefined;
+    if (dir) { env.CLAUDE_CONFIG_DIR = dir; }
+    // Claude Code keeps a conversation in its configuration folder: in another folder (another account) it starts
+    // afresh. The API key and the default account share Claude Code's own folder.
+    const account = dir ? options.claudeAccount : null;
+    if (this.transcript.sessionId && account !== this.account) {
+      this.transcript.sessionId = null;
+      this.notice('info', 'This chat now runs on another account: Claude starts a new conversation and does not see the messages above.');
+    }
+    this.account = account;
     const cwd = options.cwd && existsSync(options.cwd) ? options.cwd : process.env.USERPROFILE ?? process.env.HOME ?? '.';
     this.cwd = cwd;
     let proc: ChildProcessWithoutNullStreams;
@@ -363,7 +380,7 @@ export class ChatSession {
     await mkdir(chatsDir(), { recursive: true });
     const saved: Saved = {
       id: this.id, title: this.title, created: this.created, updated: this.updated,
-      sessionId: this.transcript.sessionId, items: this.transcript.items,
+      sessionId: this.transcript.sessionId, items: this.transcript.items, account: this.account,
     };
     await writeFile(join(chatsDir(), `${this.id}.json`), JSON.stringify(saved));
   }
@@ -438,5 +455,6 @@ export function parseOptions(raw: unknown): ChatOptions {
     disallowedTools: Array.isArray(o.disallowedTools) ? o.disallowedTools.filter((t): t is string => typeof t === 'string' && /^[\w.:*()-]{1,128}$/.test(t)) : [],
     claudePath: typeof o.claudePath === 'string' && o.claudePath ? o.claudePath : null,
     mcpServers,
+    claudeAccount: typeof o.claudeAccount === 'string' && /^[a-f0-9]{8}$/.test(o.claudeAccount) ? o.claudeAccount : null,
   };
 }

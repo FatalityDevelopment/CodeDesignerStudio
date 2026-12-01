@@ -150,7 +150,12 @@ debugger and its memory regions.
   agent and offers skills and commands as `/name`. The Hooks tab lists and adds Claude Code hooks (event, tool
   matcher, command, timeout) in the user, project or local settings file.
 - **Accounts** (activity bar): Claude Code's sign-in status with Sign In / Sign Out, the API key (kept by the local
-  server, shown masked), and which one the chat uses.
+  server, shown masked), and which one the chat uses. **More than one Claude subscription:** Add Another Claude
+  Account gives an account a Claude Code configuration folder of its own (`CLAUDE_CONFIG_DIR`, in Studio's user data
+  folder), so each keeps its own sign-in. Your agents, skills, commands and plugins are shared with it, and it starts
+  with a copy of your settings. Sign In can pre-fill the account's email; if the browser is signed in to another
+  Claude account, open the sign-in link in a private window. The chat's account picker switches between them (a chat
+  moved to another account starts a new Claude conversation, since each account keeps its own).
 
 ## Layout
 

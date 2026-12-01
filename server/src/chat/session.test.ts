@@ -52,3 +52,9 @@ test('chat ids and API keys are checked; keys show masked', () => {
   assert.ok(!isPlausibleAnthropicKey('sk-proj-something'));
   assert.equal(maskKey('sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123'), 'sk-ant-api…0123');
 });
+
+test('a chat names an added Claude account by its id, and nothing else', () => {
+  assert.equal(parseOptions({ claudeAccount: '0a1b2c3d' }).claudeAccount, '0a1b2c3d');
+  assert.equal(parseOptions({ claudeAccount: '../../etc' }).claudeAccount, null);
+  assert.equal(parseOptions({}).claudeAccount, null);
+});

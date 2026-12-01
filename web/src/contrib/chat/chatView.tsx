@@ -1,10 +1,10 @@
 // The chat panel, as VS Code's chat view: the model and MCP status at the top, the conversation (chatItems.tsx),
 // and the input with its context and pickers (chatInput.tsx).
 
+import { chosenAccountName } from '../accounts/claudeAccounts';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { executeCommand } from '../../platform/commands';
-import { getSetting } from '../../platform/configuration';
 import { chatState, ensureChatOpen, items } from './chatService';
 import { ChatInput } from './chatInput';
 import { Item, repeatsNextError } from './chatItems';
@@ -43,7 +43,7 @@ function Welcome() {
       <p className="muted">Add files, a selection or a pasted screenshot as context; type <code>/</code> for skills and commands;
         select code and press <kbd>Ctrl+I</kbd> to ask about it.</p>
       <p className="chat-welcome-account">
-        Using {getSetting<string>('chat.claude.account') === 'apiKey' ? 'your Anthropic API key' : 'your Claude Code sign-in'}.{' '}
+        Using {chosenAccountName()}.{' '}
         <button className="link-button" onClick={() => void executeCommand('workbench.action.openAccounts')}>Manage accounts</button>
       </p>
     </div>

@@ -27,9 +27,8 @@ export function activateChat(): void {
   registerConfiguration({
     id: 'chat', title: 'Chat', order: 45, properties: {
       'chat.claude.account': {
-        type: 'string', default: 'subscription', enum: ['subscription', 'apiKey'], common: true, order: 1,
-        enumDescriptions: ['Your Claude Code sign-in (Pro or Max subscription).', 'The Anthropic API key set in Accounts, billed per token.'],
-        description: 'Which account the chat uses. Manage both in Accounts.',
+        type: 'string', default: 'subscription', common: true, order: 1,
+        description: 'Which account the chat uses: "subscription" (Claude Code\'s own sign-in), "claude:<id>" (a Claude account added in Accounts, each with its own sign-in) or "apiKey" (the Anthropic API key, billed per token). Pick and manage them in Accounts.',
       },
       'chat.claude.model': {
         type: 'string', default: 'default', order: 2,

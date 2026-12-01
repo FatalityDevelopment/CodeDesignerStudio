@@ -51,10 +51,11 @@ export function parseCapabilities(answer: Record<string, any>): Capabilities {
   return { models, agents, commands };
 }
 
-async function probe(path: string, cwd: string, auth: 'subscription' | 'apiKey'): Promise<Capabilities> {
+async function probe(path: string, cwd: string, auth: 'subscription' | 'apiKey', configDir?: string): Promise<Capabilities> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   if (auth === 'apiKey') { const key = await anthropicKey(); if (key) { env.ANTHROPIC_API_KEY = key; } }
   else { delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; }
+  if (configDir) { env.CLAUDE_CONFIG_DIR = configDir; }
   return new Promise((resolve, reject) => {
     const child = spawn(path, [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
@@ -84,14 +85,14 @@ async function probe(path: string, cwd: string, auth: 'subscription' | 'apiKey')
   });
 }
 
-export function claudeCapabilities(options: { claudePath: string | null; cwd: string | null; auth: 'subscription' | 'apiKey'; refresh?: boolean }): Promise<Capabilities> {
+export function claudeCapabilities(options: { claudePath: string | null; cwd: string | null; auth: 'subscription' | 'apiKey'; refresh?: boolean; configDir?: string }): Promise<Capabilities> {
   const path = findClaudeCli(options.claudePath);
   if (!path) { return Promise.reject(new Error('Claude Code is not installed')); }
   const cwd = options.cwd && existsSync(options.cwd) ? options.cwd : process.env.USERPROFILE ?? process.env.HOME ?? '.';
-  const key = `${path}|${cwd.toLowerCase()}|${options.auth}`;
+  const key = `${path}|${cwd.toLowerCase()}|${options.auth}|${options.configDir ?? ''}`;
   const hit = cache.get(key);
   if (hit && !options.refresh && Date.now() - hit.at < TTL_MS) { return hit.value; }
-  const value = probe(path, cwd, options.auth);
+  const value = probe(path, cwd, options.auth, options.configDir);
   cache.set(key, { at: Date.now(), value });
   value.catch(() => cache.delete(key));
   return value;

@@ -1,6 +1,7 @@
 // Account credentials the server keeps, in the user data folder on this machine only: an Anthropic API key for
-// the chat (handed to Claude Code through its environment) and a GitHub token for private emulator releases. The
-// page only ever sees them masked.
+// the chat (handed to Claude Code through its environment), a GitHub token for private emulator releases, and the
+// extra Claude accounts (claudeAccounts.ts; their sign-ins stay in Claude Code's own files). The page only ever sees
+// secrets masked.
 
 import { existsSync } from 'node:fs';
 import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
@@ -9,14 +10,14 @@ import { userDataDir } from '../files.ts';
 
 const FILE = () => join(userDataDir(), 'accounts.json');
 
-interface Stored { anthropicApiKey?: string; githubToken?: string }
+export interface Stored { anthropicApiKey?: string; githubToken?: string; claudeAccounts?: Array<{ id: string; label: string }> }
 
-async function load(): Promise<Stored> {
+export async function loadAccounts(): Promise<Stored> {
   try { return JSON.parse(await readFile(FILE(), 'utf8')) as Stored; } catch { return {}; }
 }
 
-async function save(data: Stored): Promise<void> {
-  if (!data.anthropicApiKey && !data.githubToken) { if (existsSync(FILE())) { await rm(FILE()); } return; }
+export async function saveAccounts(data: Stored): Promise<void> {
+  if (!data.anthropicApiKey && !data.githubToken && !data.claudeAccounts?.length) { if (existsSync(FILE())) { await rm(FILE()); } return; }
   await writeFile(FILE(), JSON.stringify(data), { mode: 0o600 });
   await chmod(FILE(), 0o600).catch(() => {});
 }
@@ -31,13 +32,13 @@ export function isPlausibleAnthropicKey(key: string): boolean {
 }
 
 export async function anthropicKey(): Promise<string | null> {
-  return (await load()).anthropicApiKey ?? null;
+  return (await loadAccounts()).anthropicApiKey ?? null;
 }
 
 export async function setAnthropicKey(key: string | null): Promise<void> {
-  const data = await load();
+  const data = await loadAccounts();
   if (key) { data.anthropicApiKey = key.trim(); } else { delete data.anthropicApiKey; }
-  await save(data);
+  await saveAccounts(data);
 }
 
 export async function anthropicKeySummary(): Promise<{ set: boolean; masked: string | null }> {
@@ -46,11 +47,11 @@ export async function anthropicKeySummary(): Promise<{ set: boolean; masked: str
 }
 
 export async function githubToken(): Promise<string | null> {
-  return (await load()).githubToken ?? null;
+  return (await loadAccounts()).githubToken ?? null;
 }
 
 export async function setGithubToken(token: string | null): Promise<void> {
-  const data = await load();
+  const data = await loadAccounts();
   if (token) { data.githubToken = token.trim(); } else { delete data.githubToken; }
-  await save(data);
+  await saveAccounts(data);
 }

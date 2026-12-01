@@ -2,6 +2,7 @@
 // actions the panel takes (send, stop, answer an approval, new chat, switch chat). The options sent with each
 // message come from the settings (chat.*), so the accounts screen and the Settings editor drive them.
 
+import { chosenAccount } from '../accounts/claudeAccounts';
 import { signal } from '../../base/signals';
 import { loadJson, saveJson } from '../../base/storage';
 import { getSetting } from '../../platform/configuration';
@@ -148,7 +149,7 @@ export function chatOptions() {
   }
   return {
     cwd: workspaceFolder(),
-    auth: getSetting<string>('chat.claude.account'),
+    ...chosenAccount(),
     model: getSetting<string>('chat.claude.model'),
     effort: getSetting<string>('chat.claude.effort'),
     permissionMode: getSetting<string>('chat.claude.permissionMode'),

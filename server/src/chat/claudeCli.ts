@@ -26,9 +26,9 @@ export function findClaudeCli(explicit?: string | null): string | null {
   return candidates.find(c => existsSync(c)) ?? null;
 }
 
-function run(file: string, args: string[], timeoutMs = 15_000): Promise<{ stdout: string; code: number }> {
+function run(file: string, args: string[], timeoutMs = 15_000, env?: NodeJS.ProcessEnv): Promise<{ stdout: string; code: number }> {
   return new Promise(resolve => {
-    execFile(file, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout) => {
+    execFile(file, args, { timeout: timeoutMs, windowsHide: true, env }, (err, stdout) => {
       const code = err && typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === 'number'
         ? (err as unknown as { code: number }).code : err ? 1 : 0;
       resolve({ stdout: String(stdout ?? ''), code });
@@ -48,10 +48,15 @@ export interface ClaudeStatus {
   subscription: string | null;
 }
 
-export async function claudeStatus(explicit?: string | null): Promise<ClaudeStatus> {
+/** Claude Code with its configuration in `configDir` (an added account's), or its own. */
+function envFor(configDir?: string): NodeJS.ProcessEnv | undefined {
+  return configDir ? { ...process.env, CLAUDE_CONFIG_DIR: configDir } : undefined;
+}
+
+export async function claudeStatus(explicit?: string | null, configDir?: string): Promise<ClaudeStatus> {
   const path = findClaudeCli(explicit);
   if (!path) { return { installed: false, path: null, version: null, loggedIn: false, authMethod: null, account: null, subscription: null }; }
-  const [version, status] = await Promise.all([run(path, ['--version']), run(path, ['auth', 'status', '--json'])]);
+  const [version, status] = await Promise.all([run(path, ['--version']), run(path, ['auth', 'status', '--json'], 15_000, envFor(configDir))]);
   let parsed: Record<string, unknown> = {};
   try { parsed = JSON.parse(status.stdout); } catch { /* older CLI: no JSON */ }
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
@@ -70,18 +75,19 @@ export async function claudeStatus(explicit?: string | null): Promise<ClaudeStat
  * Starts `claude auth login` in a console window of its own (Windows), so the sign-in survives the page reloading
  * or this server restarting while the browser redirect is still to come. False where that is not possible.
  */
-export function claudeLoginWindow(explicit?: string | null): boolean {
+export function claudeLoginWindow(explicit?: string | null, configDir?: string, email?: string): boolean {
   const path = findClaudeCli(explicit);
   if (!path || process.platform !== 'win32') { return false; }
-  // `start` opens a new console; the empty first argument is its window title.
-  const child = spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/c', 'start', '"Claude Code sign-in"', `"${path}"`, 'auth', 'login'], {
-    detached: true, stdio: 'ignore', windowsVerbatimArguments: true,
+  // `start` opens a new console (inheriting CLAUDE_CONFIG_DIR); the quoted first argument is its window title.
+  const extra = email && /^[^\s"<>|&^]+@[^\s"<>|&^]+$/.test(email) ? ['--email', email] : [];
+  const child = spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/c', 'start', '"Claude Code sign-in"', `"${path}"`, 'auth', 'login', ...extra], {
+    detached: true, stdio: 'ignore', windowsVerbatimArguments: true, env: envFor(configDir),
   });
   child.unref();
   return true;
 }
 
-export async function claudeLogout(explicit?: string | null): Promise<boolean> {
+export async function claudeLogout(explicit?: string | null, configDir?: string): Promise<boolean> {
   const path = findClaudeCli(explicit);
-  return !!path && (await run(path, ['auth', 'logout'])).code === 0;
+  return !!path && (await run(path, ['auth', 'logout'], 15_000, envFor(configDir))).code === 0;
 }
