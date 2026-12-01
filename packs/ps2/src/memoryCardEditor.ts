@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import type { EditorInput } from '../../../web/src/workbench/editors';
 import type { PackApi } from '../../../web/src/contrib/packs/packService';
 import { parseIcon, parseIconSys, type IconModel, type IconSys } from './icon';
-import { IconStage, type IconView } from './iconRenderer';
+import { iconCanvas } from './iconCanvas';
 import { FolderCard, ImageCard, type CardFiles, type CardSource } from './cardSource';
 import { iconSysTitle, MemoryCard, MemoryCardError, type Save } from './memcard';
 
@@ -54,29 +54,13 @@ function iconsOf(read: (file: string) => Uint8Array): SaveIcons {
 export function memoryCardEditor(api: PackApi): (input: EditorInput) => ReactNode {
   const { React, h } = api;
   const files: CardFiles = { read: api.files.read, write: api.files.write, list: api.files.list, mkdir: api.files.mkdir, delete: api.files.delete };
-  let stage: IconStage | null | undefined;
-  /** The one WebGL stage every icon on the page is drawn with; null when WebGL is not available. */
-  const stageOf = () => {
-    if (stage === undefined) {
-      try { stage = new IconStage(); } catch { stage = null; }
-    }
-    return stage;
-  };
-
   /** The emulator slot the card is in, if an emulator is running with it. */
   function insertedIn(path: string) {
     if (api.target.status().state !== 'connected') { return undefined; }
     return api.target.description()?.storage.find(s => s.current?.path?.toLowerCase() === path.toLowerCase());
   }
 
-  /** A canvas the stage draws an icon into; a save icon codicon when there is nothing to draw. */
-  function Icon({ view, className }: { view: IconView; className: string }) {
-    const ref = React.useRef<HTMLCanvasElement>(null);
-    const s = view.model || view.background ? stageOf() : null;
-    React.useEffect(() => (ref.current && s ? s.show(ref.current, view) : undefined), [s, view.model, view.sys, view.background]);
-    if (!s) { return h('div', { className: `${className} ps2mc-noicon` }, h('span', { className: 'codicon codicon-save' })); }
-    return h('canvas', { ref, className });
-  }
+  const Icon = iconCanvas(api);
 
   function SaveRow({ save, icons, selected, onSelect }: { save: Save; icons?: SaveIcons; selected: boolean; onSelect: () => void }) {
     const view = React.useMemo(() => ({ model: icons?.models.normal, sys: icons?.sys }), [icons]);

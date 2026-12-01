@@ -84,6 +84,11 @@ debugger and its memory regions.
   and Import as `.psu`, Delete, and Format for a blank card. Console Setup's Browse opens the card in a slot
   (saved first); while an emulator has the card, edits wait until it is ejected. Pages are written with the ECC the
   PS2 computes.
+- **PS2 hard disks** (the PS2 pack): an HDD image (`*hdd*.raw`, or Open Hard Disk Image…) opens as its APA
+  partitions, installed games with their 3D icons and titles from the partition header; a partition shows its
+  header files (system.cnf, icon.sys, list.ico, del.ico) and its PFS folders and files, and saves kept on the disk
+  show their icons. Files, folders and header files export; the image is read in ranges, so its size does not
+  matter. Read only.
 - **Convert Cheat Codes** (command palette): paste a code list, and it is converted between the console's formats,
   keeping titles and descriptions; Auto-detect recognises the format, Swap converts back, and formats that need it
   ask for options (AR MAX game id and region, GameShark key, Action Replay seed). The PS2 pack converts device to

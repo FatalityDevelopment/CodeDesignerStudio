@@ -67,7 +67,8 @@
   "activationEvents": [
     "onConsole:ps2",
     "onWorkspace:ps2",
-    "onOpenFile:*.ps2"
+    "onOpenFile:*.ps2",
+    "onOpenFile:*hdd*.raw"
   ],
   "contributes": {
     "launchConfigurations": [
@@ -107,6 +108,11 @@
         "pattern": "*.ps2",
         "editor": "ps2.memoryCard",
         "icon": "save"
+      },
+      {
+        "pattern": "*hdd*.raw",
+        "editor": "ps2.hdd",
+        "icon": "server"
       }
     ],
     "controllers": [

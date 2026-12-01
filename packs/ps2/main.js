@@ -3035,14 +3035,14 @@ var Gs3 = class _Gs3 {
     v = u323(v ^ v << 15 & 4022730752);
     return u323(v >>> 18 ^ v);
   }
-  buildByteTable(table, seed, size2) {
-    for (let i = 0; i < size2; i++) {
+  buildByteTable(table, seed, size3) {
+    for (let i = 0; i < size3; i++) {
       table[i] = i;
     }
     this.initMt(seed & 65535);
-    for (let i = size2 << 1; i--; ) {
-      const a = this.mtNum() % size2;
-      const b = this.mtNum() % size2;
+    for (let i = size3 << 1; i--; ) {
+      const a = this.mtNum() % size3;
+      const b = this.mtNum() % size3;
       [table[a], table[b]] = [table[b], table[a]];
     }
   }
@@ -3060,10 +3060,10 @@ var Gs3 = class _Gs3 {
     this.buildSeeds(addr & 65535, addr >>> 16, val & 65535);
   }
   /** Spreads 0x40 or 0x39 bits of (value, address) through a table (keys 1/2 second lines, key 2). */
-  static spread(table, size2, addr, val) {
+  static spread(table, size3, addr, val) {
     let hi = 0;
     let lo = 0;
-    for (let i = 0; i < size2; i++) {
+    for (let i = 0; i < size3; i++) {
       const bit = i < 32 ? val >>> i & 1 : addr >>> i - 32 & 1;
       if (bit) {
         if (table[i] < 32) {
@@ -3273,10 +3273,10 @@ var STD_CMD = (a) => a >>> 28 & 15;
 var ARM_TYPE = (a) => a >>> 27 & 7;
 var ARM_SUBTYPE = (a) => a >>> 30 & 3;
 var ARM_SIZE = (a) => a >>> 25 & 3;
-var MAKE_ARM = (type, subtype, size2) => u324(subtype << 30 | type << 27 | size2 << 25);
+var MAKE_ARM = (type, subtype, size3) => u324(subtype << 30 | type << 27 | size3 << 25);
 var MAKE_STD = (cmd) => u324(cmd << 28);
-var MAKEWORD32 = (v, size2) => u324(size2 === 0 ? v << 24 | v << 16 | v << 8 | v : v << 16 | v);
-var MAKEHALF = (v, size2) => size2 === 0 ? (v << 8 | v) & 65535 : v;
+var MAKEWORD32 = (v, size3) => u324(size3 === 0 ? v << 24 | v << 16 | v << 8 | v : v << 16 | v);
+var MAKEHALF = (v, size3) => size3 === 0 ? (v << 8 | v) & 65535 : v;
 var S = {
   WRITE_BYTE: 0,
   WRITE_HALF: 1,
@@ -3339,17 +3339,17 @@ function stdToMax(c) {
       break;
     case S.INCREMENT_WRITE: {
       let tmp = code[at] >>> 20 & 7;
-      let size2;
+      let size3;
       if (isAr(c.inDev)) {
-        size2 = AR_SIZE[tmp];
+        size3 = AR_SIZE[tmp];
         tmp = tmp & 1 ? 0 : 1;
       } else {
-        size2 = STD_SIZE[tmp];
+        size3 = STD_SIZE[tmp];
         tmp = tmp & 1 ? 1 : 0;
       }
       let value;
       let trans;
-      if (size2 === SIZE_WORD) {
+      if (size3 === SIZE_WORD) {
         trans = 4;
         if (at + 4 >= code.length) {
           ret = ERR_INVALID_CODE;
@@ -3360,7 +3360,7 @@ function stdToMax(c) {
         value = LOHALF(code[at]);
         trans = 2;
       }
-      dest.push(u324(MAKE_ARM(ARM_WRITE, ARM_INCREMENT, size2) | ADDR(code[at + 1])), tmp ? u324(~value + 1) : value);
+      dest.push(u324(MAKE_ARM(ARM_WRITE, ARM_INCREMENT, size3) | ADDR(code[at + 1])), tmp ? u324(~value + 1) : value);
       c.i += trans;
       break;
     }
@@ -3392,25 +3392,25 @@ function stdToMax(c) {
         ret = ERR_INVALID_CODE;
         break;
       }
-      let size2;
+      let size3;
       let address;
       let value;
       let count;
       let offset;
       if (c.inDev === 3 /* CB */) {
-        size2 = HIHALF(code[at + 2]) & 3;
+        size3 = HIHALF(code[at + 2]) & 3;
         address = ADDR(code[at]);
-        value = u324(code[at + 1] & VAL_MASK[size2]);
+        value = u324(code[at + 1] & VAL_MASK[size3]);
         count = LOHALF(code[at + 2]);
         offset = code[at + 3];
       } else {
-        size2 = HIBYTE32(code[at]) & 15;
-        if (size2 < 1 && c.inDev === 4 /* GS3 */) {
-          size2 = 1;
+        size3 = HIBYTE32(code[at]) & 15;
+        if (size3 < 1 && c.inDev === 4 /* GS3 */) {
+          size3 = 1;
         }
         address = u324((code[at] & 16777215) + code[at + 1]);
         offset = code[at + 2];
-        value = u324(code[at + 3] & (VAL_MASK[size2] ?? 4294967295));
+        value = u324(code[at + 3] & (VAL_MASK[size3] ?? 4294967295));
         count = 0;
       }
       c.i += 4;
@@ -3419,19 +3419,19 @@ function stdToMax(c) {
         ret = ERR_EXCESS_OFFSETS;
         break;
       }
-      if (size2 === SIZE_WORD && offset > 0) {
+      if (size3 === SIZE_WORD && offset > 0) {
         ret = ERR_OFFSET_VALUE_32;
         break;
       }
-      if (size2 === SIZE_HALF && offset > 65535) {
+      if (size3 === SIZE_HALF && offset > 65535) {
         ret = ERR_OFFSET_VALUE_16;
         break;
       }
-      if (size2 === SIZE_BYTE && offset > 16777215) {
+      if (size3 === SIZE_BYTE && offset > 16777215) {
         ret = ERR_OFFSET_VALUE_8;
         break;
       }
-      dest.push(u324(MAKE_ARM(ARM_WRITE, ARM_POINTER, size2) | address), u324(offset << 16 | value));
+      dest.push(u324(MAKE_ARM(ARM_WRITE, ARM_POINTER, size3) | address), u324(offset << 16 | value));
       break;
     }
     case S.BITWISE:
@@ -3501,8 +3501,8 @@ function stdToMax(c) {
         ret = ERR_TEST_TYPE;
         break;
       }
-      const size2 = c.inDev === 3 /* CB */ ? HIHALF(code[at + 1]) & 1 ^ 1 : SIZE_HALF;
-      dest.push(u324(MAKE_ARM(STD_COMP_TO_ARM[tmp], ARM_SKIP_1, size2) | ADDR(code[at])), LOHALF(code[at + 1]));
+      const size3 = c.inDev === 3 /* CB */ ? HIHALF(code[at + 1]) & 1 ^ 1 : SIZE_HALF;
+      dest.push(u324(MAKE_ARM(STD_COMP_TO_ARM[tmp], ARM_SKIP_1, size3) | ADDR(code[at])), LOHALF(code[at + 1]));
       c.i += 2;
       break;
     }
@@ -3512,10 +3512,10 @@ function stdToMax(c) {
         ret = ERR_TEST_TYPE;
         break;
       }
-      const size2 = c.inDev === 3 /* CB */ ? HIBYTE32(code[at]) & 1 ^ 1 : SIZE_HALF;
+      const size3 = c.inDev === 3 /* CB */ ? HIBYTE32(code[at]) & 1 ^ 1 : SIZE_HALF;
       let skip = c.inDev === 3 /* CB */ ? HIHALF(code[at]) & 255 : HIHALF(code[at]) & 4095;
       const count = skip <= 2 ? skip - 1 : ARM_SKIP_N;
-      dest.push(u324(MAKE_ARM(STD_COMP_TO_ARM[tmp], count & 3, size2) | ADDR(code[at + 1])), LOHALF(code[at]));
+      dest.push(u324(MAKE_ARM(STD_COMP_TO_ARM[tmp], count & 3, size3) | ADDR(code[at + 1])), LOHALF(code[at]));
       c.i += 2;
       if (skip > 2) {
         skip = (skip << 1) + c.i;
@@ -3568,20 +3568,20 @@ function other(c) {
       break;
     case S.INCREMENT_WRITE: {
       let addr = src[at];
-      let size2;
+      let size3;
       if (isAr(inDev)) {
         if (outDev === 3 /* CB */ || outDev === 4 /* GS3 */) {
           addr = u324(addr - 65536);
         }
-        size2 = (addr >>> 20 & 7) - 1 & 255;
+        size3 = (addr >>> 20 & 7) - 1 & 255;
       } else {
-        size2 = addr >>> 20 & 7;
+        size3 = addr >>> 20 & 7;
         if (isAr(outDev)) {
           addr = u324(addr + 65536);
         }
       }
       dest.push(addr, src[at + 1]);
-      if (size2 > 3) {
+      if (size3 > 3) {
         if (at + 2 >= src.length) {
           return ERR_INVALID_CODE;
         }
@@ -3623,17 +3623,17 @@ function other(c) {
           return ERR_EXCESS_OFFSETS;
         }
         const addr = ADDR(src[at]);
-        const size2 = HIHALF(src[at + 2]);
-        if (size2 === 0) {
+        const size3 = HIHALF(src[at + 2]);
+        if (size3 === 0) {
           return ERR_PTR_SIZE;
         }
-        dest.push(u324(MAKE_STD(S.POINTER_WRITE) | size2 << 24 | addr & 16777215), addr & 16777216, src[at + 3], src[at + 1]);
+        dest.push(u324(MAKE_STD(S.POINTER_WRITE) | size3 << 24 | addr & 16777215), addr & 16777216, src[at + 3], src[at + 1]);
       } else {
-        let size2 = src[at] >>> 24 & 3;
-        if (size2 === 0 || size2 === 3) {
-          size2 = 1;
+        let size3 = src[at] >>> 24 & 3;
+        if (size3 === 0 || size3 === 3) {
+          size3 = 1;
         }
-        dest.push(u324((src[at] & 4043309055) + src[at + 1]), src[at + 3], u324(1 | size2 << 16), src[at + 2]);
+        dest.push(u324((src[at] & 4043309055) + src[at + 1]), src[at + 3], u324(1 | size3 << 16), src[at + 2]);
       }
       c.i += 4;
       break;
@@ -3713,10 +3713,10 @@ function other(c) {
   }
   return 0;
 }
-function smash(dest, size2, address, value, fillcount) {
-  let bytes = fillcount << size2;
+function smash(dest, size3, address, value, fillcount) {
+  let bytes = fillcount << size3;
   if (fillcount === 1) {
-    dest.push(u324(MAKE_STD(size2) | address), value);
+    dest.push(u324(MAKE_STD(size3) | address), value);
     return;
   }
   const write = (s, v, n) => {
@@ -3728,19 +3728,19 @@ function smash(dest, size2, address, value, fillcount) {
     if (address % 4 === 0) {
       if (bytes > 12) {
         const count = (bytes - bytes % 4) / 4;
-        dest.push(u324(MAKE_STD(S.WRITE_WORD_MULTI) | address), u324(count << 16 | 1), MAKEWORD32(value, size2), 0);
+        dest.push(u324(MAKE_STD(S.WRITE_WORD_MULTI) | address), u324(count << 16 | 1), MAKEWORD32(value, size3), 0);
         address += count * 4;
         bytes -= count * 4;
       } else if (bytes >= 4) {
-        write(SIZE_WORD, MAKEWORD32(value, size2), 4);
+        write(SIZE_WORD, MAKEWORD32(value, size3), 4);
       } else if (bytes >= 2) {
-        write(SIZE_HALF, MAKEHALF(value, size2), 2);
+        write(SIZE_HALF, MAKEHALF(value, size3), 2);
       } else {
         write(SIZE_BYTE, value, 1);
       }
     } else if (address % 2 === 0) {
       if (bytes >= 2) {
-        write(SIZE_HALF, MAKEHALF(value, size2), 2);
+        write(SIZE_HALF, MAKEHALF(value, size3), 2);
       } else {
         write(SIZE_BYTE, value, 1);
       }
@@ -3749,18 +3749,18 @@ function smash(dest, size2, address, value, fillcount) {
     }
   }
 }
-function explode(dest, size2, address, value, fillcount, skip, increment) {
+function explode(dest, size3, address, value, fillcount, skip, increment) {
   if (skip === 1 && increment === 0) {
-    smash(dest, size2, address, value, fillcount);
+    smash(dest, size3, address, value, fillcount);
     return;
   }
   if (fillcount === 1) {
-    dest.push(u324(MAKE_STD(size2) | address), value);
+    dest.push(u324(MAKE_STD(size3) | address), value);
     return;
   }
   while (fillcount--) {
-    dest.push(u324(MAKE_STD(size2) | address), value);
-    address = u324(address + (1 << size2) * skip);
+    dest.push(u324(MAKE_STD(size3) | address), value);
+    address = u324(address + (1 << size3) * skip);
     value = u324(value + increment);
   }
 }
@@ -3800,16 +3800,16 @@ function maxToStd(c) {
   }
   let type = ARM_TYPE(code[at]);
   const subtype = ARM_SUBTYPE(code[at]);
-  let size2 = ARM_SIZE(code[at]);
+  let size3 = ARM_SIZE(code[at]);
   if (type === ARM_WRITE) {
     switch (subtype) {
       case ARM_DIRECT: {
         let count;
         let value;
-        if (size2 === SIZE_BYTE) {
+        if (size3 === SIZE_BYTE) {
           count = code[at + 1] >>> 8;
           value = LOBYTE32(code[at + 1]);
-        } else if (size2 === SIZE_HALF) {
+        } else if (size3 === SIZE_HALF) {
           count = HIHALF(code[at + 1]);
           value = LOHALF(code[at + 1]);
         } else {
@@ -3817,9 +3817,9 @@ function maxToStd(c) {
           value = code[at + 1];
         }
         if (count > 0) {
-          smash(dest, size2, ADDR(code[at]), value, count);
+          smash(dest, size3, ADDR(code[at]), value, count);
         } else {
-          dest.push(u324(MAKE_STD(size2) | ADDR(code[at])), value);
+          dest.push(u324(MAKE_STD(size3) | ADDR(code[at])), value);
         }
         c.i += 2;
         break;
@@ -3827,14 +3827,14 @@ function maxToStd(c) {
       case ARM_POINTER: {
         let offset;
         let value;
-        if (size2 === SIZE_BYTE) {
+        if (size3 === SIZE_BYTE) {
           if (outDev === 4 /* GS3 */) {
             ret = ERR_PTR_SIZE;
             break;
           }
           offset = code[at + 1] >>> 8;
           value = LOBYTE32(code[at + 1]);
-        } else if (size2 === SIZE_HALF) {
+        } else if (size3 === SIZE_HALF) {
           offset = HIHALF(code[at + 1]);
           value = LOHALF(code[at + 1]);
         } else {
@@ -3842,7 +3842,7 @@ function maxToStd(c) {
           value = code[at + 1];
         }
         if (outDev === 3 /* CB */) {
-          dest.push(u324(MAKE_STD(S.POINTER_WRITE) | ADDR(code[at])), value, u324(size2 << 16 | 1), offset);
+          dest.push(u324(MAKE_STD(S.POINTER_WRITE) | ADDR(code[at])), value, u324(size3 << 16 | 1), offset);
         } else {
           dest.push(u324(MAKE_STD(S.POINTER_WRITE) | code[at] & 16777215), code[at] & 16777216, offset, value);
         }
@@ -3850,8 +3850,8 @@ function maxToStd(c) {
         break;
       }
       case ARM_INCREMENT: {
-        const tmp = isAr(outDev) ? (size2 << 1) + 1 : size2 << 1;
-        dest.push(size2 < SIZE_WORD ? u324(MAKE_STD(S.INCREMENT_WRITE) | tmp << 20 | code[at + 1] & VAL_MASK[size2]) : u324(MAKE_STD(S.INCREMENT_WRITE) | tmp << 20));
+        const tmp = isAr(outDev) ? (size3 << 1) + 1 : size3 << 1;
+        dest.push(size3 < SIZE_WORD ? u324(MAKE_STD(S.INCREMENT_WRITE) | tmp << 20 | code[at + 1] & VAL_MASK[size3]) : u324(MAKE_STD(S.INCREMENT_WRITE) | tmp << 20));
         dest.push(ADDR(code[at]));
         c.i += 2;
         break;
@@ -3872,11 +3872,11 @@ function maxToStd(c) {
   if (type === ARM_LESS_SIGNED || type === ARM_GREATER_SIGNED || subtype === ARM_SKIP_ALL_INV || type === ARM_AND && outDev !== 3 /* CB */) {
     ret = ERR_TEST_TYPE;
   }
-  if (size2 === SIZE_BYTE && outDev !== 3 /* CB */) {
+  if (size3 === SIZE_BYTE && outDev !== 3 /* CB */) {
     ret = ERR_TEST_SIZE;
   }
   let trans = false;
-  if (size2 === SIZE_WORD) {
+  if (size3 === SIZE_WORD) {
     if (type === ARM_EQUAL) {
       if (at + 2 < code.length) {
         if (ARM_TYPE(code[at + 2]) === ARM_WRITE && ARM_SUBTYPE(code[at + 2]) === ARM_HOOK) {
@@ -3899,7 +3899,7 @@ function maxToStd(c) {
   }
   if (!ret && !trans) {
     const address = ADDR(code[at]);
-    const value = u324(code[at + 1] & VAL_MASK[size2]);
+    const value = u324(code[at + 1] & VAL_MASK[size3]);
     if (type === ARM_AND) {
       type -= 2;
     } else if (type <= ARM_NOT_EQUAL) {
@@ -3909,7 +3909,7 @@ function maxToStd(c) {
     }
     let skip = subtype === ARM_SKIP_1 ? 2 : subtype === ARM_SKIP_2 ? 4 : code.length;
     const out = dest.length;
-    size2 = size2 === SIZE_HALF ? 0 : 1;
+    size3 = size3 === SIZE_HALF ? 0 : 1;
     dest.push(0, u324(address | type << 28));
     c.i += 2;
     const first = dest.length;
@@ -3927,9 +3927,9 @@ function maxToStd(c) {
     const lines = dest.length - first >> 1;
     if (lines === 1) {
       dest[out] = u324(MAKE_STD(S.TEST_SINGLE) | address);
-      dest[out + 1] = u324(type << 20 | size2 << 16 | value);
+      dest[out + 1] = u324(type << 20 | size3 << 16 | value);
     } else {
-      dest[out] = u324(MAKE_STD(S.TEST_MULTI) | size2 << 24 | lines << 16 | value);
+      dest[out] = u324(MAKE_STD(S.TEST_MULTI) | size3 << 24 | lines << 16 | value);
     }
   }
   return ret;
@@ -4419,6 +4419,325 @@ async function followIopModules(api) {
   });
 }
 
+// ../packs/ps2/src/hdd.ts
+var SECTOR = 512;
+var APA_MAGIC = 4280385;
+var PFS_MAGIC = 1346786048;
+var PFS_SUPER_SECTOR = 8192;
+var ATTRIBUTE_AREA = 4096;
+var ATTRIBUTE_MAX = 4 * 1024 * 1024;
+var INODE = 1024;
+var DIRECT_BLOCKS = 114;
+var SEGMENT_BLOCKS = 123;
+var MAX_PARTITIONS = 4096;
+var HddError = class extends Error {
+};
+var HEADER_NAMES = ["system.cnf", "icon.sys", "list.ico", "del.ico", "boot.kelf", "boot.kirx"];
+var u16 = (b, o) => b[o] | b[o + 1] << 8;
+var u325 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+var u64 = (b, o) => u325(b, o) + u325(b, o + 4) * 2 ** 32;
+function ascii(b, at, len) {
+  let s = "";
+  for (let i = at; i < at + len && b[i]; i++) {
+    s += String.fromCharCode(b[i]);
+  }
+  return s;
+}
+function readTime(b, o) {
+  const [sec, min, hour, day, month] = [b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5]];
+  const year = u16(b, o + 6);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1) {
+    return /* @__PURE__ */ new Date(0);
+  }
+  return new Date(Date.UTC(year, month - 1, day, hour, min, sec) - 9 * 36e5);
+}
+function parsePartition(h, sector) {
+  const nsub = Math.min(u325(h, 76), 64);
+  return {
+    id: ascii(h, 16, 32),
+    start: u325(h, 64) || sector,
+    length: u325(h, 68),
+    type: u16(h, 72),
+    flags: u16(h, 74),
+    created: readTime(h, 80),
+    next: u325(h, 8),
+    main: u325(h, 88),
+    subs: Array.from({ length: nsub }, (_, i) => ({ start: u325(h, 512 + i * 8), length: u325(h, 516 + i * 8) }))
+  };
+}
+var block = (b, o) => ({ number: u325(b, o), sub: u16(b, o + 4), count: u16(b, o + 6) });
+function parseInode(b) {
+  return {
+    next: block(b, 16),
+    data: Array.from({ length: DIRECT_BLOCKS }, (_, i) => block(b, 40 + i * 8)),
+    mode: u16(b, 952),
+    created: readTime(b, 968),
+    modified: readTime(b, 976),
+    size: u64(b, 984),
+    blocks: u325(b, 996)
+  };
+}
+var isDir = (mode) => (mode & 61440) === 4096;
+var Pfs = class {
+  constructor(disk, part, zone, root) {
+    this.disk = disk;
+    this.part = part;
+    this.zone = zone;
+    this.root = root;
+  }
+  offset(b) {
+    const base = b.sub === 0 ? this.part.start : this.part.subs[b.sub - 1]?.start;
+    if (base === void 0) {
+      throw new HddError(`A block is in sub-partition ${b.sub}, which ${this.part.id} does not have.`);
+    }
+    return base * SECTOR + b.number * this.zone;
+  }
+  async inode(b) {
+    const raw = await this.disk.read(this.offset(b), INODE);
+    if (raw.length < INODE) {
+      throw new HddError("An inode is past the end of the image.");
+    }
+    return parseInode(raw);
+  }
+  /** An inode's data blocks in order, following its segment inodes. */
+  async blocks(inode) {
+    const out = [];
+    let segment = inode;
+    const seen = /* @__PURE__ */ new Set();
+    for (let i = 1; i < inode.blocks; i++) {
+      const local = i < DIRECT_BLOCKS ? i : (i - DIRECT_BLOCKS) % SEGMENT_BLOCKS;
+      if (i >= DIRECT_BLOCKS && local === 0) {
+        const key = `${segment.next.sub}:${segment.next.number}`;
+        if (!segment.next.number || seen.has(key)) {
+          break;
+        }
+        seen.add(key);
+        segment = await this.inode(segment.next);
+        continue;
+      }
+      const b = segment.data[local];
+      if (b?.count) {
+        out.push(b);
+      }
+    }
+    return out;
+  }
+  async data(inode, limit = inode.size) {
+    const out = new Uint8Array(Math.min(limit, inode.size));
+    let at = 0;
+    for (const b of await this.blocks(inode)) {
+      if (at >= out.length) {
+        break;
+      }
+      const bytes = await this.disk.read(this.offset(b), Math.min(b.count * this.zone, out.length - at));
+      out.set(bytes, at);
+      at += bytes.length;
+    }
+    return out.subarray(0, at);
+  }
+  async dirEntries(dir) {
+    const raw = await this.data(dir);
+    const out = [];
+    for (let o = 0; o + 8 <= raw.length; ) {
+      const len = u16(raw, o + 6) & 4095;
+      if (!len || len & 3 || o + len > raw.length) {
+        break;
+      }
+      const nameLen = raw[o + 5];
+      const name = ascii(raw, o + 8, nameLen);
+      if (nameLen && name !== "." && name !== "..") {
+        out.push({ name, ref: { number: u325(raw, o), sub: raw[o + 4], count: 1 } });
+      }
+      o += len;
+    }
+    return out;
+  }
+  async resolve(path) {
+    let node = await this.inode(this.root);
+    for (const part of path) {
+      if (!isDir(node.mode)) {
+        throw new HddError(`${part}'s folder is a file.`);
+      }
+      const e = (await this.dirEntries(node)).find((x) => x.name.toLowerCase() === part.toLowerCase());
+      if (!e) {
+        throw new HddError(`${path.join("/")} is not in ${this.part.id}.`);
+      }
+      node = await this.inode(e.ref);
+    }
+    return node;
+  }
+  /** A folder's entries, folders first. */
+  async list(path = []) {
+    const dir = await this.resolve(path);
+    if (!isDir(dir.mode)) {
+      throw new HddError(`${path.join("/")} is a file.`);
+    }
+    const out = [];
+    for (const e of await this.dirEntries(dir)) {
+      try {
+        const n = await this.inode(e.ref);
+        out.push({ name: e.name, directory: isDir(n.mode), size: isDir(n.mode) ? 0 : n.size, created: n.created, modified: n.modified });
+      } catch {
+        out.push({ name: e.name, directory: false, size: 0, created: /* @__PURE__ */ new Date(0), modified: /* @__PURE__ */ new Date(0) });
+      }
+    }
+    return out.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
+  }
+  async read(path, limit = 64 * 1024 * 1024) {
+    const node = await this.resolve(path);
+    if (isDir(node.mode)) {
+      throw new HddError(`${path.join("/")} is a folder.`);
+    }
+    if (node.size > limit) {
+      throw new HddError(`${path.at(-1)} is ${(node.size / 1024 / 1024).toFixed(0)} MiB; files over ${limit / 1024 / 1024} MiB are not read.`);
+    }
+    return this.data(node);
+  }
+};
+var HddImage = class _HddImage {
+  constructor(disk, partitions) {
+    this.disk = disk;
+    this.partitions = partitions;
+  }
+  /** Reads the partition table: the main partitions that are in use, in disk order. */
+  static async open(disk) {
+    const first = await disk.read(0, 1024);
+    if (first.length < 1024 || u325(first, 4) !== APA_MAGIC) {
+      throw new HddError("This is not a PS2 hard disk image (no APA partition table).");
+    }
+    const parts = [];
+    const seen = /* @__PURE__ */ new Set([0]);
+    for (let sector = parsePartition(first, 0).next; sector && !seen.has(sector) && seen.size < MAX_PARTITIONS; ) {
+      seen.add(sector);
+      if (sector * SECTOR + 1024 > disk.size) {
+        break;
+      }
+      const h = await disk.read(sector * SECTOR, 1024);
+      if (u325(h, 4) !== APA_MAGIC) {
+        break;
+      }
+      const p = parsePartition(h, sector);
+      if (!(p.flags & 1) && !p.main && p.id && p.type) {
+        const { next: _n, main: _m, ...part } = p;
+        parts.push(part);
+      }
+      sector = p.next;
+    }
+    return new _HddImage(disk, parts);
+  }
+  partition(id) {
+    const p = this.partitions.find((x) => x.id.toLowerCase() === id.toLowerCase());
+    if (!p) {
+      throw new HddError(`${id} is not on this disk.`);
+    }
+    return p;
+  }
+  /** The partition's attribute-area files (an installed game's icon and boot files); none when it has no area. */
+  async headerFiles(p) {
+    const area = await this.disk.read(p.start * SECTOR + ATTRIBUTE_AREA, SECTOR);
+    if (ascii(area, 0, 9) !== "PS2ICON3D") {
+      return [];
+    }
+    const out = [];
+    for (let i = 0; i < 62; i++) {
+      const offset = u325(area, 16 + i * 8);
+      const size3 = u325(area, 20 + i * 8);
+      if (!size3) {
+        continue;
+      }
+      if (!offset || offset + size3 > ATTRIBUTE_MAX) {
+        continue;
+      }
+      out.push({ name: HEADER_NAMES[i] ?? `header_${i}`, offset, size: size3 });
+    }
+    return out;
+  }
+  async readHeaderFile(p, file) {
+    return this.disk.read(p.start * SECTOR + ATTRIBUTE_AREA + file.offset, file.size);
+  }
+  /** The partition's file system, or null when it has none. */
+  async pfs(p) {
+    const sb = await this.disk.read((p.start + PFS_SUPER_SECTOR) * SECTOR, SECTOR);
+    if (sb.length < 40 || u325(sb, 0) !== PFS_MAGIC) {
+      return null;
+    }
+    const zone = u325(sb, 16) || 8192;
+    const root = block(sb, 32);
+    if (!root.number && !root.sub) {
+      return null;
+    }
+    return new Pfs(this.disk, p, zone, root);
+  }
+};
+function parsePs2xIconSys(bytes, models) {
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (!text.startsWith("PS2X")) {
+    return void 0;
+  }
+  const v = /* @__PURE__ */ new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) {
+      v.set(m[1].toLowerCase(), m[2]);
+    }
+  }
+  const nums = (key, n, fallback) => {
+    const parts = (v.get(key) ?? "").split(",").map((x) => Number(x.trim()));
+    return Array.from({ length: n }, (_, i) => Number.isFinite(parts[i]) && v.has(key) ? parts[i] : fallback);
+  };
+  const rgb = (key, fallback) => nums(key, 3, fallback);
+  const light = (key) => nums(key, 3, 0).map((x) => x / 128);
+  return {
+    title: [v.get("title0"), v.get("title1")].filter(Boolean).join(" "),
+    backgroundAlpha: nums("bgcola", 1, 128)[0],
+    background: [rgb("bgcol0", 0), rgb("bgcol1", 0), rgb("bgcol2", 0), rgb("bgcol3", 0)],
+    lightDirections: [nums("lightdir0", 3, 0), nums("lightdir1", 3, 0), nums("lightdir2", 3, 0)],
+    lightColors: [light("lightcol0"), light("lightcol1"), light("lightcol2")],
+    ambient: light("lightcolamb"),
+    iconFiles: { normal: models.normal, copy: models.normal, delete: models.delete }
+  };
+}
+function cachedReader(size3, fetch2, keep = 256) {
+  const CHUNK = 64 * 1024;
+  const chunks = /* @__PURE__ */ new Map();
+  const chunk = (n) => {
+    let c = chunks.get(n);
+    if (c) {
+      chunks.delete(n);
+    } else {
+      c = fetch2(n * CHUNK, CHUNK);
+      c.catch(() => chunks.delete(n));
+    }
+    chunks.set(n, c);
+    while (chunks.size > keep) {
+      chunks.delete(chunks.keys().next().value);
+    }
+    return c;
+  };
+  return {
+    size: size3,
+    async read(offset, length) {
+      const end = Math.min(size3, offset + length);
+      if (end <= offset) {
+        return new Uint8Array(0);
+      }
+      if (end - offset > 4 * CHUNK) {
+        return fetch2(offset, end - offset);
+      }
+      const out = new Uint8Array(end - offset);
+      for (let n = Math.floor(offset / CHUNK); n * CHUNK < end; n++) {
+        const c = await chunk(n);
+        const from = Math.max(offset, n * CHUNK);
+        const to = Math.min(end, n * CHUNK + c.length);
+        if (to > from) {
+          out.set(c.subarray(from - n * CHUNK, to - n * CHUNK), from - offset);
+        }
+      }
+      return out;
+    }
+  };
+}
+
 // ../packs/ps2/src/icon.ts
 var IconError = class extends Error {
 };
@@ -4445,13 +4764,13 @@ function parseIconSys(bytes, titleOf) {
     throw new IconError("icon.sys does not start with PS2D.");
   }
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const u326 = (at) => v.getUint32(at, true);
+  const u327 = (at) => v.getUint32(at, true);
   const f32 = (at) => v.getFloat32(at, true);
-  const rgbU = (at) => [u326(at) & 255, u326(at + 4) & 255, u326(at + 8) & 255];
+  const rgbU = (at) => [u327(at) & 255, u327(at + 4) & 255, u327(at + 8) & 255];
   const rgbF = (at) => [f32(at), f32(at + 4), f32(at + 8)];
   return {
     title: titleOf(bytes) ?? "",
-    backgroundAlpha: u326(12),
+    backgroundAlpha: u327(12),
     background: [rgbU(16), rgbU(32), rgbU(48), rgbU(64)],
     lightDirections: [rgbF(80), rgbF(96), rgbF(112)],
     lightColors: [rgbF(128), rgbF(144), rgbF(160)],
@@ -4545,8 +4864,8 @@ function decompress(bytes, at) {
   if (at + 4 > bytes.length) {
     return out.subarray(0, 0);
   }
-  const size2 = new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0, true);
-  const end = Math.min(bytes.length, at + 4 + size2);
+  const size3 = new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0, true);
+  const end = Math.min(bytes.length, at + 4 + size3);
   let i = at + 4;
   let o = 0;
   while (i + 2 <= end && o < TEXTURE_BYTES) {
@@ -4850,14 +5169,14 @@ var IconStage = class {
     const gpu = this.upload(model);
     const { shape, next, t } = animationAt(model, seconds);
     gl.useProgram(program);
-    const attrib = (name, buffer, size2) => {
+    const attrib = (name, buffer, size3) => {
       const at = gl.getAttribLocation(program, name);
       if (at < 0) {
         return;
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.enableVertexAttribArray(at);
-      gl.vertexAttribPointer(at, size2, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribPointer(at, size3, gl.FLOAT, false, 0, 0);
     };
     attrib("position", gpu.shapes[shape], 3);
     attrib("nextPosition", gpu.shapes[next], 3);
@@ -4882,6 +5201,31 @@ var IconStage = class {
     gl.disable(gl.DEPTH_TEST);
   }
 };
+
+// ../packs/ps2/src/iconCanvas.ts
+var stage;
+function stageOf() {
+  if (stage === void 0) {
+    try {
+      stage = new IconStage();
+    } catch {
+      stage = null;
+    }
+  }
+  return stage;
+}
+function iconCanvas(api) {
+  const { React, h } = api;
+  return function Icon({ view, className, fallback = "save" }) {
+    const ref = React.useRef(null);
+    const s = view.model || view.background ? stageOf() : null;
+    React.useEffect(() => ref.current && s ? s.show(ref.current, view) : void 0, [s, view.model, view.sys, view.background]);
+    if (!s) {
+      return h("div", { className: `${className} ps2mc-noicon` }, h("span", { className: `codicon codicon-${fallback}` }));
+    }
+    return h("canvas", { ref, className });
+  };
+}
 
 // ../packs/ps2/src/memcard.ts
 var MAGIC = "Sony PS2 Memory Card Format ";
@@ -4947,8 +5291,8 @@ function pageSpare(page) {
   }
   return spare;
 }
-var u16 = (b, o) => b[o] | b[o + 1] << 8;
-var u325 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+var u162 = (b, o) => b[o] | b[o + 1] << 8;
+var u326 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
 var put16 = (b, o, v) => {
   b[o] = v & 255;
   b[o + 1] = v >>> 8 & 255;
@@ -4960,7 +5304,7 @@ var put32 = (b, o, v) => {
 };
 function readTod(b, o) {
   const [sec, min, hour, day, month] = [b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5]];
-  const year = u16(b, o + 6);
+  const year = u162(b, o + 6);
   if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1) {
     return /* @__PURE__ */ new Date(0);
   }
@@ -4978,13 +5322,13 @@ function parseEntry(raw, offset = 0) {
     end++;
   }
   return {
-    mode: u16(b, 0),
-    length: u325(b, 4),
+    mode: u162(b, 0),
+    length: u326(b, 4),
     created: readTod(b, 8),
-    cluster: u325(b, 16),
-    parentEntry: u325(b, 20),
+    cluster: u326(b, 16),
+    parentEntry: u326(b, 20),
     modified: readTod(b, 24),
-    attr: u325(b, 32),
+    attr: u326(b, 32),
     name: String.fromCharCode(...b.subarray(64, end))
   };
 }
@@ -5004,7 +5348,7 @@ function packEntry(e) {
   return b;
 }
 var exists = (e) => (e.mode & Mode.Exists) !== 0;
-var isDir = (e) => exists(e) && (e.mode & Mode.Dir) !== 0;
+var isDir2 = (e) => exists(e) && (e.mode & Mode.Dir) !== 0;
 var isFile = (e) => exists(e) && (e.mode & Mode.File) !== 0;
 var same = (a, b) => a.toLowerCase() === b.toLowerCase();
 var MemoryCard = class {
@@ -5030,15 +5374,15 @@ var MemoryCard = class {
       throw new MemoryCardError(sb.every((b) => b === 255) || sb.every((b) => b === 0) ? "This memory card is not formatted yet." : 'This is not a PS2 memory card (no "Sony PS2 Memory Card Format" signature).');
     }
     this.image = image;
-    this.pageSize = u16(sb, 40) || PAGE;
-    this.pagesPerCluster = u16(sb, 42) || 2;
+    this.pageSize = u162(sb, 40) || PAGE;
+    this.pagesPerCluster = u162(sb, 42) || 2;
     this.clusterSize = this.pageSize * this.pagesPerCluster;
-    this.clustersPerCard = u325(sb, 48);
-    this.allocOffset = u325(sb, 52);
-    const allocEnd = u325(sb, 56);
+    this.clustersPerCard = u326(sb, 48);
+    this.allocOffset = u326(sb, 52);
+    const allocEnd = u326(sb, 56);
     this.allocEnd = allocEnd === 0 || allocEnd > 1e6 ? this.clustersPerCard : allocEnd;
-    this.rootCluster = u325(sb, 60);
-    this.ifcList = Array.from({ length: 32 }, (_, i) => u325(sb, 80 + i * 4));
+    this.rootCluster = u326(sb, 60);
+    this.ifcList = Array.from({ length: 32 }, (_, i) => u326(sb, 80 + i * 4));
     this.hasEcc = image.length >= this.clustersPerCard * this.pagesPerCluster * (this.pageSize + SPARE);
     this.rawPage = this.hasEcc ? this.pageSize + SPARE : this.pageSize;
     if (image.length < this.clustersPerCard * this.pagesPerCluster * this.rawPage) {
@@ -5128,7 +5472,7 @@ var MemoryCard = class {
     return { total: this.allocEnd * this.clusterSize, free: free * this.clusterSize };
   }
   saves() {
-    return this.readDir(this.rootCluster).filter((e) => isDir(e) && e.name !== "." && e.name !== "..").map((e) => {
+    return this.readDir(this.rootCluster).filter((e) => isDir2(e) && e.name !== "." && e.name !== "..").map((e) => {
       const files = this.readDir(e.cluster).filter(isFile);
       const clusters = this.chain(e.cluster).length + files.reduce((n, f) => n + (f.length ? this.chain(f.cluster).length : 0), 0);
       return {
@@ -5162,7 +5506,7 @@ var MemoryCard = class {
   /** Copies a .psu's save onto the card; overwrite replaces a save of the same name. Returns its name. */
   importPsu(psu, options = {}) {
     const save = readPsu(psu);
-    if (this.readDir(this.rootCluster).some((e) => isDir(e) && same(e.name, save.name))) {
+    if (this.readDir(this.rootCluster).some((e) => isDir2(e) && same(e.name, save.name))) {
       if (!options.overwrite) {
         throw new MemoryCardError(`${save.name} is already on this card.`);
       }
@@ -5202,7 +5546,7 @@ var MemoryCard = class {
   }
   deleteSave(name) {
     const root = this.readDir(this.rootCluster);
-    const i = root.findIndex((e) => isDir(e) && same(e.name, name));
+    const i = root.findIndex((e) => isDir2(e) && same(e.name, name));
     if (i < 0) {
       throw new MemoryCardError(`${name} is not on this card.`);
     }
@@ -5250,7 +5594,7 @@ var MemoryCard = class {
       }
       const list = this.readCluster(ifc);
       for (let j = 0; j < per; j++) {
-        const c = u325(list, j * 4);
+        const c = u326(list, j * 4);
         if (c !== 0 && c !== END) {
           out.push(c);
         }
@@ -5265,7 +5609,7 @@ var MemoryCard = class {
     for (const c of this.fatClusters()) {
       const data = this.readCluster(c);
       for (let k = 0; k < per && n < this.allocEnd; k++) {
-        fat[n++] = u325(data, k * 4);
+        fat[n++] = u326(data, k * 4);
       }
       if (n >= this.allocEnd) {
         break;
@@ -5371,7 +5715,7 @@ var MemoryCard = class {
     });
   }
   findSave(name) {
-    const e = this.readDir(this.rootCluster).find((x) => isDir(x) && same(x.name, name));
+    const e = this.readDir(this.rootCluster).find((x) => isDir2(x) && same(x.name, name));
     if (!e) {
       throw new MemoryCardError(`${name} is not on this card.`);
     }
@@ -5383,7 +5727,7 @@ function readPsu(psu) {
     throw new MemoryCardError("This .psu file is too short.");
   }
   const head = parseEntry(psu, 0);
-  if (!isDir(head) || !head.name || head.length < 2) {
+  if (!isDir2(head) || !head.name || head.length < 2) {
     throw new MemoryCardError("This is not a .psu save (its first entry is not a folder).");
   }
   let at = ENTRY * 3;
@@ -5435,7 +5779,7 @@ function iconSysTitle(iconSys) {
   while (end + 1 < raw.length && (raw[end] || raw[end + 1])) {
     end += 2;
   }
-  const split = Math.min(u16(iconSys, 6), end);
+  const split = Math.min(u162(iconSys, 6), end);
   let decoder;
   try {
     decoder = new TextDecoder("shift_jis");
@@ -5445,6 +5789,306 @@ function iconSysTitle(iconSys) {
   const text = (b) => decoder.decode(b).replace(/\0+$/, "").normalize("NFKC").trim();
   const lines = [text(raw.subarray(0, split)), text(raw.subarray(split, end))].filter(Boolean);
   return lines.length ? lines.join(" ") : void 0;
+}
+
+// ../packs/ps2/src/hddEditor.ts
+var HDD_EDITOR = "ps2.hdd";
+function size(n) {
+  if (n >= 1024 ** 3) {
+    return `${(n / 1024 ** 3).toFixed(2).replace(/\.?0+$/, "")} GB`;
+  }
+  if (n >= 1024 * 1024) {
+    return `${(n / 1024 / 1024).toFixed(1).replace(/\.0$/, "")} MB`;
+  }
+  return `${Math.ceil(n / 1024)} KB`;
+}
+var sep = (path) => path.includes("\\") ? "\\" : "/";
+async function partitionInfo(hdd, p) {
+  const header = await hdd.headerFiles(p);
+  const file = (name) => header.find((f) => f.name === name);
+  const model = async (name) => {
+    const f = file(name);
+    if (!f) {
+      return void 0;
+    }
+    try {
+      return parseIcon(await hdd.readHeaderFile(p, f));
+    } catch {
+      return void 0;
+    }
+  };
+  const sysFile = file("icon.sys");
+  const sys = sysFile ? parsePs2xIconSys(await hdd.readHeaderFile(p, sysFile), { normal: "list.ico", delete: "del.ico" }) : void 0;
+  return { header, sys, model: await model("list.ico"), delModel: await model("del.ico"), pfs: await hdd.pfs(p) };
+}
+async function folderIcon(pfs, path, entries) {
+  if (!entries.some((e) => !e.directory && e.name.toLowerCase() === "icon.sys")) {
+    return void 0;
+  }
+  try {
+    const sys = parseIconSys(await pfs.read([...path, "icon.sys"]), iconSysTitle);
+    let model;
+    try {
+      model = parseIcon(await pfs.read([...path, sys.iconFiles.normal]));
+    } catch {
+    }
+    return { sys, model };
+  } catch {
+    return void 0;
+  }
+}
+function hddEditor(api) {
+  const { React, h } = api;
+  const Icon = iconCanvas(api);
+  function PartitionRow({ part, info, selected, onSelect }) {
+    const view = React.useMemo(() => ({ model: info?.model, sys: info?.sys }), [info]);
+    const title = info?.sys?.title;
+    return h(
+      "div",
+      { className: `ps2mc-save${selected ? " selected" : ""}`, onClick: onSelect, role: "option", "aria-selected": selected },
+      h(Icon, { view, className: "ps2mc-thumb", fallback: part.id.startsWith("__") ? "server" : "database" }),
+      h(
+        "div",
+        { className: "ps2mc-save-text" },
+        h("div", { className: "ps2mc-title" }, title || part.id),
+        h("div", { className: "muted ps2mc-folder" }, title ? part.id : "")
+      ),
+      h("div", { className: "ps2mc-save-meta muted" }, h("div", null, size(part.length * 512)))
+    );
+  }
+  function Files({ part, pfs, path, onOpen }) {
+    const [entries, setEntries] = React.useState(null);
+    const [icon, setIcon] = React.useState();
+    const [error, setError] = React.useState(null);
+    React.useEffect(() => {
+      let live = true;
+      setEntries(null);
+      setIcon(void 0);
+      setError(null);
+      if (!pfs) {
+        return;
+      }
+      void pfs.list(path).then(async (list) => {
+        if (!live) {
+          return;
+        }
+        setEntries(list);
+        const found = await folderIcon(pfs, path, list);
+        if (live) {
+          setIcon(found);
+        }
+      }).catch((err) => live && setError(err.message));
+      return () => {
+        live = false;
+      };
+    }, [pfs, path.join("/")]);
+    const view = React.useMemo(() => ({ model: icon?.model, sys: icon?.sys, background: true }), [icon]);
+    const exportEntry = (e) => void (async () => {
+      const at = [...path, e.name];
+      if (e.directory) {
+        const dir = await api.input.file({ title: `Export ${e.name} into…`, key: "ps2.hddExport", folders: true });
+        if (!dir) {
+          return;
+        }
+        const copy = async (from, to) => {
+          await api.files.mkdir(to);
+          for (const c of await pfs.list(from)) {
+            const target3 = `${to}${sep(to)}${c.name}`;
+            if (c.directory) {
+              await copy([...from, c.name], target3);
+            } else {
+              await api.files.write(target3, await pfs.read([...from, c.name]));
+            }
+          }
+        };
+        const target2 = `${dir}${sep(dir)}${e.name}`;
+        await copy(at, target2);
+        api.notifications.info(`Exported ${e.name} to ${target2}.`);
+        return;
+      }
+      const target = await api.input.file({ title: `Export ${e.name}`, save: true, key: "ps2.hddExport", defaultPath: e.name });
+      if (!target) {
+        return;
+      }
+      await api.files.write(target, await pfs.read(at));
+      api.notifications.info(`Exported ${e.name} to ${target}.`);
+    })().catch((err) => api.notifications.error(err.message));
+    if (!pfs) {
+      return h("p", { className: "muted" }, "This partition has no PFS file system.");
+    }
+    return h(
+      "div",
+      { className: "ps2hdd-files" },
+      h(
+        "div",
+        { className: "ps2hdd-crumbs" },
+        [part.id, ...path].map((name, i) => h(
+          React.Fragment,
+          { key: i },
+          i ? h("span", { className: "codicon codicon-chevron-right muted" }) : null,
+          h("button", { className: "link-button", onClick: () => onOpen(path.slice(0, i)) }, name)
+        ))
+      ),
+      icon ? h(
+        "div",
+        { className: "ps2hdd-folder-icon" },
+        h("div", { className: "ps2mc-stage ps2hdd-small-stage" }, h(Icon, { view, className: "ps2mc-stage-canvas" })),
+        h("div", null, h("div", { className: "ps2mc-preview-title" }, icon.sys.title || path.at(-1)), h("div", { className: "muted ps2mc-folder" }, path.join("/")))
+      ) : null,
+      error ? h("p", { className: "muted" }, error) : null,
+      entries === null && !error ? h("p", { className: "muted" }, "Reading…") : null,
+      entries?.length === 0 ? h("p", { className: "muted" }, "Empty.") : null,
+      entries?.length ? h(
+        "table",
+        { className: "ps2mc-files" },
+        h("thead", null, h("tr", null, h("th", null, "Name"), h("th", { className: "ps2mc-num" }, "Size"), h("th", null, "Modified"), h("th", null))),
+        h("tbody", null, entries.map((e) => h(
+          "tr",
+          { key: e.name, className: e.directory ? "ps2hdd-dir" : "", onDoubleClick: () => e.directory && onOpen([...path, e.name]) },
+          h(
+            "td",
+            null,
+            h("span", { className: `codicon codicon-${e.directory ? "folder" : "file"}` }),
+            " ",
+            e.directory ? h("button", { className: "link-button", onClick: () => onOpen([...path, e.name]) }, e.name) : h("code", null, e.name)
+          ),
+          h("td", { className: "ps2mc-num" }, e.directory ? "" : e.size.toLocaleString()),
+          h("td", null, e.modified.getTime() ? e.modified.toLocaleString() : ""),
+          h("td", { className: "ps2mc-num" }, h("button", { className: "link-button", onClick: () => exportEntry(e) }, "Export…"))
+        )))
+      ) : null
+    );
+  }
+  function Preview({ hdd, part, info }) {
+    const [path, setPath] = React.useState([]);
+    const [which, setWhich] = React.useState("list");
+    React.useEffect(() => {
+      setPath([]);
+      setWhich("list");
+    }, [part.id]);
+    const model = which === "del" ? info?.delModel ?? info?.model : info?.model;
+    const view = React.useMemo(() => ({ model, sys: info?.sys, background: true }), [model, info]);
+    const exportHeader = (f) => void (async () => {
+      const target = await api.input.file({ title: `Export ${f.name}`, save: true, key: "ps2.hddExport", defaultPath: f.name });
+      if (!target) {
+        return;
+      }
+      await api.files.write(target, await hdd.readHeaderFile(part, f));
+      api.notifications.info(`Exported ${f.name} to ${target}.`);
+    })().catch((err) => api.notifications.error(err.message));
+    return h(
+      "div",
+      { className: "ps2mc-preview" },
+      info?.model ? h("div", { className: "ps2mc-stage ps2hdd-stage" }, h(Icon, { view, className: "ps2mc-stage-canvas" })) : null,
+      info?.model && info.delModel ? h("div", { className: "ps2mc-variants", role: "tablist" }, ["list", "del"].map((k) => h(
+        "button",
+        { key: k, role: "tab", "aria-selected": which === k, className: `ps2mc-variant${which === k ? " active" : ""}`, onClick: () => setWhich(k) },
+        k === "list" ? "List" : "Delete"
+      ))) : null,
+      h("div", { className: "ps2mc-preview-title" }, info?.sys?.title || part.id),
+      h(
+        "dl",
+        { className: "ps2mc-details" },
+        h("dt", null, "Partition"),
+        h("dd", null, h("code", null, part.id)),
+        h("dt", null, "Size"),
+        h("dd", null, `${size(part.length * 512)}${part.subs.length ? ` (${part.subs.length + 1} parts)` : ""}`),
+        h("dt", null, "Start"),
+        h("dd", null, `sector 0x${part.start.toString(16)}`),
+        h("dt", null, "Created"),
+        h("dd", null, part.created.getTime() ? part.created.toLocaleString() : "—")
+      ),
+      info?.header.length ? h(
+        "div",
+        { className: "ps2hdd-header-files" },
+        h("div", { className: "ps2hdd-section" }, "Partition header"),
+        h("table", { className: "ps2mc-files" }, h("tbody", null, info.header.map((f) => h(
+          "tr",
+          { key: f.name },
+          h("td", null, h("code", null, f.name)),
+          h("td", { className: "ps2mc-num" }, f.size.toLocaleString()),
+          h("td", { className: "ps2mc-num" }, h("button", { className: "link-button", onClick: () => exportHeader(f) }, "Export…"))
+        ))))
+      ) : null,
+      h("div", { className: "ps2hdd-section" }, "Files"),
+      info ? h(Files, { part, pfs: info.pfs, path, onOpen: setPath }) : h("p", { className: "muted" }, "Reading…")
+    );
+  }
+  function DiskView({ path }) {
+    const [hdd, setHdd] = React.useState(null);
+    const [diskSize, setDiskSize] = React.useState(0);
+    const [problem, setProblem] = React.useState(null);
+    const [infos, setInfos] = React.useState(/* @__PURE__ */ new Map());
+    const [selected, setSelected] = React.useState(null);
+    const load = async () => {
+      try {
+        const { size: total } = await api.files.stat(path);
+        const disk = cachedReader(total, (o, l) => api.files.readRange(path, o, l));
+        const image = await HddImage.open(disk);
+        setDiskSize(total);
+        setHdd(image);
+        setProblem(null);
+        setInfos(/* @__PURE__ */ new Map());
+        for (const p of image.partitions) {
+          const info = await partitionInfo(image, p).catch(() => ({ header: [], pfs: null }));
+          setInfos((m) => new Map(m).set(p.id, info));
+        }
+      } catch (err) {
+        setHdd(null);
+        setProblem(err.message);
+      }
+    };
+    React.useEffect(() => {
+      void load();
+    }, [path]);
+    const parts = hdd?.partitions ?? [];
+    const current = parts.find((p) => p.id === selected) ?? parts[0];
+    const used = parts.reduce((n, p) => n + p.length * 512, 0);
+    const onKeyDown = (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") {
+        return;
+      }
+      const i = parts.findIndex((p) => p.id === current?.id);
+      const next = parts[Math.max(0, Math.min(parts.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (next) {
+        setSelected(next.id);
+        e.preventDefault();
+      }
+    };
+    return h(
+      "div",
+      { className: "ps2mc" },
+      h(
+        "div",
+        { className: "ps2mc-header" },
+        h("h1", null, path.split(/[\\/]/).pop()),
+        h("span", { className: "muted" }, hdd ? ["PS2 hard disk", `${parts.length} partition${parts.length === 1 ? "" : "s"}`, `${size(used)} of ${size(diskSize)} partitioned`, "read only"].join(" · ") : "PS2 hard disk"),
+        h("span", { className: "spacer" }),
+        h("button", { className: "button secondary", onClick: () => void load() }, "Reload")
+      ),
+      hdd && diskSize ? h(
+        "div",
+        { className: "ps2mc-space", title: `${size(used)} of ${size(diskSize)}` },
+        h("div", { style: { width: `${Math.min(100, used / diskSize * 100)}%` } })
+      ) : null,
+      problem ? h("div", { className: "account-card" }, h("p", null, problem)) : null,
+      hdd ? parts.length ? h(
+        "div",
+        { className: "ps2mc-body ps2hdd-body" },
+        h(
+          "div",
+          { className: "ps2mc-list-pane" },
+          h(
+            "div",
+            { className: "ps2mc-list", role: "listbox", tabIndex: 0, onKeyDown },
+            parts.map((p) => h(PartitionRow, { key: p.id, part: p, info: infos.get(p.id), selected: p.id === current?.id, onSelect: () => setSelected(p.id) }))
+          )
+        ),
+        current ? h(Preview, { hdd, part: current, info: infos.get(current.id) }) : null
+      ) : h("p", { className: "muted" }, "No partitions on this disk.") : null
+    );
+  }
+  return (input) => h(DiskView, { path: input.resource });
 }
 
 // ../packs/ps2/src/cardSource.ts
@@ -5667,9 +6311,9 @@ var FolderCard = class _FolderCard {
     if (existing && !options.overwrite) {
       throw new MemoryCardError(`${save.name} is already on this card.`);
     }
-    const size2 = Math.ceil((save.files.length + 2) / 2) + save.files.reduce((n, f) => n + Math.ceil(f.data.length / CLUSTER), 0);
-    if (size2 * CLUSTER > this.space().free + (existing?.sizeOnCard ?? 0)) {
-      throw new MemoryCardError(`${save.name} needs ${size2} KiB; the card has ${this.space().free / 1024} KiB free.`);
+    const size3 = Math.ceil((save.files.length + 2) / 2) + save.files.reduce((n, f) => n + Math.ceil(f.data.length / CLUSTER), 0);
+    if (size3 * CLUSTER > this.space().free + (existing?.sizeOnCard ?? 0)) {
+      throw new MemoryCardError(`${save.name} needs ${size3} KiB; the card has ${this.space().free / 1024} KiB free.`);
     }
     if (existing) {
       await this.files.delete(existing.dir);
@@ -5702,7 +6346,7 @@ var FolderCard = class _FolderCard {
 // ../packs/ps2/src/memoryCardEditor.ts
 var MEMORY_CARD_EDITOR = "ps2.memoryCard";
 var ECC_SIZE = 8650752;
-function size(n) {
+function size2(n) {
   if (n >= 1024 * 1024) {
     return `${(n / 1024 / 1024).toFixed(2).replace(/\.?0+$/, "")} MB`;
   }
@@ -5711,7 +6355,7 @@ function size(n) {
 function folderOf(path) {
   return path.replace(/[\\/][^\\/]*$/, "");
 }
-function sep(path) {
+function sep2(path) {
   return path.includes("\\") ? "\\" : "/";
 }
 function iconsOf(read) {
@@ -5741,32 +6385,13 @@ function iconsOf(read) {
 function memoryCardEditor(api) {
   const { React, h } = api;
   const files = { read: api.files.read, write: api.files.write, list: api.files.list, mkdir: api.files.mkdir, delete: api.files.delete };
-  let stage;
-  const stageOf = () => {
-    if (stage === void 0) {
-      try {
-        stage = new IconStage();
-      } catch {
-        stage = null;
-      }
-    }
-    return stage;
-  };
   function insertedIn(path) {
     if (api.target.status().state !== "connected") {
       return void 0;
     }
     return api.target.description()?.storage.find((s) => s.current?.path?.toLowerCase() === path.toLowerCase());
   }
-  function Icon({ view, className }) {
-    const ref = React.useRef(null);
-    const s = view.model || view.background ? stageOf() : null;
-    React.useEffect(() => ref.current && s ? s.show(ref.current, view) : void 0, [s, view.model, view.sys, view.background]);
-    if (!s) {
-      return h("div", { className: `${className} ps2mc-noicon` }, h("span", { className: "codicon codicon-save" }));
-    }
-    return h("canvas", { ref, className });
-  }
+  const Icon = iconCanvas(api);
   function SaveRow({ save, icons, selected, onSelect }) {
     const view = React.useMemo(() => ({ model: icons?.models.normal, sys: icons?.sys }), [icons]);
     const title = icons?.sys?.title;
@@ -5783,7 +6408,7 @@ function memoryCardEditor(api) {
       h(
         "div",
         { className: "ps2mc-save-meta muted" },
-        h("div", null, size(save.sizeOnCard)),
+        h("div", null, size2(save.sizeOnCard)),
         h("div", null, save.modified.getTime() ? save.modified.toLocaleDateString() : "")
       )
     );
@@ -5816,7 +6441,7 @@ function memoryCardEditor(api) {
         "dl",
         { className: "ps2mc-details" },
         h("dt", null, "Size"),
-        h("dd", null, size(save.sizeOnCard)),
+        h("dd", null, size2(save.sizeOnCard)),
         h("dt", null, "Created"),
         h("dd", null, save.created.getTime() ? save.created.toLocaleString() : "—"),
         h("dt", null, "Modified"),
@@ -5899,7 +6524,7 @@ function memoryCardEditor(api) {
             save: true,
             key: "ps2.psu",
             filters: [{ label: "PS2 saves", extensions: ["psu"] }],
-            defaultPath: `${folderOf(path)}${sep(path)}${save.name}.psu`
+            defaultPath: `${folderOf(path)}${sep2(path)}${save.name}.psu`
           });
           if (!target) {
             return;
@@ -5962,14 +6587,14 @@ function memoryCardEditor(api) {
         "div",
         { className: "ps2mc-header" },
         h("h1", null, path.split(/[\\/]/).pop()),
-        h("span", { className: "muted" }, space ? [`PS2 memory card`, `${saves.length} save${saves.length === 1 ? "" : "s"}`, `${size(space.total - space.free)} used`, `${size(space.free)} free`, ...card.notes()].join(" · ") : "PS2 memory card"),
+        h("span", { className: "muted" }, space ? [`PS2 memory card`, `${saves.length} save${saves.length === 1 ? "" : "s"}`, `${size2(space.total - space.free)} used`, `${size2(space.free)} free`, ...card.notes()].join(" · ") : "PS2 memory card"),
         h("span", { className: "spacer" }),
         card ? h("button", { className: "button", disabled: busy || !!slot, onClick: importPsu }, "Import .psu…") : null,
         h("button", { className: "button secondary", disabled: busy, onClick: () => void load() }, "Reload")
       ),
       space ? h(
         "div",
-        { className: "ps2mc-space", title: `${size(space.total - space.free)} of ${size(space.total)}` },
+        { className: "ps2mc-space", title: `${size2(space.total - space.free)} of ${size2(space.total)}` },
         h("div", { style: { width: `${(space.total - space.free) / space.total * 100}%` } })
       ) : null,
       slot ? h(
@@ -6020,6 +6645,7 @@ async function activate(api) {
   document.head.append(style);
   api.subscribe(() => style.remove());
   api.editors.registerType({ typeId: MEMORY_CARD_EDITOR, render: memoryCardEditor(api) });
+  api.editors.registerType({ typeId: HDD_EDITOR, render: hddEditor(api) });
   for (const format of PS2_CHEAT_FORMATS) {
     api.cheats.registerFormat(format);
   }
@@ -6048,6 +6674,17 @@ async function activate(api) {
       const path = await api.input.file({ title: "Open a PS2 folder memory card", key: "ps2.memoryCard", folders: true });
       if (path) {
         openCard(path);
+      }
+    }
+  });
+  api.commands.register({
+    id: "ps2.openHardDisk",
+    title: "Open Hard Disk Image…",
+    category: "PS2",
+    run: async () => {
+      const path = await api.input.file({ title: "Open a PS2 hard disk image", key: "ps2.hdd", filters: [{ label: "PS2 hard disk images", extensions: ["raw", "img"] }] });
+      if (path) {
+        api.editors.open({ typeId: HDD_EDITOR, resource: path, title: path.split(/[\\/]/).pop() ?? path, icon: "server", description: path });
       }
     }
   });
