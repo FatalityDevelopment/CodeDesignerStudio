@@ -20,8 +20,9 @@ import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelsIn, labelText } from './labels';
 import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
 import { BreakpointsView, CallStackTable, ModulesTable, ReferencesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
-import { setUserLabel, userLabelAt } from './userLabels';
-import { showInputBox } from '../../platform/quickInput';
+import { setDataFormat, setUserLabel, userFormats, userLabelAt } from './userLabels';
+import { DATA_KINDS, applyFormats, formatAt, pointerText, type DataKind } from './dataFormat';
+import { showInputBox, showQuickPick } from '../../platform/quickInput';
 import { showMemory } from './memoryEditor';
 
 export const DISASSEMBLY = 'console.disassembly';
@@ -104,6 +105,25 @@ function Disassembly() {
   const searchKey = useRef('');
   // The address the References tab shows what refers to; `serial` brings the tab forward again.
   const [refs, setRefs] = useState<{ target: number; serial: number } | null>(null);
+  // Your data formats, and the bytes under the loaded lines when one touches them (kept with the lines read for).
+  const formats = userFormats();
+  const [dataBytes, setDataBytes] = useState<{ lines: Instruction[]; start: number; bytes: Uint8Array } | null>(null);
+  useEffect(() => {
+    if (!cpu || !lines.length) { setDataBytes(null); return; }
+    const first = lines[0].address;
+    const last = lines[lines.length - 1].address + 4;
+    const touching = formats.filter(f => f.space === cpu.code_space && f.address < last && f.address + f.length > first);
+    if (!touching.length) { setDataBytes(null); return; }
+    // From the first format's start (a .qword may begin above the window), and on a little for strings to end.
+    const start = Math.min(first, ...touching.map(f => f.address));
+    const length = last - start + 256;
+    let live = true;
+    const read = lines;
+    cdp<{ data: string }>('Memory', 'Read', { range: { space: cpu.code_space, address: start, length }, peek: true })
+      .then(reply => { if (live) { setDataBytes({ lines: read, start, bytes: fromBase64(reply.data) }); } })
+      .catch(() => { if (live) { setDataBytes(null); } });
+    return () => { live = false; };
+  }, [lines, formats, cpu?.id]);
   const cancelSearch = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelSearch.current?.(), []);
   const p = paused();
@@ -228,11 +248,16 @@ function Disassembly() {
 
   const labelKey = (a: number) => labelAddress(d, cpu.code_space, a);
   const targetName = (a: number) => { const near = labelNear(cpu.code_space, labelKey(a)); return near && labelText(near); };
-  const shown = lines.slice(0, rows + 1);
+  // Words that look like addresses, named as branch targets are. Small numbers (counts, flags, zero) are left alone
+  // although low RAM holds them too.
+  const pointerComment = (value: number) => (value >= 0x10000 && looksLikeAddress(value) ? `→ ${targetName(value) || pointerText(value)}` : '');
+  const display = applyFormats(lines, formats, cpu.code_space, dataBytes && dataBytes.lines === lines ? dataBytes : null, pointerComment);
+  const shown = display.slice(0, rows + 1);
   const marks = new Map(breakpoints().filter(b => b.kind === 'BREAKPOINT_KIND_EXECUTE' && b.cpu === cpu.id).map(b => [b.address.address, b]));
   const digits = Math.max(4, Math.ceil(cpu.address_bits / 4));
   const focus = selected ?? pc ?? lines[0]?.address;
-  const focusLength = lines.find(l => l.address === focus) ? fromBase64(lines.find(l => l.address === focus)!.bytes).length : 4;
+  const focusLine = display.find(l => l.address === focus);
+  const focusLength = focusLine ? fromBase64(focusLine.bytes).length : 4;
   const branchSpan = selectedBranch(lines.find(l => l.address === selected));
   const canSetPc =!!p && !!cpu.register_groups.flatMap(g => g.registers).find(r => r.id === pcRegister(cpu))?.writable;
 
@@ -296,6 +321,17 @@ function Disassembly() {
       ? (direction > 0 ? matches.findIndex(m => m > (focus ?? 0)) : matches.length - 1)
       : (index + direction + matches.length) % matches.length;
     showMatch(matches[next < 0 ? 0 : next]);
+  };
+
+  /** Shows the stretch at an address as data (Code Designer's B/H/W/F/D/Q), or as code again. */
+  const formatAs = (address: number, kind: DataKind | null) => void setDataFormat(cpu.code_space, address, kind);
+  const pickFormat = async (address: number) => {
+    const formatted = formatAt(formats, cpu.code_space, address);
+    const picked = await showQuickPick([
+      ...DATA_KINDS.map(k => ({ label: `Format as ${k.label}`, keybinding: k.key, data: k.kind as DataKind | null })),
+      ...(formatted ? [{ label: 'Show as Code', description: `clears the ${formatted.kind} format`, keybinding: 'A', data: null }] : []),
+    ], `Show 0x${hex(address, digits).toUpperCase()} as`);
+    if (picked) { formatAs(address, picked.data as DataKind | null); }
   };
 
   /** Lists what refers to an address in the References tab. */
@@ -430,6 +466,9 @@ function Disassembly() {
             const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
             if (plain && e.key.toLowerCase() === 'x' && selected !== null) { e.preventDefault(); findReferences(selected); }
             if (plain && e.key.toLowerCase() === 'n' && selected !== null) { e.preventDefault(); void editLabel(selected); }
+            const kind = plain ? DATA_KINDS.find(k => k.key && k.key.toLowerCase() === e.key.toLowerCase()) : undefined;
+            if (kind && selected !== null) { e.preventDefault(); formatAs(selected, kind.kind); }
+            if (plain && ['a', 'c', 'u'].includes(e.key.toLowerCase()) && selected !== null) { e.preventDefault(); formatAs(selected, null); }
             if (e.key === 'Escape' && searchOpen) { closeSearch(); }
             if (e.key === 'Enter' && selected !== null) {
               const line = lines.find(l => l.address === selected);
@@ -468,6 +507,8 @@ function Disassembly() {
                   { label: 'Go to Target Address', disabled: !hasTarget, run: () => go(line.target!) },
                   { label: 'Find References', keybinding: 'X', run: () => findReferences(line.address) },
                   { label: label ? 'Rename Label…' : 'Add Label…', keybinding: 'N', run: () => void editLabel(line.address) },
+                  { label: line.data ? `Format as… (now ${line.data})` : 'Format as…', run: () => void pickFormat(line.address) },
+                  ...(line.data ? [{ label: 'Show as Code', keybinding: 'A', run: () => formatAs(line.address, null) }] : []),
                   { label: 'Show in Memory', run: () => showMemory(cpu.code_space, line.address) },
                   null,
                   { label: 'Copy Address', run: () => void navigator.clipboard?.writeText(hex(line.address, digits).toUpperCase()) },
@@ -481,7 +522,7 @@ function Disassembly() {
                 <span className="cd-addr">{hex(line.address, digits).toUpperCase()}</span>
                 <span className="cd-word">{wordText(line.bytes, cpu.big_endian)}</span>
                 <span className="cd-label" title={label ? `${label.detail ?? label.name} (${label.source})` : undefined}>{label?.name}</span>
-                <span className={`cd-op flow-${line.flow.replace('INSTRUCTION_FLOW_', '').toLowerCase()}`}>{line.mnemonic}</span>
+                <span className={`cd-op ${line.data ? 'data' : `flow-${line.flow.replace('INSTRUCTION_FLOW_', '').toLowerCase()}`}`}>{line.mnemonic}</span>
                 <span className="cd-args">
                   {operandTokens(line.operands).map((t, i) => {
                     const value = t.cls === 'dis-num' ? Number(t.text) : NaN;

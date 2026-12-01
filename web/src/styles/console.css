@@ -97,6 +97,7 @@ select.cd-tool { padding: 0 4px; }
 .cd-label { color: #4ec9b0; padding-right: 1ch; }
 .cd-op { color: #e8e8e8; }
 .cd-op.flow-branch, .cd-op.flow-jump, .cd-op.flow-call, .cd-op.flow-return { color: #dcdcaa; }
+.cd-op.data { color: #4ec9b0; }
 .cd-op.flow-invalid { color: var(--vscode-descriptionForeground); font-style: italic; }
 .cd-args { color: #d4d4d4; }
 .cd-target { font-family: inherit; font-size: inherit; padding: 0; color: #d7ba7d; }

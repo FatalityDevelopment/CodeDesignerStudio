@@ -177,6 +177,8 @@ export interface Instruction {
   in_delay_slot: boolean;
   /** What the instruction does with the values it sees, when hints were asked for (capability code.hints). */
   hint?: string;
+  /** Not from CDP: the data format a row the listing shows as data has (".word" rows), see dataFormat.ts. */
+  data?: string;
 }
 
 export interface Breakpoint {
