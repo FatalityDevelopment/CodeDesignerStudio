@@ -2,6 +2,9 @@
 // every snapshot (History), and what refers to it (References). Typing an instruction assembles it (Code.Assemble,
 // when the emulator can); typing bytes shows what they disassemble to before they are written.
 
+import { showInputBox } from '../../platform/quickInput';
+import { showAddressHistory } from './snapshotManager';
+import { addressHistory, defaultSnapshotSpaces, listSnapshots, takeSnapshot } from './snapshotStore';
 import { useEffect, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { error as showError } from '../../platform/notifications';
@@ -37,7 +40,8 @@ export function parseBytes(text: string, bigEndian: boolean): Uint8Array | null 
   return out;
 }
 
-const disassemble = async (cpu: Cpu, address: number, bytes: Uint8Array): Promise<Instruction | undefined> =>
+/** What `bytes` disassemble to as if at `address` (nothing is read from memory). */
+export const disassemble = async (cpu: Cpu, address: number, bytes: Uint8Array): Promise<Instruction | undefined> =>
   (await cdp<{ instructions: Instruction[] }>('Code', 'Disassemble', {
     cpu: cpu.id, address: { space: cpu.code_space, address }, data: toBase64(bytes),
   })).instructions[0];
@@ -189,32 +193,44 @@ export function AddressEditor({ cpu, address, onClose }: { cpu: Cpu; address: nu
 
 interface HistoryValue { snapshot: { id: string; name: string; frame: number; taken_ms: number }; data: string }
 
-/** The address in every snapshot holding it, with what each value disassembles to, and the value now. */
+/** A row of History: a snapshot saved on disk, or one the emulator keeps for this session. */
+interface HistoryRow { key: string; name: string; frame?: number; taken: number; bytes: Uint8Array; text: string; saved: boolean }
+
+/**
+ * The address in every snapshot holding it (those saved by the Snapshot Manager and the emulator's own), oldest
+ * first, with what each value disassembles to, and the value now.
+ */
 function History({ cpu, address, current }: { cpu: Cpu; address: number; current?: Uint8Array }) {
-  const digits = Math.max(4, Math.ceil(cpu.address_bits / 4));
-  const [rows, setRows] = useState<Array<HistoryValue & { text: string }> | null>(null);
+  const [rows, setRows] = useState<HistoryRow[] | null>(null);
   const [problem, setProblem] = useState('');
   const [taken, setTaken] = useState(0);
-  const supported = hasCapability('snapshots.history');
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (!supported) { return; }
     let live = true;
     void (async () => {
-      const reply = await cdp<{ values: HistoryValue[] }>('Snapshots', 'History', { range: { space: cpu.code_space, address, length: 4 } });
-      const withText = await Promise.all(reply.values.map(async v => {
-        const line = await disassemble(cpu, address, fromBase64(v.data)).catch(() => undefined);
-        return { ...v, text: line ? `${line.mnemonic} ${line.operands}`.trim() : '' };
+      const serial = description()?.game?.serial;
+      const saved = await addressHistory(await listSnapshots(serial), cpu.code_space, address, 4).catch(() => []);
+      const kept = hasCapability('snapshots.history')
+        ? (await cdp<{ values: HistoryValue[] }>('Snapshots', 'History', { range: { space: cpu.code_space, address, length: 4 } }).catch(() => ({ values: [] }))).values
+        : [];
+      const all = [
+        ...saved.map(e => ({ key: e.snapshot.dir, name: e.snapshot.name, frame: e.snapshot.frame, taken: e.snapshot.taken, bytes: e.data, saved: true })),
+        ...kept.map(v => ({ key: v.snapshot.id, name: v.snapshot.name, frame: Number(v.snapshot.frame), taken: Number(v.snapshot.taken_ms), bytes: fromBase64(v.data), saved: false })),
+      ].sort((x, y) => x.taken - y.taken);
+      const withText = await Promise.all(all.map(async r => {
+        const line = await disassemble(cpu, address, r.bytes).catch(() => undefined);
+        return { ...r, text: line ? `${line.mnemonic} ${line.operands}`.trim() : '' };
       }));
       if (live) { setRows(withText); setProblem(''); }
     })().catch(err => { if (live) { setProblem((err as Error).message); } });
     return () => { live = false; };
   }, [address, taken]);
-  if (!supported) { return <div className="run-empty"><p>This emulator keeps no snapshot history.</p></div>; }
   const take = async () => {
+    setBusy(true);
     try {
-      await cdp('Snapshots', 'Take', { name: `at 0x${hex(address, digits).toUpperCase()}`, ranges: [{ space: cpu.code_space, address, length: 4 }] });
-      setTaken(n => n + 1);
-    } catch (err) { setProblem((err as Error).message); }
+      const name = await showInputBox({ title: 'Name the snapshot', placeholder: 'What is happening in the game', value: `Snapshot at ${new Date().toLocaleTimeString()}` });
+      if (name !== undefined) { await takeSnapshot(name.trim() || 'Snapshot', defaultSnapshotSpaces()); setTaken(n => n + 1); }
+    } catch (err) { setProblem((err as Error).message); } finally { setBusy(false); }
   };
   const now = current ? bytesText(current, cpu.big_endian) : '';
   return (
@@ -222,7 +238,8 @@ function History({ cpu, address, current }: { cpu: Cpu; address: number; current
       <div className="ae-history-head">
         <span className="muted">The value here in each snapshot, oldest first.</span>
         <span className="spacer" />
-        <button className="cd-tool" onClick={() => void take()}><Codicon name="device-camera" /><span>Take Snapshot</span></button>
+        <button className="cd-tool" title="Every snapshot, with screenshots, in the Snapshot Manager" onClick={() => showAddressHistory(cpu.id, address)}><Codicon name="history" /><span>Snapshot Manager</span></button>
+        <button className="cd-tool" disabled={busy} title="Save the game's memory and screen as a snapshot" onClick={() => void take()}><Codicon name="device-camera" /><span>{busy ? 'Taking…' : 'Take Snapshot'}</span></button>
       </div>
       {problem && <div className="ae-problem">{problem}</div>}
       {rows && !rows.length && <div className="muted ae-empty">No snapshots hold this address yet. Take one, let the game run, and take another.</div>}
@@ -231,14 +248,14 @@ function History({ cpu, address, current }: { cpu: Cpu; address: number; current
           <thead><tr><th>Value</th><th>Disassembly</th><th>Snapshot</th><th className="num">Frame</th><th>Taken</th></tr></thead>
           <tbody>
             {rows.map(r => {
-              const value = bytesText(fromBase64(r.data), cpu.big_endian);
+              const value = bytesText(r.bytes, cpu.big_endian);
               return (
-                <tr key={r.snapshot.id} className={value !== now ? 'ae-changed' : ''} title={value !== now ? 'Differs from the value now' : 'Same as now'}>
+                <tr key={r.key} className={value !== now ? 'ae-changed' : ''} title={value !== now ? 'Differs from the value now' : 'Same as now'}>
                   <td className="cd-table-address">{value}</td>
                   <td>{r.text}</td>
-                  <td className="cd-table-name">{r.snapshot.name}</td>
-                  <td className="num">{r.snapshot.frame}</td>
-                  <td className="muted">{r.snapshot.taken_ms ? new Date(r.snapshot.taken_ms).toLocaleString() : ''}</td>
+                  <td className="cd-table-name">{r.name}{!r.saved && <span className="muted"> (this session)</span>}</td>
+                  <td className="num">{r.frame ?? ''}</td>
+                  <td className="muted">{r.taken ? new Date(r.taken).toLocaleString() : ''}</td>
                 </tr>
               );
             })}
@@ -249,3 +266,4 @@ function History({ cpu, address, current }: { cpu: Cpu; address: number; current
     </div>
   );
 }
+

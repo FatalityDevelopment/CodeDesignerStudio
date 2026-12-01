@@ -45,6 +45,15 @@ export function showMemoryDiff(): void {
   editors.openEditor({ typeId: MEMORY_DIFF, resource: 'console-memory-diff', title: 'Memory Diff', icon: 'diff' });
 }
 
+/** Opens Memory Diff comparing `a` with `b` (of `space`), as the Snapshot Manager's Compare does. */
+export async function compareInMemoryDiff(a: DiffSide, b: DiffSide, space: string): Promise<void> {
+  sideA.set(a);
+  sideB.set(b);
+  spaceId.set(space);
+  showMemoryDiff();
+  result.set(await compare(a, b, space));
+}
+
 async function refreshSnapshots(): Promise<void> {
   try { snapshots.set((await cdp<{ snapshots?: Snapshot[] }>('Snapshots', 'List')).snapshots ?? []); }
   catch { snapshots.set([]); }

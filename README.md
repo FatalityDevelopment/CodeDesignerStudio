@@ -141,6 +141,14 @@ debugger and its memory regions.
   notes, and when and with which emulator version it was tested. Filter by status or region, search titles and
   serials; the running game comes first. The list is saved in the pack (`packs/ps2/compatibility.json`), so it ships
   and is shared through the repository.
+- **Snapshot Manager** (Run and Debug's camera button, or the command), as Code Designer's: snapshots of the
+  running game saved on disk (a folder each under the workspace's `snapshots/<serial>/`, or the user data folder
+  without a workspace): the chosen memory (EE RAM, scratchpad and IOP RAM by default) as `.bin` dumps, the
+  screen, the frame, and notes. Each one can be restored into the emulator, compared with memory now or another
+  snapshot in Memory Diff, opened as a memory dump in Disassembly, renamed or deleted. **Address History** reads
+  one address (as a CPU sees it) in every snapshot, oldest first, with what each value disassembles to and where
+  it changed, and the value now; Disassembly's right-click menu opens it at a line, and the address editor's
+  History tab lists the saved snapshots too.
 - **Controller** (Run and Debug's gamepad button): the console's controller, live: click to press, Shift-click to
   hold, drag the sticks. Build Joker picks a button combination, finds the game's pad word and writes the
   activator code. The panel button on its toolbar (or F11) hides the Joker panel, so only the controller shows

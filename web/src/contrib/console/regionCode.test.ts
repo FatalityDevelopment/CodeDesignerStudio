@@ -42,3 +42,14 @@ describe('memory regions as code', () => {
     expect(view('gs-vram')).toBeUndefined();
   });
 });
+
+describe('bus addresses', () => {
+  it('map to the memory they show', async () => {
+    const { physicalOf } = await import('./regionCode');
+    expect(physicalOf('ee', 0x0010_0000, spaces)).toEqual({ space: 'ee-ram', address: 0x10_0000 });
+    expect(physicalOf('ee', 0x2010_0000, spaces)).toEqual({ space: 'ee-ram', address: 0x10_0000 });
+    expect(physicalOf('ee', 0x7000_0010, spaces)).toEqual({ space: 'scratchpad', address: 0x10 });
+    expect(physicalOf('ee', 0x1000_0000, spaces)).toBeUndefined();
+    expect(physicalOf('ee-ram', 0x10, spaces)).toBeUndefined();
+  });
+});
