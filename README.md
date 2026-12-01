@@ -123,6 +123,24 @@ debugger and its memory regions.
   header files (system.cnf, icon.sys, list.ico, del.ico) and its PFS folders and files, and saves kept on the disk
   show their icons. Files, folders and header files export; the image is read in ranges, so its size does not
   matter. Read only.
+- **Cheat Archive** (Run and Debug's library button, or the command): folders of old cheat text files, as Code
+  Designer's cheats editor kept them: the CheatCodeArchive's `Database` folder (each subfolder a database:
+  CodeBreaker, GameShark, Xploder, CMP…) or any `.txt` collection (Cheat Archive Folders setting). Games are named
+  and shown with their covers by the serial in the file's name or header; search by title or serial, or jump to the
+  running game. A file opens as its folders of cheats with credits and codes (pick some, Copy, or Add to Cheat List
+  for the running game) or as text to edit and save in its own format (CMP `.CMP.txt`, Code Designer's
+  `[--SectionStart:…--]`/`[Name]`, or plain name-and-codes). New File… starts one for a game.
+- **Game Compatibility** (Run and Debug's checklist button, or the command): every game in the console pack's game
+  list with its box cover, and our own compatibility for it: Nothing, Intro, Menus, In-game, Playable or Perfect,
+  notes, and when and with which emulator version it was tested. Filter by status or region, search titles and
+  serials; the running game comes first. The list is saved in the pack (`packs/ps2/compatibility.json`), so it ships
+  and is shared through the repository.
+- **Controller** (Run and Debug's gamepad button): the console's controller, live: click to press, Shift-click to
+  hold, drag the sticks. Build Joker picks a button combination, finds the game's pad word and writes the
+  activator code. The panel button on its toolbar (or F11) hides the Joker panel, so only the controller shows
+  while playing.
+- **Game artwork:** the Run view shows the loaded game's box cover and title (from the pack's game list when the
+  emulator gives only a serial); covers are fetched once and kept.
 - **Convert Cheat Codes** (command palette): paste a code list, and it is converted between the console's formats,
   keeping titles and descriptions; Auto-detect recognises the format, Swap converts back, and formats that need it
   ask for options (AR MAX game id and region, GameShark key, Action Replay seed). The PS2 pack converts device to

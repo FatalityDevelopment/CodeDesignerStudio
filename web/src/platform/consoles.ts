@@ -58,6 +58,12 @@ export interface ConsoleInfo {
   controllers: ControllerArt[];
   /** The pack it came from. */
   packId: string;
+  /** Where its game list loads from (serials, titles, regions). */
+  gameList?: string;
+  /** Box covers by serial: an https URL template with {serial}. */
+  covers?: string;
+  /** Its game compatibility list: where it loads from and the file it is saved to. */
+  compatibility?: { url: string; path: string };
 }
 
 export interface ContributedLaunch {

@@ -9,7 +9,15 @@ export interface PackManifest {
   version: string;
   publisher?: string;
   description?: string;
-  console: { id: string; name: string; games?: string[]; firmware?: FirmwareSpec[] };
+  console: {
+    id: string; name: string; games?: string[]; firmware?: FirmwareSpec[];
+    /** A JSON file in the pack listing the console's games: {fields: ["serial", "title", "region"], games: [[…], …]}. */
+    gameList?: string;
+    /** Where box covers are, by serial: an https URL with {serial} in it (as normalizeSerial writes it). */
+    covers?: string;
+    /** The pack's game compatibility list (a JSON file in the pack, kept by the Game Compatibility page). */
+    compatibility?: string;
+  };
   emulators?: EmulatorSpec[];
   /**
    * When the pack's script loads: "onConsole:<id>" (an emulator for it connects), "onWorkspace:<id>" (one of its
@@ -51,8 +59,11 @@ export interface InstalledPack {
 }
 
 /** The console a pack describes, as the console registry keeps it; fileUrl says where the pack's files load from. */
-export function consoleFromManifest(m: PackManifest, fileUrl: (file: string) => string = f => f): ConsoleInfo {
+export function consoleFromManifest(m: PackManifest, fileUrl: (file: string) => string = f => f, filePath: (file: string) => string = f => f): ConsoleInfo {
   return {
+    gameList: m.console.gameList ? fileUrl(m.console.gameList) : undefined,
+    covers: m.console.covers,
+    compatibility: m.console.compatibility ? { url: fileUrl(m.console.compatibility), path: filePath(m.console.compatibility) } : undefined,
     id: m.console.id,
     name: m.console.name,
     games: m.console.games ?? [],

@@ -2,7 +2,8 @@
 // the game (Shift-click holds it), the sticks drag, and the keys bound in Console Setup work while it has the focus.
 // It lights up whatever is sent (keyboard, gamepad or clicks) and, once the game's pad word is known, what the game
 // reads (orange). Beside it, the Joker builder: a button combination, the pad word's address (found live or from the
-// game's cheats), and the activator code around the codes to gate.
+// game's cheats), and the activator code around the codes to gate. The Joker panel collapses (the toolbar's panel
+// button, or F11 with the controller focused) so only the controller shows while playing.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
@@ -48,6 +49,8 @@ type Mode = 'play' | 'build';
 
 interface Saved {
   mode?: Mode; combo?: PadButton[]; address?: string; polarity?: 'low' | 'high'; swap?: boolean; body?: string; each?: boolean;
+  /** The Joker panel is collapsed. */
+  collapsed?: boolean;
 }
 
 function Controller() {
@@ -71,7 +74,8 @@ function Controller() {
   const [capturing, setCapturing] = useState(false);
   const [gameWord, setGameWord] = useState<number | null>(null);
 
-  useEffect(() => { saveJson('controller.joker', { mode, combo, address, polarity, swap, body, each }); }, [mode, combo, address, polarity, swap, body, each]);
+  const [collapsed, setCollapsed] = useState(saved.collapsed ?? false);
+  useEffect(() => { saveJson('controller.joker', { mode, combo, address, polarity, swap, body, each, collapsed }); }, [mode, combo, address, polarity, swap, body, each, collapsed]);
   useEffect(() => { if (!port && d?.input_ports[0]) { setPortId(d.input_ports[0].id); } }, [d]);
 
   // ── Driving the game ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -243,7 +247,9 @@ function Controller() {
   if (!art || !device) { return <div className="ctl-empty">The {d.system.name} pack has no picture of {device?.name ?? 'this controller'}.</div>; }
 
   return (
-    <div className="ctl" tabIndex={0} onKeyDown={e => onKey(e, true)} onKeyUp={e => onKey(e, false)} onBlur={() => { keys.current.clear(); push(); }}>
+    <div className={`ctl${collapsed ? ' collapsed' : ''}`} tabIndex={0}
+      onKeyDown={e => { if (e.key === 'F11') { e.preventDefault(); setCollapsed(c => !c); return; } onKey(e, true); }}
+      onKeyUp={e => onKey(e, false)} onBlur={() => { keys.current.clear(); push(); }}>
       <div className="cd-toolbar">
         <select className="cd-tool" value={port.id} onChange={e => setPortId(e.target.value)} aria-label="Port">
           {d.input_ports.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -255,6 +261,10 @@ function Controller() {
         <span className="spacer" />
         <span className="muted">{mode === 'play' ? 'Click to press, Shift-click to hold, drag the sticks; your keys work while this has the focus.' : 'Click buttons to add them to the combination.'}</span>
         {!connected && <span className="muted">No emulator</span>}
+        <button className={`cd-tool${collapsed ? '' : ' active'}`} title={collapsed ? 'Show the Joker panel (F11)' : 'Hide the Joker panel: only the controller (F11)'}
+          aria-pressed={!collapsed} onClick={() => setCollapsed(c => !c)}>
+          <Codicon name={collapsed ? 'layout-sidebar-right-off' : 'layout-sidebar-right'} />
+        </button>
       </div>
       <div className="ctl-body">
         <div className="ctl-stage">
@@ -270,7 +280,7 @@ function Controller() {
           </div>
         </div>
 
-        <aside className="ctl-joker">
+        {!collapsed && <aside className="ctl-joker">
           <div className="ctl-title">Joker</div>
           <div className="ctl-row">
             <span className="ctl-combo">{comboLabel(combo)}</span>
@@ -321,7 +331,7 @@ function Controller() {
               <Codicon name="add" /><span>Add to Cheat Manager</span>
             </button>
           </div>
-        </aside>
+        </aside>}
       </div>
     </div>
   );

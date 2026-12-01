@@ -24,7 +24,10 @@
         "optional": true,
         "setting": "ps2Emulator.nvram"
       }
-    ]
+    ],
+    "gameList": "knowledge/games.json",
+    "covers": "https://raw.githubusercontent.com/xlenore/ps2-covers/main/covers/default/{serial}.jpg",
+    "compatibility": "compatibility.json"
   },
   "emulators": [
     {

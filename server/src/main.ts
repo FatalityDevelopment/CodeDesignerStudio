@@ -6,6 +6,7 @@
 //
 //   node src/main.ts [--port 5181]
 
+import { handleArtRoutes } from './art.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -70,6 +71,7 @@ const server = createServer(async (req, res) => {
   if (await handleChatRoutes(req, res, url)) { return; }
   if (await handleConsoleRoutes(req, res, url)) { return; }
   if (await handlePackRoutes(req, res, url)) { return; }
+  if (await handleArtRoutes(req, res, url)) { return; }
   if (path.startsWith('/api/')) { json(res, 404, { error: 'not found' }); return; }
   void serveStatic(req, res);
 });

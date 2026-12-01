@@ -48,6 +48,15 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
 - **`console.id`** is the id emulators describe the console with (`TargetDescription.system.id`), and gives the
   workspace extension: `.cd<id>` (`.cdn64`). With `console.fileAssociations` on, Windows opens that extension
   with Studio while the pack is enabled.
+- **`console.gameList`** (a JSON file in the pack: `{"fields": ["serial", "title", "region"], "games": [[…], …]}`)
+  names games by serial: the Run view's loaded game, the Game Compatibility page and the Cheat Archive use it. The
+  PS2 pack builds `knowledge/games.json` from PCSX2's game index (`scripts/build-games.mjs`).
+- **`console.covers`**: where box covers are, an https URL with `{serial}` in it (`SLUS-21693`, as
+  `normalizeSerial` writes it). Studio's server fetches each once and keeps it (`/api/art`), so covers show offline
+  after. The PS2 pack uses the community ps2-covers repository.
+- **`console.compatibility`**: the pack's game compatibility list (a JSON file in the pack), kept by the Game
+  Compatibility page: `{"emulator": "…", "games": {"<serial>": {"status": "nothing|intro|menus|ingame|playable|
+  perfect", "notes", "tested": "YYYY-MM-DD", "version"}}}`.
 - **`console.firmware`**: what a new workspace asks for. `setting` names a setting holding the usual file (the PS2
   pack uses `ps2Emulator.bios`). Firmware is never downloaded or shipped.
 - **`emulators`**: in order of preference. Where each one is on this machine is set once (Consoles view → Use

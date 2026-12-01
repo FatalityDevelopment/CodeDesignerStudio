@@ -27,7 +27,7 @@ import {
 } from './manifest';
 import { confirm } from '../../platform/dialogs';
 import { showFileDialog } from '../../platform/fileDialog';
-import { basename, fs } from '../../platform/fileSystem';
+import { basename, fs, joinPath } from '../../platform/fileSystem';
 
 export const DISABLED_SETTING = 'console.disabledPacks';
 
@@ -107,7 +107,7 @@ function takeBack(id: string): void {
 
 function apply(pack: InstalledPack, order: number): void {
   const m = pack.manifest;
-  const declarations: Disposable[] = [registerConsole(consoleFromManifest(m, file => packUrl(pack.id, file)))];
+  const declarations: Disposable[] = [registerConsole(consoleFromManifest(m, file => packUrl(pack.id, file), file => joinPath(pack.dir, file)))];
   const config = configurationFromManifest(m, 30 + order);
   if (config) { declarations.push(registerConfiguration(config)); }
   if (m.contributes?.launchConfigurations?.length) { declarations.push(registerLaunchConfigurations(m.contributes.launchConfigurations)); }
