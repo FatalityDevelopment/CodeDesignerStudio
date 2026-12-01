@@ -14,7 +14,8 @@ import { showInputBox, showQuickPick } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { updateLayout } from '../../workbench/layout';
 import { followSymbols, refreshSymbols } from './symbols';
-import { followUserLabels } from './userLabels';
+import { followLabelSets } from './labelSets';
+import { followLiveLabels } from './liveLabels';
 import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
 import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
@@ -328,6 +329,7 @@ export function activateConsole(): void {
 
   followConsole();
   followSymbols();
-  followUserLabels();
+  followLabelSets();
+  followLiveLabels();
   void restoreActiveWorkspace();
 }

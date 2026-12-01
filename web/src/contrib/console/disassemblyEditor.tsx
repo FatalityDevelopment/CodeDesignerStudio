@@ -20,7 +20,9 @@ import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelsIn, labelText } from './labels';
 import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
 import { BreakpointsView, CallStackTable, ModulesTable, ReferencesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
-import { setDataFormat, setUserLabel, userFormats, userLabelAt } from './userLabels';
+import { entriesByAddress, setDataFormat, setUserLabel, signatureOf, userFormats, userLabelAt } from './labelSets';
+import { liveValueAt } from './liveLabels';
+import { typeOf } from './labelModel';
 import { DATA_KINDS, applyFormats, formatAt, pointerText, type DataKind } from './dataFormat';
 import { showInputBox, showQuickPick } from '../../platform/quickInput';
 import { showMemory } from './memoryEditor';
@@ -65,9 +67,18 @@ function looksLikeAddress(value: number): boolean {
   return !!d?.spaces.some(s => s.kind === 'SPACE_KIND_CPU_BUS' && s.regions.some(r => r.kind !== 'REGION_KIND_IO' && value >= r.start && value < r.start + r.length && r.length >= 0x10000));
 }
 
-function Tokens({ tokens }: { tokens: Token[] }) {
-  return <>{tokens.map((t, i) => (t.cls ? <span key={i} className={t.cls}>{t.text}</span> : t.text))}</>;
+/** Comment tokens, with addresses a label names shown by that name (the address in the tooltip). */
+function Tokens({ tokens, nameOf }: { tokens: Token[]; nameOf?: (value: number) => string | undefined }) {
+  return <>{tokens.map((t, i) => {
+    const name = nameOf && t.cls === 'dis-c-address' ? nameOf(Number.parseInt(t.text.slice(-8), 16)) : undefined;
+    if (name) { return <span key={i} className="dis-c-label" title={t.text}>{name}</span>; }
+    return t.cls ? <span key={i} className={t.cls}>{t.text}</span> : t.text;
+  })}</>;
 }
+
+/** How far past a label an address in a hint is still named by it ("sceCdRead+0x14"): data addresses further on
+ *  belong to something else more often than not. */
+const HINT_LABEL_REACH = 0x100;
 
 function Disassembly() {
   const d = description();
@@ -248,6 +259,7 @@ function Disassembly() {
 
   const labelKey = (a: number) => labelAddress(d, cpu.code_space, a);
   const targetName = (a: number) => { const near = labelNear(cpu.code_space, labelKey(a)); return near && labelText(near); };
+  const hintName = (a: number) => { const near = labelNear(cpu.code_space, labelKey(a), HINT_LABEL_REACH); return near ? labelText(near) : undefined; };
   // Words that look like addresses, named as branch targets are. Small numbers (counts, flags, zero) are left alone
   // although low RAM holds them too.
   const pointerComment = (value: number) => (value >= 0x10000 && looksLikeAddress(value) ? `→ ${targetName(value) || pointerText(value)}` : '');
@@ -487,7 +499,11 @@ function Disassembly() {
             const hasTarget = line.target !== null && line.target !== undefined;
             const name = hasTarget ? targetName(line.target!) : undefined;
             const branch = line.flow === 'INSTRUCTION_FLOW_BRANCH' && hasTarget;
-            const comment = line.hint || (name ? `→ ${name}` : '');
+            // What labels say about the row: a function's signature, a label's live value, then the hint.
+            const own = entriesByAddress().get(line.address);
+            const signature = own && typeOf(own.entry) === 'Function' ? signatureOf(own.entry) : '';
+            const live = liveValueAt().get(line.address);
+            const comment = [signature, live !== undefined ? `= ${live}` : '', line.hint || (name ? `→ ${name}` : '')].filter(Boolean).join('  ');
             const match = hasMatch(line.address, size);
             const isCurrentMatch = searchAt !== null && searchAt >= line.address && searchAt < line.address + size;
             const watch = watchAt(line.address);
@@ -521,7 +537,7 @@ function Disassembly() {
                 </span>
                 <span className="cd-addr">{hex(line.address, digits).toUpperCase()}</span>
                 <span className="cd-word">{wordText(line.bytes, cpu.big_endian)}</span>
-                <span className="cd-label" title={label ? `${label.detail ?? label.name} (${label.source})` : undefined}>{label?.name}</span>
+                <span className="cd-label" title={label ? [label.name, own?.entry.comment, signature, `${label.source}`].filter(Boolean).join('\n') : undefined}>{label?.name}</span>
                 <span className={`cd-op ${line.data ? 'data' : `flow-${line.flow.replace('INSTRUCTION_FLOW_', '').toLowerCase()}`}`}>{line.mnemonic}</span>
                 <span className="cd-args">
                   {operandTokens(line.operands).map((t, i) => {
@@ -534,7 +550,7 @@ function Disassembly() {
                   {branch && <span className="cd-distance"> ({branchDistance(line.address, line.target!, size)})</span>}
                 </span>
                 <span className="cd-comment" title={comment || undefined}>
-                  {comment && <>; <Tokens tokens={commentTokens(comment, looksLikeAddress)} /></>}
+                  {comment && <>; <Tokens tokens={commentTokens(comment, looksLikeAddress)} nameOf={hintName} /></>}
                 </span>
               </div>
             );
