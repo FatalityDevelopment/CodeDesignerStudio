@@ -5,6 +5,7 @@
 import { signal } from '../../base/signals';
 import { loadJson, saveJson } from '../../base/storage';
 import { getSetting } from '../../platform/configuration';
+import { debugServerAddress } from '../console/consoleService';
 import { workspaceFolder } from '../files/workspace';
 
 /** As server/src/chat/transcript.ts defines them. */
@@ -143,7 +144,7 @@ export function chatOptions() {
   const ps2 = getSetting<string>('ps2Emulator.path');
   const mcpServers: Record<string, { command: string; args: string[] }> = {};
   if (ps2 && getSetting<boolean>('chat.ps2EmulatorTools')) {
-    mcpServers.ps2emulator = { command: ps2, args: ['mcp', '--attach', getSetting<string>('ps2Emulator.debugServer')] };
+    mcpServers.ps2emulator = { command: ps2, args: ['mcp', '--attach', debugServerAddress()] };
   }
   return {
     cwd: workspaceFolder(),

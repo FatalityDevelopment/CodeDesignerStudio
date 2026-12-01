@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { registerCommand } from '../../platform/commands';
 import { getSetting } from '../../platform/configuration';
+import { debugServerAddress } from '../console/consoleService';
 import { registerEditorType } from '../../platform/contributions';
 import { confirm } from '../../platform/dialogs';
 import { showFileDialog } from '../../platform/fileDialog';
@@ -67,7 +68,7 @@ export function parsePairs(text: string, separator: '=' | ':'): Record<string, s
 function builtInServers(): Server[] {
   const ps2 = getSetting<string>('ps2Emulator.path');
   if (!ps2 || !getSetting<boolean>('chat.ps2EmulatorTools')) { return []; }
-  return [{ name: 'ps2emulator', scope: 'app', type: 'stdio', command: ps2, args: ['mcp', '--attach', getSetting<string>('ps2Emulator.debugServer')] }];
+  return [{ name: 'ps2emulator', scope: 'app', type: 'stdio', command: ps2, args: ['mcp', '--attach', debugServerAddress()] }];
 }
 
 async function check(server: Server): Promise<Health> {

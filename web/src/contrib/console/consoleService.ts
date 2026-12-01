@@ -251,6 +251,13 @@ export async function launch(config: LaunchConfig): Promise<TargetStatus> {
   return next;
 }
 
+/** Where the emulator's tools (`ps2 mcp --attach`) reach it: the emulator Studio is connected to (a launched one
+ *  listens on a port of its own choosing), else the ps2Emulator.debugServer setting. */
+export function debugServerAddress(): string {
+  const s = status();
+  return s.state === 'connected' && s.address ? s.address : getSetting<string>('ps2Emulator.debugServer');
+}
+
 export async function attach(address: string): Promise<TargetStatus> {
   const next = await post('/api/console/attach', { address });
   onStatus(next);
