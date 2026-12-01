@@ -356,6 +356,10 @@ select.cd-tool { padding: 0 4px; }
 .cd-region { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--vscode-panel-border, #3e3e42); border-radius: 4px;
   background: var(--vscode-editorWidget-background, #252526); color: var(--vscode-foreground); font: inherit; font-size: 12px; cursor: pointer; }
 .cd-region:hover { border-color: var(--vscode-focusBorder); }
+.cd-region { padding: 0 2px 0 0; }
+.cd-region-open { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 8px; border: none; background: none; color: inherit; font: inherit; cursor: pointer; }
+.cd-region-memory { flex: none; opacity: 0.6; }
+.cd-region-memory:hover { opacity: 1; }
 .cd-region-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .cd-region-size { padding: 0 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); color: var(--vscode-descriptionForeground); font-size: 10.5px; white-space: nowrap; }
 
