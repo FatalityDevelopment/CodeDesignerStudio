@@ -19,7 +19,9 @@ import { runSearch, type SearchState } from './disasmSearchRun';
 import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelsIn, labelText } from './labels';
 import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
-import { BreakpointsView, CallStackTable, ModulesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
+import { BreakpointsView, CallStackTable, ModulesTable, ReferencesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
+import { setUserLabel, userLabelAt } from './userLabels';
+import { showInputBox } from '../../platform/quickInput';
 import { showMemory } from './memoryEditor';
 
 export const DISASSEMBLY = 'console.disassembly';
@@ -100,6 +102,8 @@ function Disassembly() {
   const [searchAt, setSearchAt] = useState<number | null>(null);
   // What the results are for ("ee|text|jal"), so Enter steps through them until the search changes.
   const searchKey = useRef('');
+  // The address the References tab shows what refers to; `serial` brings the tab forward again.
+  const [refs, setRefs] = useState<{ target: number; serial: number } | null>(null);
   const cancelSearch = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelSearch.current?.(), []);
   const p = paused();
@@ -294,6 +298,27 @@ function Disassembly() {
     showMatch(matches[next < 0 ? 0 : next]);
   };
 
+  /** Lists what refers to an address in the References tab. */
+  const findReferences = (address: number) => {
+    setRefs({ target: address, serial: Date.now() });
+    if (!showTools) { toggle('tools', true, setShowTools); }
+  };
+
+  /** Names an address (your label, saved with the workspace), or removes your name for it. */
+  const editLabel = async (address: number) => {
+    const key = labelKey(address);
+    const own = userLabelAt(cpu.code_space, key);
+    const shown = labelAt(cpu.code_space, key);
+    const name = await showInputBox({
+      title: `${own ? 'Rename your label' : 'Add a label'} at 0x${hex(address, digits).toUpperCase()}`,
+      value: own?.name ?? shown?.name ?? '',
+      placeholder: own ? 'New name, or empty to remove your label' : 'Name',
+      validate: v => (/\s/.test(v.trim()) ? 'A label is one word: no spaces.' : undefined),
+    });
+    if (name === undefined) { return; }
+    await setUserLabel(cpu.code_space, key, name);
+  };
+
   const closeSearch = () => {
     cancelSearch.current?.();
     cancelSearch.current = null;
@@ -402,6 +427,9 @@ function Disassembly() {
             if (e.key === 'F9' && selected !== null) { e.preventDefault(); void toggleBreakpoint(cpu, selected); }
             if (e.key === 'f' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); setSearchOpen(true); }
             if (e.key === 'F3') { e.preventDefault(); stepMatch(e.shiftKey ? -1 : 1); }
+            const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+            if (plain && e.key.toLowerCase() === 'x' && selected !== null) { e.preventDefault(); findReferences(selected); }
+            if (plain && e.key.toLowerCase() === 'n' && selected !== null) { e.preventDefault(); void editLabel(selected); }
             if (e.key === 'Escape' && searchOpen) { closeSearch(); }
             if (e.key === 'Enter' && selected !== null) {
               const line = lines.find(l => l.address === selected);
@@ -438,6 +466,8 @@ function Disassembly() {
                     : { label: 'Add Watch', disabled: !hasCapability('breakpoints.memory', cpu.id), run: () => void addWatchpoint(cpu, cpu.code_space, line.address, size, 'ACCESS') },
                   null,
                   { label: 'Go to Target Address', disabled: !hasTarget, run: () => go(line.target!) },
+                  { label: 'Find References', keybinding: 'X', run: () => findReferences(line.address) },
+                  { label: label ? 'Rename Label…' : 'Add Label…', keybinding: 'N', run: () => void editLabel(line.address) },
                   { label: 'Show in Memory', run: () => showMemory(cpu.code_space, line.address) },
                   null,
                   { label: 'Copy Address', run: () => void navigator.clipboard?.writeText(hex(line.address, digits).toUpperCase()) },
@@ -471,7 +501,7 @@ function Disassembly() {
         </div>
         {showRegs && <RegisterPane cpu={cpu} />}
       </div>
-      {showTools && <DebugTools key={cpu.id} cpu={cpu} />}
+      {showTools && <DebugTools key={cpu.id} cpu={cpu} refs={refs && { ...refs, range: searchRange(d, cpu.code_space, focus ?? refs.target) }} />}
     </div>
   );
 }
@@ -527,8 +557,10 @@ function HexStrip({ space, address, length, digits, refresh }: { space: string; 
 }
 
 /** Call stack, threads, breakpoints, watches and modules under the listing, as Code Designer's bottom panel. */
-function DebugTools({ cpu }: { cpu: Cpu }) {
+function DebugTools({ cpu, refs }: { cpu: Cpu; refs: { target: number; serial: number; range?: { start: number; length: number; name: string } } | null }) {
   const [tab, setTab] = useState<string>(() => stored('tab', 'breakpoints'));
+  // Asking for references shows them.
+  useEffect(() => { if (refs) { setTab('refs'); } }, [refs?.serial]);
   // The thread whose calls Call Stack shows (picked in Threads); none for the CPU as it is now.
   const [thread, setThread] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -538,6 +570,7 @@ function DebugTools({ cpu }: { cpu: Cpu }) {
     { id: 'breakpoints', name: 'Breakpoints', count: breakpoints().filter(b => b.kind === 'BREAKPOINT_KIND_EXECUTE').length },
     ...(hasCapability('breakpoints.memory', cpu.id) ? [{ id: 'watches', name: 'Watches', count: breakpoints().filter(b => b.kind !== 'BREAKPOINT_KIND_EXECUTE').length }] : []),
     ...(hasCapability('modules') ? [{ id: 'modules', name: 'Modules', count: 0 }] : []),
+    ...(refs ? [{ id: 'refs', name: 'References', count: 0 }] : []),
   ];
   const current = tabs.find(t => t.id === tab) ?? tabs.find(t => t.id === 'breakpoints')!;
   const live = current.id === 'callstack' || current.id === 'threads';
@@ -555,6 +588,9 @@ function DebugTools({ cpu }: { cpu: Cpu }) {
       <div className="cd-tools-body">
         {current.id === 'callstack' ? <CallStackTable cpu={cpu} thread={thread} onClear={() => setThread(null)} refresh={refresh} />
           : current.id === 'threads' ? <ThreadsTable cpu={cpu} selected={thread} onSelect={setThread} refresh={refresh} />
+            : current.id === 'refs' && refs ? (refs.range
+              ? <ReferencesTable cpu={cpu} target={refs.target} range={refs.range} />
+              : <div className="run-empty"><p>Nothing here can be searched for references: go to code or RAM first.</p></div>)
             : current.id === 'watches' ? <WatchesTable />
               : current.id === 'modules' ? <ModulesTable /> : <BreakpointsView only="execute" />}
       </div>

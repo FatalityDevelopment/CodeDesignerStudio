@@ -14,6 +14,7 @@ import { showInputBox, showQuickPick } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { updateLayout } from '../../workbench/layout';
 import { followSymbols, refreshSymbols } from './symbols';
+import { followUserLabels } from './userLabels';
 import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
 import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
@@ -95,10 +96,10 @@ function TargetView() {
         </div>
       </div>
       <div className="cd-card">
-        <div className="cd-card-title"><Codicon name="game" /> {d.game?.title ? 'Loaded game' : d.system.name}</div>
-        {d.game?.title ? (
+        <div className="cd-card-title"><Codicon name="game" /> {d.game ? 'Loaded game' : d.system.name}</div>
+        {d.game ? (
           <>
-            <div className="cd-game-title">{d.game.title}</div>
+            <div className="cd-game-title">{d.game.title || activeWorkspace()?.workspace.name || d.game.serial}</div>
             <div className="cd-badges">
               {d.game.serial && <span className="cd-badge">{d.game.serial}</span>}
               {d.game.region && <span className="cd-badge">{d.game.region}</span>}
@@ -327,5 +328,6 @@ export function activateConsole(): void {
 
   followConsole();
   followSymbols();
+  followUserLabels();
   void restoreActiveWorkspace();
 }

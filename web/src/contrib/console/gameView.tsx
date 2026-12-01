@@ -98,7 +98,7 @@ function GameView() {
   return (
     <div className="game-view">
       <div className="game-toolbar">
-        <span className="game-title">{d ? `${d.system.name}${d.game?.title ? ` · ${d.game.title}` : ''}` : 'Game'}</span>
+        <span className="game-title">{d ? `${d.system.name}${d.game?.title || d.game?.serial ? ` · ${d.game.title || d.game.serial}` : ''}` : 'Game'}</span>
         <span className="muted">{connected ? `${size ? `${size.width}×${size.height} · ` : ''}frame ${frame}` : s.state}</span>
         {pads > 0 && <span className="muted" title="Gamepads connected: gamepad n plays controller port n"><Codicon name="game" /> {pads}</span>}
         <span className="spacer" />

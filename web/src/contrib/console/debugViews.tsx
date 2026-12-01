@@ -12,7 +12,8 @@ import {
 } from './debugModel';
 import { showDisassembly } from './disassemblyEditor';
 import { showMemory } from './memoryEditor';
-import { hex, toBase64, valueHex, type Cpu, type IoRegister, type Module, type Region, type StackFrame, type Thread } from './cdp';
+import { fromBase64, hex, toBase64, valueHex, type Cpu, type Instruction, type IoRegister, type Module, type Region, type StackFrame, type Thread } from './cdp';
+import { runSearch } from './disasmSearchRun';
 import { groupedHex, operandTokens } from './disasmText';
 import { coverage, coverageText } from './hardwareMap';
 import { labelAddress, labelAt, labelCount, labelNear, labelText } from './labels';
@@ -322,6 +323,86 @@ export function WatchesTable() {
           })}
         </tbody>
       </table>
+    </>
+  );
+}
+
+/** What a reference is, from the instruction there: a call, a jump or branch, a pointer, or half of a lui pair. */
+function refKind(i: Instruction, target: number): string {
+  if (i.flow === 'INSTRUCTION_FLOW_CALL') { return 'call'; }
+  if (i.flow === 'INSTRUCTION_FLOW_BRANCH' || i.flow === 'INSTRUCTION_FLOW_JUMP') { return 'jump'; }
+  const bytes = fromBase64(i.bytes);
+  const word = bytes.length === 4 ? (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0 : -1;
+  return word === target >>> 0 ? 'pointer' : 'address';
+}
+
+/** Rows a References list disassembles and shows, at most. */
+const MAX_REF_ROWS = 200;
+
+/**
+ * What refers to an address, as Code Designer's cross-references: calls, jumps, pointers and lui pairs that build
+ * it, found in the region being searched, each with its instruction and the function it is in. Click one to go there.
+ */
+export function ReferencesTable({ cpu, target, range }: { cpu: Cpu; target: number; range: { start: number; length: number; name: string } }) {
+  const d = description();
+  const [state, setState] = useState<{ found: number[]; done: boolean; error?: string; truncated?: boolean }>({ found: [], done: false });
+  const [rows, setRows] = useState<Map<number, Instruction>>(new Map());
+  useEffect(() => {
+    setRows(new Map());
+    setState({ found: [], done: false });
+    return runSearch({
+      cpu: cpu.id, space: cpu.code_space, range, mode: 'refs', query: `0x${target.toString(16)}`, instructionSize: 4,
+      label: () => '', comment: () => '', labels: [], serverSearch: false,
+    }, s => setState({ found: s.matches, done: s.done, error: s.error, truncated: s.truncated }));
+  }, [cpu.id, target, range.start, range.length]);
+  // Each reference's instruction, a few requests at a time.
+  useEffect(() => {
+    if (!state.done || !state.found.length) { return; }
+    let live = true;
+    const todo = state.found.slice(0, MAX_REF_ROWS);
+    let next = 0;
+    const got = new Map<number, Instruction>();
+    const worker = async () => {
+      while (live && next < todo.length) {
+        const at = todo[next++];
+        try {
+          const reply = await cdp<{ instructions: Instruction[] }>('Code', 'Disassemble', { cpu: cpu.id, address: { space: cpu.code_space, address: at }, count: 1 });
+          if (reply.instructions[0]) { got.set(at, reply.instructions[0]); }
+        } catch { /* shown without its instruction */ }
+      }
+    };
+    void Promise.all(Array.from({ length: 4 }, worker)).then(() => { if (live) { setRows(new Map(got)); } });
+    return () => { live = false; };
+  }, [state.done, state.found]);
+  const digits = Math.max(4, Math.ceil(cpu.address_bits / 4));
+  const key = (a: number) => (d ? labelAddress(d, cpu.code_space, a) : a);
+  const name = (a: number) => { const near = labelNear(cpu.code_space, key(a)); return near ? labelText(near) : ''; };
+  const targetName = labelAt(cpu.code_space, key(target))?.name;
+  const head = state.error ? state.error
+    : !state.done ? `Finding what refers to 0x${hex(target, digits).toUpperCase()} in ${range.name}…`
+      : `${state.found.length}${state.truncated ? '+' : ''} reference${state.found.length === 1 ? '' : 's'} to ${targetName ?? `0x${hex(target, digits).toUpperCase()}`} in ${range.name}`
+        + (state.found.length > MAX_REF_ROWS ? ` (the first ${MAX_REF_ROWS} shown)` : '');
+  return (
+    <>
+      <div className="cd-tools-note">{head}</div>
+      {state.done && state.found.length > 0 && (
+        <table className="cd-table">
+          <thead><tr><th>Address</th><th>Kind</th><th>Instruction</th><th>In</th></tr></thead>
+          <tbody>
+            {state.found.slice(0, MAX_REF_ROWS).map(a => {
+              const i = rows.get(a);
+              return (
+                <tr key={a} onClick={() => showDisassembly(cpu.id, a)} title="Go to this reference">
+                  <td className="cd-table-address">0x{hex(a, digits).toUpperCase()}</td>
+                  <td>{i ? refKind(i, target) : ''}</td>
+                  <td>{i ? `${i.mnemonic} ${i.operands}` : ''}</td>
+                  <td className="cd-table-name">{name(a)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
     </>
   );
 }
