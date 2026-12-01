@@ -252,12 +252,15 @@ export function userLabelAt(space: string, address: number): LabelEntry | undefi
 }
 
 /** Names an address in the set labels go in, or removes the name when `name` is empty. */
-export async function setUserLabel(space: string, address: number, name: string, type?: LabelEntry['type']): Promise<void> {
+export async function setUserLabel(space: string, address: number, name: string, type?: LabelEntry['type'], comment?: string): Promise<void> {
   if (space !== LABEL_SPACE) { showError('Labels are kept for EE addresses.'); return; }
   const set = activeSet(current().sets);
   const existing = userLabelAt(space, address);
   if (!name.trim()) { if (existing) { await deleteEntry(set.setName, existing.address); } return; }
-  await putEntry(set.setName, { ...(existing ?? { address: hexAddress(address) }), name: name.trim(), type: type ?? existing?.type });
+  await putEntry(set.setName, {
+    ...(existing ?? { address: hexAddress(address) }), name: name.trim(), type: type ?? existing?.type,
+    comment: comment === undefined ? existing?.comment : comment.trim() || undefined,
+  });
 }
 
 /** Shows the stretch at an address as data of a kind (replacing formats it overlaps), or as code again (`null`). */

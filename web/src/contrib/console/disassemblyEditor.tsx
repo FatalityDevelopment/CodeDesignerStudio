@@ -23,6 +23,7 @@ import { BreakpointsView, CallStackTable, ModulesTable, ReferencesTable, Registe
 import { entriesByAddress, setDataFormat, setUserLabel, signatureOf, userFormats, userLabelAt } from './labelSets';
 import { liveValueAt } from './liveLabels';
 import { showLabelManager } from './labelManager';
+import { AddressEditor } from './addressEditor';
 import { typeOf } from './labelModel';
 import { DATA_KINDS, applyFormats, formatAt, pointerText, type DataKind } from './dataFormat';
 import { showInputBox, showQuickPick } from '../../platform/quickInput';
@@ -117,6 +118,8 @@ function Disassembly() {
   const searchKey = useRef('');
   // The address the References tab shows what refers to; `serial` brings the tab forward again.
   const [refs, setRefs] = useState<{ target: number; serial: number } | null>(null);
+  // The address the Address Editor is open on.
+  const [editAt, setEditAt] = useState<number | null>(null);
   // Your data formats, and the bytes under the loaded lines when one touches them (kept with the lines read for).
   const formats = userFormats();
   const [dataBytes, setDataBytes] = useState<{ lines: Instruction[]; start: number; bytes: Uint8Array } | null>(null);
@@ -260,7 +263,12 @@ function Disassembly() {
 
   const labelKey = (a: number) => labelAddress(d, cpu.code_space, a);
   const targetName = (a: number) => { const near = labelNear(cpu.code_space, labelKey(a)); return near && labelText(near); };
-  const hintName = (a: number) => { const near = labelNear(cpu.code_space, labelKey(a), HINT_LABEL_REACH); return near ? labelText(near) : undefined; };
+  // Small values (counts, flags) are left as numbers although low memory holds them too.
+  const hintName = (a: number) => {
+    if (a < 0x10000) { return undefined; }
+    const near = labelNear(cpu.code_space, labelKey(a), HINT_LABEL_REACH);
+    return near ? labelText(near) : undefined;
+  };
   // Words that look like addresses, named as branch targets are. Small numbers (counts, flags, zero) are left alone
   // although low RAM holds them too.
   const pointerComment = (value: number) => (value >= 0x10000 && looksLikeAddress(value) ? `→ ${targetName(value) || pointerText(value)}` : '');
@@ -482,6 +490,7 @@ function Disassembly() {
             const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
             if (plain && e.key.toLowerCase() === 'x' && selected !== null) { e.preventDefault(); findReferences(selected); }
             if (plain && e.key.toLowerCase() === 'n' && selected !== null) { e.preventDefault(); void editLabel(selected); }
+            if (plain && e.key.toLowerCase() === 'e' && selected !== null) { e.preventDefault(); setEditAt(selected); }
             const kind = plain ? DATA_KINDS.find(k => k.key && k.key.toLowerCase() === e.key.toLowerCase()) : undefined;
             if (kind && selected !== null) { e.preventDefault(); formatAs(selected, kind.kind); }
             if (plain && ['a', 'c', 'u'].includes(e.key.toLowerCase()) && selected !== null) { e.preventDefault(); formatAs(selected, null); }
@@ -515,7 +524,7 @@ function Disassembly() {
               <div key={line.address}
                 className={`cd-row${current ? ' current' : ''}${selected === line.address ? ' selected' : ''}${mark ? ' breakpoint' : ''}${line.in_delay_slot ? ' delay' : ''}${isTarget ? ' branch-target' : ''}${onPath ? ' branch-path' : ''}${match ? ' search-match' : ''}${isCurrentMatch ? ' search-current' : ''}${watch ? ' watched' : ''}`}
                 onClick={() => setSelected(line.address)}
-                onDoubleClick={() => { if (hasTarget) { go(line.target!); } }}
+                onDoubleClick={() => setEditAt(line.address)}
                 onContextMenu={e => showContextMenu(e, [
                   { label: mark ? 'Remove Breakpoint' : 'Set Breakpoint', keybinding: 'F9', run: () => void toggleBreakpoint(cpu, line.address) },
                   { label: 'Run to Here', disabled: !p || !hasCapability('execution.run-to', cpu.id), run: () => void runTo(line.address) },
@@ -524,7 +533,8 @@ function Disassembly() {
                     ? { label: 'Remove Watch', run: () => void removeBreakpoint(watch.id) }
                     : { label: 'Add Watch', disabled: !hasCapability('breakpoints.memory', cpu.id), run: () => void addWatchpoint(cpu, cpu.code_space, line.address, size, 'ACCESS') },
                   null,
-                  { label: 'Go to Target Address', disabled: !hasTarget, run: () => go(line.target!) },
+                  { label: 'Edit…', keybinding: 'E', run: () => setEditAt(line.address) },
+                  { label: 'Go to Target Address', keybinding: 'Enter', disabled: !hasTarget, run: () => go(line.target!) },
                   { label: 'Find References', keybinding: 'X', run: () => findReferences(line.address) },
                   { label: label ? 'Rename Label…' : 'Add Label…', keybinding: 'N', run: () => void editLabel(line.address) },
                   { label: 'Add to Label Manager…', run: () => showLabelManager(line.address) },
@@ -563,6 +573,7 @@ function Disassembly() {
         </div>
         {showRegs && <RegisterPane cpu={cpu} />}
       </div>
+      {editAt !== null && <AddressEditor cpu={cpu} address={editAt} onClose={() => { setEditAt(null); if (top !== null) { void load(top); } host.current?.focus(); }} />}
       {showTools && <DebugTools key={cpu.id} cpu={cpu} refs={refs && { ...refs, range: searchRange(d, cpu.code_space, focus ?? refs.target) }} />}
     </div>
   );
