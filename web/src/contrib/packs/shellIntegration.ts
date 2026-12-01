@@ -2,6 +2,7 @@
 // (.cdps2, .cdn64 …) opens in Studio when double-clicked (server/src/shell). The file reaches the workbench tab
 // used last over a socket, or arrives as ?open=<path> when Studio had to be opened for it.
 
+import { connectWorkbench, onWorkbenchMessage } from '../../platform/workbenchSocket';
 import { effect, untracked } from '../../base/signals';
 import { getSetting, registerConfiguration, settingsLoaded } from '../../platform/configuration';
 import { consoles } from '../../platform/consoles';
@@ -52,24 +53,6 @@ function openRequested(path: string): void {
   });
 }
 
-/** Keeps a socket to the server for files opened from Windows, reconnecting if the server restarts. */
-function connect(): void {
-  const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/workbench`);
-  const focus = () => { if (socket.readyState === WebSocket.OPEN) { socket.send(JSON.stringify({ type: 'focus' })); } };
-  socket.onopen = () => { if (document.hasFocus()) { focus(); } };
-  socket.onmessage = e => {
-    try {
-      const m = JSON.parse(String(e.data)) as { type: string; path?: string };
-      if (m.type === 'open' && m.path) { openRequested(m.path); }
-    } catch { /* not ours */ }
-  };
-  window.addEventListener('focus', focus);
-  socket.onclose = () => {
-    window.removeEventListener('focus', focus);
-    setTimeout(connect, 3000);
-  };
-}
-
 export function activateShellIntegration(): void {
   registerConfiguration({
     id: 'shell', title: 'Windows', order: 16, properties: {
@@ -110,5 +93,6 @@ export function activateShellIntegration(): void {
     history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
     openRequested(requested);
   }
-  connect();
+  onWorkbenchMessage('open', m => { if (typeof m.path === 'string' && m.path) { openRequested(m.path); } });
+  connectWorkbench();
 }

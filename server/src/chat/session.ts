@@ -409,6 +409,13 @@ export async function deleteChat(id: string): Promise<void> {
   await rm(join(chatsDir(), `${id}.json`), { force: true });
 }
 
+/** The studio MCP server (mcp/studio.ts), which every chat gets once the server knows its port. */
+let studioServer: McpServer | null = null;
+
+export function setStudioServer(server: McpServer | null): void {
+  studioServer = server;
+}
+
 /** Parses and checks the options a panel sends with a message. */
 export function parseOptions(raw: unknown): ChatOptions {
   const o = (raw ?? {}) as Partial<ChatOptions>;
@@ -420,6 +427,7 @@ export function parseOptions(raw: unknown): ChatOptions {
       mcpServers[name] = { command: server.command, args: server.args };
     }
   }
+  if (studioServer) { mcpServers.studio = studioServer; }
   return {
     cwd: typeof o.cwd === 'string' ? o.cwd : null,
     auth: o.auth === 'apiKey' ? 'apiKey' : 'subscription',
