@@ -4241,12 +4241,31 @@ var OPTIONS = {
   "ps2.gs5": GS3_KEY,
   "ps2.ar2": [{ id: "ar2Seed", label: "Action Replay v2 seed", kind: "hex", default: 84935960, help: "Goes in the DEADFACE key code." }]
 };
+function rawWrite(space, address, bytes) {
+  if (space !== "ee-ram" && space !== "ee") {
+    return void 0;
+  }
+  const hex8 = (n) => (n >>> 0).toString(16).toUpperCase().padStart(8, "0");
+  const out = [];
+  for (let i = 0; i < bytes.length; ) {
+    const at = address + i & 33554431;
+    if (at % 4 === 0 && i + 4 <= bytes.length) {
+      out.push(`${hex8(536870912 | at)} ${hex8(bytes[i] | bytes[i + 1] << 8 | bytes[i + 2] << 16 | bytes[i + 3] << 24)}`);
+      i += 4;
+    } else {
+      out.push(`${hex8(at)} ${hex8(bytes[i])}`);
+      i += 1;
+    }
+  }
+  return out;
+}
 var PS2_CHEAT_FORMATS = PS2_FORMATS.map((f) => ({
   id: f.id,
   console: "ps2",
   name: f.name,
   description: f.description,
   raw: f.id === "ps2.raw",
+  write: f.id === "ps2.raw" ? rawWrite : void 0,
   options: OPTIONS[f.id],
   convert: (text, toId, values) => convertPs2Codes(text, f.id, toId, values),
   detect: (text) => detectPs2Format(text) === f.id ? 0.8 : 0

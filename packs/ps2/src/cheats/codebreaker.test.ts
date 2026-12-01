@@ -71,3 +71,12 @@ describe('CodeBreaker codes (cb2util\'s test lists, through the converter)', () 
     expect(new CodeBreaker().decrypt(0x201f6024, 0)).toEqual([0x201f6024, 0]);
   });
 });
+
+describe('raw writes for Memory Diff', () => {
+  it('writes whole words as 32-bit codes and loose bytes as 8-bit ones, EE memory only', async () => {
+    const { rawWrite } = await import('./formats');
+    expect(rawWrite('ee-ram', 0x0010_0000, new Uint8Array([0x78, 0x56, 0x34, 0x12]))).toEqual(['20100000 12345678']);
+    expect(rawWrite('ee', 0x8010_0003, new Uint8Array([0xaa, 1, 2, 3, 4]))).toEqual(['00100003 000000AA', '20100004 04030201']);
+    expect(rawWrite('iop-ram', 0, new Uint8Array(4))).toBeUndefined();
+  });
+});

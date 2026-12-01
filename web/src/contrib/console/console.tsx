@@ -27,6 +27,7 @@ import { followCheatLists } from './cheatLists';
 import { CheatsView } from './cheatsView';
 import { CONTROLLER, renderController, showController } from './controllerEditor';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
+import { MEMORY_DIFF, renderMemoryDiff, showMemoryDiff } from './memoryDiffEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
 import { activeWorkspace, restoreActiveWorkspace, workspaceConsole } from './consoleWorkspace';
 import { createWorkspace, saveWorkspaceSetup, startWorkspace } from './workspaceCommands';
@@ -195,7 +196,10 @@ export function activateConsole(): void {
   registerView({
     id: 'console.memoryMap', containerId: 'run', name: 'Memory Map', order: 3, collapsed: true,
     render: () => <MemoryMapView />,
-    actions: [{ command: 'console.showMemory', icon: 'database', title: 'Memory' }],
+    actions: [
+      { command: 'console.memoryDiff', icon: 'diff', title: 'Memory Diff' },
+      { command: 'console.showMemory', icon: 'database', title: 'Memory' },
+    ],
   });
   registerView({
     id: 'console.modules', containerId: 'run', name: 'Modules', order: 4, collapsed: true,
@@ -214,6 +218,7 @@ export function activateConsole(): void {
   registerEditorType({ typeId: CHEAT_MANAGER, render: renderCheatManager });
   registerEditorType({ typeId: CONTROLLER, render: renderController });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
+  registerEditorType({ typeId: MEMORY_DIFF, render: renderMemoryDiff });
   registerEditorType({ typeId: SETUP, render: renderSetup });
   registerEditorType({ typeId: WORKSPACE_EDITOR, render: renderWorkspace });
   registerFileEditor({ id: 'console.workspace', matches: path => workspaceConsole(path) !== undefined, input: workspaceInput });
@@ -288,6 +293,7 @@ export function activateConsole(): void {
   });
   registerCommand({ id: 'console.showDisassembly', title: 'Show Disassembly', category: 'Run', run: () => showDisassembly() });
   registerCommand({ id: 'console.showMemory', title: 'Show Memory', category: 'Run', run: () => showMemory() });
+  registerCommand({ id: 'console.memoryDiff', title: 'Memory Diff', category: 'Run', run: () => showMemoryDiff() });
   registerCommand({
     id: 'console.accessTrace', title: 'Trace Memory Accesses', category: 'Run', enabled: () => hasCapability('trace.access'),
     run: () => showAccessTrace(),

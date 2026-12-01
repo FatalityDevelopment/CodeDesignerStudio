@@ -28,12 +28,34 @@ const OPTIONS: Record<string, CheatOption[]> = {
   'ps2.ar2': [{ id: 'ar2Seed', label: 'Action Replay v2 seed', kind: 'hex', default: 0x05100518, help: 'Goes in the DEADFACE key code.' }],
 };
 
+/**
+ * Raw codes writing bytes to EE memory: a 32-bit write (2aaaaaaa vvvvvvvv) for each whole aligned word, 8-bit writes
+ * (0aaaaaaa 000000vv) for the bytes around them. Other memory (IOP RAM) cannot be written by codes.
+ */
+export function rawWrite(space: string, address: number, bytes: Uint8Array): string[] | undefined {
+  if (space !== 'ee-ram' && space !== 'ee') { return undefined; }
+  const hex8 = (n: number) => (n >>> 0).toString(16).toUpperCase().padStart(8, '0');
+  const out: string[] = [];
+  for (let i = 0; i < bytes.length;) {
+    const at = (address + i) & 0x01ff_ffff;
+    if (at % 4 === 0 && i + 4 <= bytes.length) {
+      out.push(`${hex8(0x2000_0000 | at)} ${hex8(bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24))}`);
+      i += 4;
+    } else {
+      out.push(`${hex8(at)} ${hex8(bytes[i])}`);
+      i += 1;
+    }
+  }
+  return out;
+}
+
 export const PS2_CHEAT_FORMATS: CheatFormat[] = PS2_FORMATS.map(f => ({
   id: f.id,
   console: 'ps2',
   name: f.name,
   description: f.description,
   raw: f.id === 'ps2.raw',
+  write: f.id === 'ps2.raw' ? rawWrite : undefined,
   options: OPTIONS[f.id],
   convert: (text, toId, values) => convertPs2Codes(text, f.id, toId, values as ConvertOptions),
   detect: text => (detectPs2Format(text) === f.id ? 0.8 : 0),

@@ -497,3 +497,32 @@ select.cd-tool { padding: 0 4px; }
 .ctl-candidate.selected { background: var(--vscode-list-activeSelectionBackground, #04395e); }
 .ctl-body-codes { width: 100%; min-height: 70px; resize: vertical; font-family: var(--vscode-editor-font-family); font-size: 12px; }
 .ctl-code { min-height: 24px; max-height: 160px; padding: 6px; border-radius: 3px; background: rgba(0, 0, 0, 0.25); }
+
+/* Memory Diff: the sides and Compare, a summary, then hunks of changed words (A red, B green), as a code diff. */
+.mdiff { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
+.mdiff-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--vscode-widget-border, #ffffff1a); }
+.mdiff-toolbar .spacer, .mdiff-summary .spacer, .mdiff-hunk-head .spacer { flex: 1; }
+.mdiff-side { display: flex; align-items: center; gap: 4px; }
+.mdiff-side-label { font-weight: 600; color: var(--vscode-descriptionForeground); }
+.mdiff-side .select { max-width: 260px; }
+.mdiff-status { padding: 6px 12px; }
+.mdiff-empty { padding: 16px 12px; line-height: 1.5; }
+.mdiff-summary { display: flex; align-items: center; gap: 12px; padding: 6px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--vscode-widget-border, #ffffff1a); }
+.mdiff-filter { width: 220px; }
+.mdiff-check { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mdiff-hunks { flex: 1; overflow: auto; padding: 8px 12px 16px; }
+.mdiff-hunk { border: 1px solid var(--vscode-widget-border, #ffffff1a); border-radius: 4px; margin-bottom: 8px; overflow: hidden; }
+.mdiff-hunk-head { display: flex; align-items: center; gap: 10px; padding: 3px 8px; background: var(--vscode-diffEditor-unchangedRegionBackground, #ffffff0a); font-size: 12px; }
+.mdiff-at { font-family: var(--vscode-editor-font-family); color: var(--vscode-textLink-foreground); }
+.mdiff-words { border-collapse: collapse; font-family: var(--vscode-editor-font-family); font-size: 12px; }
+.mdiff-words td { padding: 1px 8px; white-space: nowrap; }
+.mdiff-addr { color: var(--vscode-editorLineNumber-foreground); }
+.mdiff-a { background: var(--vscode-diffEditor-removedLineBackground, #ff000018); }
+.mdiff-b { background: var(--vscode-diffEditor-insertedLineBackground, #9bb95522); }
+.mdiff-del { background: var(--vscode-diffEditor-removedTextBackground, #ff000040); }
+.mdiff-add { background: var(--vscode-diffEditor-insertedTextBackground, #9ccc2c40); }
+.mdiff-delta { min-width: 90px; }
+.mdiff-asm code { white-space: pre; }
+.mdiff-asm-a { color: var(--vscode-gitDecoration-deletedResourceForeground, #c74e39); }
+.mdiff-asm-b { color: var(--vscode-gitDecoration-addedResourceForeground, #81b88b); }
+.mdiff-more { margin-top: 4px; }
