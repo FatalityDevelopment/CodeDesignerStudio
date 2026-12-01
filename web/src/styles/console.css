@@ -115,6 +115,7 @@ select.cd-tool { padding: 0 4px; }
 .dis-punct { color: #8b949e; }
 .dis-name { color: #d4d4d4; }
 .dis-c-address { color: #d4d4d4; }
+.dis-c-label { color: #4ec9b0; }
 .dis-c-value { color: #6a9955; }
 .dis-c-offset { color: #a8afb8; }
 .dis-c-string { color: #9cdcfe; }

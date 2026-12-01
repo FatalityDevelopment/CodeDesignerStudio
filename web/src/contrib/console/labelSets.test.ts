@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { indexLabels, parseFormats, serializeFormats, setFileName } from './labelSets';
+import type { LabelSetData } from './labelModel';
+
+describe('label sets', () => {
+  it('index a set: root labels only, hidden ones left out, functions named FNC_', () => {
+    const set: LabelSetData = {
+      setName: 'SOCOM2_r0004', isBuiltIn: false, isSystem: false, entries: [
+        { address: '0x001A2110', name: 'GsVsyncWait', type: 'Function', comment: 'Polls GS_CSR' },
+        { address: '0x0044D648', name: 'PlayerPtr', type: 'Pointer' },
+        { address: '0x0044D648:+0x0014', parentAddress: '0x0044D648', offset: 20, name: 'Name' },
+        { address: '0x00300000', name: 'secret', hidden: true },
+      ],
+    };
+    expect(indexLabels(set).map(l => [l.address, l.name, l.kind, l.detail])).toEqual([
+      [0x1a2110, 'FNC_GsVsyncWait', 'function', 'Polls GS_CSR'],
+      [0x44d648, 'PlayerPtr', 'data', 'SOCOM2_r0004'],
+    ]);
+  });
+
+  it('keep data formats one a line in address order, and read them back', () => {
+    const text = serializeFormats([
+      { space: 'ee', address: 0x200, length: 8, kind: 'dword' },
+      { space: 'ee', address: 0x100, length: 4, kind: 'word' },
+    ], 'SCUS-97275');
+    expect(text).toContain('"formats": [\n    {"space":"ee","address":"0x00000100","length":4,"kind":"word"},');
+    expect(parseFormats(text)).toEqual([
+      { space: 'ee', address: 0x100, length: 4, kind: 'word' },
+      { space: 'ee', address: 0x200, length: 8, kind: 'dword' },
+    ]);
+    expect(parseFormats(JSON.stringify({ formats: [{ space: 'ee', address: '0x10', length: 4, kind: 'int' }] }))).toEqual([]);
+    expect(serializeFormats([], 'X')).toBe('{\n  "game": "X",\n  "formats": []\n}\n');
+  });
+
+  it('name set files safely', () => {
+    expect(setFileName('SOCOM2_r0004')).toBe('SOCOM2_r0004.json');
+    expect(setFileName('IOP: cdvdman')).toBe('IOP_ cdvdman.json');
+    expect(setFileName('  ')).toBe('user.json');
+  });
+});
