@@ -21,6 +21,7 @@ import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
 import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
 import { ACCESS_TRACE, renderAccessTrace, showAccessTrace } from './accessTraceEditor';
+import { LABEL_MANAGER, renderLabelManager, showLabelManager } from './labelManager';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
 import { activeWorkspace, restoreActiveWorkspace, workspaceConsole } from './consoleWorkspace';
@@ -199,6 +200,7 @@ export function activateConsole(): void {
   registerEditorType({ typeId: GAME_VIEW, render: renderGameView });
   registerEditorType({ typeId: DISASSEMBLY, render: renderDisassembly });
   registerEditorType({ typeId: ACCESS_TRACE, render: renderAccessTrace });
+  registerEditorType({ typeId: LABEL_MANAGER, render: renderLabelManager });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
   registerEditorType({ typeId: SETUP, render: renderSetup });
   registerEditorType({ typeId: WORKSPACE_EDITOR, render: renderWorkspace });
@@ -244,6 +246,7 @@ export function activateConsole(): void {
       });
     },
   });
+  registerCommand({ id: 'console.labelManager', title: 'Label Manager', category: 'Run', run: () => showLabelManager() });
   registerCommand({ id: 'console.refreshSymbols', title: 'Refresh Symbols', category: 'Run', enabled: () => hasCapability('symbols'), run: () => refreshSymbols() });
   registerCommand({ id: 'console.stop', title: 'Stop Emulator', category: 'Run', enabled: () => status().state !== 'idle', run: () => guarded('Stop', stop) });
   registerCommand({ id: 'console.pause', title: 'Pause', category: 'Run', enabled: () => status().state === 'connected' && !paused(), run: () => guarded('Pause', () => cdp('Execution', 'Pause')) });
