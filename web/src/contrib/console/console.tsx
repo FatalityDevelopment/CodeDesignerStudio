@@ -28,6 +28,7 @@ import { CheatsView } from './cheatsView';
 import { CONTROLLER, renderController, showController } from './controllerEditor';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
 import { MEMORY_DIFF, renderMemoryDiff, showMemoryDiff } from './memoryDiffEditor';
+import { renderScanner, SCANNER, showScanner } from './scannerEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
 import { activeWorkspace, restoreActiveWorkspace, workspaceConsole } from './consoleWorkspace';
 import { createWorkspace, saveWorkspaceSetup, startWorkspace } from './workspaceCommands';
@@ -208,7 +209,10 @@ export function activateConsole(): void {
   });  registerView({
     id: 'console.cheats', containerId: 'run', name: 'Cheats', order: 5,
     render: () => <CheatsView />,
-    actions: [{ command: 'console.cheatManager', icon: 'sparkle', title: 'Cheat Manager' }],
+    actions: [
+      { command: 'console.scanner', icon: 'search', title: 'Cheat Scanner' },
+      { command: 'console.cheatManager', icon: 'sparkle', title: 'Cheat Manager' },
+    ],
   });
 
   registerEditorType({ typeId: GAME_VIEW, render: renderGameView });
@@ -219,6 +223,7 @@ export function activateConsole(): void {
   registerEditorType({ typeId: CONTROLLER, render: renderController });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
   registerEditorType({ typeId: MEMORY_DIFF, render: renderMemoryDiff });
+  registerEditorType({ typeId: SCANNER, render: renderScanner });
   registerEditorType({ typeId: SETUP, render: renderSetup });
   registerEditorType({ typeId: WORKSPACE_EDITOR, render: renderWorkspace });
   registerFileEditor({ id: 'console.workspace', matches: path => workspaceConsole(path) !== undefined, input: workspaceInput });
@@ -294,6 +299,7 @@ export function activateConsole(): void {
   registerCommand({ id: 'console.showDisassembly', title: 'Show Disassembly', category: 'Run', run: () => showDisassembly() });
   registerCommand({ id: 'console.showMemory', title: 'Show Memory', category: 'Run', run: () => showMemory() });
   registerCommand({ id: 'console.memoryDiff', title: 'Memory Diff', category: 'Run', run: () => showMemoryDiff() });
+  registerCommand({ id: 'console.scanner', title: 'Cheat Scanner', category: 'Run', run: () => showScanner() });
   registerCommand({
     id: 'console.accessTrace', title: 'Trace Memory Accesses', category: 'Run', enabled: () => hasCapability('trace.access'),
     run: () => showAccessTrace(),
