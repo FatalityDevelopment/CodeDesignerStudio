@@ -7,6 +7,8 @@
 //   GET  /api/fs/stat?path=               {type, size, mtime}
 //   GET  /api/fs/list?path=               a folder's entries, folders first
 //   GET  /api/fs/read?path=               the bytes (X-Mtime header)
+//   GET  /api/fs/read?path=&offset=&length=  bytes from offset (up to 64 MiB; fewer at the end), for disk images
+//                                         of any size (X-Size header: the whole file's)
 //   PUT  /api/fs/write?path=&create=&overwrite=   body = bytes → {mtime}
 //   POST /api/fs/mkdir?path=
 //   POST /api/fs/rename?from=&to=&overwrite=
@@ -16,7 +18,7 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -26,6 +28,27 @@ import type { WebSocket } from 'ws';
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 export const MAX_LISTED_FILES = 50_000;
 export const DEFAULT_EXCLUDES = ['.git', 'node_modules', 'target', 'dist', 'bin', 'obj', '.vs'];
+
+/** Reads up to `length` bytes of a file from `offset` (fewer past its end). */
+export async function readRange(path: string, offset: number, length: number): Promise<Buffer> {
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+    throw new HttpError(400, 'offset and length are whole numbers of bytes');
+  }
+  if (length > MAX_FILE_BYTES) { throw new HttpError(413, 'Ranges over 64 MiB are not read at once'); }
+  const file = await open(path, 'r');
+  try {
+    const buf = Buffer.alloc(length);
+    let got = 0;
+    while (got < length) {
+      const { bytesRead } = await file.read(buf, got, length - got, offset + got);
+      if (!bytesRead) { break; }
+      got += bytesRead;
+    }
+    return buf.subarray(0, got);
+  } finally {
+    await file.close();
+  }
+}
 
 export class HttpError extends Error {
   readonly status: number;
@@ -213,6 +236,15 @@ export async function handleFiles(req: IncomingMessage, res: ServerResponse, url
         const path = requirePath(q.get('path'));
         const s = await stat(path);
         if (s.isDirectory()) { throw new HttpError(400, `${path} is a folder`); }
+        if (q.has('offset') || q.has('length')) {
+          const bytes = await readRange(path, Number(q.get('offset') ?? 0), Number(q.get('length') ?? 0));
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
+            'X-Mtime': String(s.mtimeMs), 'X-Size': String(s.size),
+          });
+          res.end(bytes);
+          return true;
+        }
         if (s.size > MAX_FILE_BYTES) { throw new HttpError(413, `${basename(path)} is ${(s.size / 1024 / 1024).toFixed(0)} MiB; files over 64 MiB are not opened`); }
         const ext = path.split('.').pop()?.toLowerCase() ?? '';
         res.writeHead(200, {
