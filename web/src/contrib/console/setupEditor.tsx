@@ -235,6 +235,8 @@ function StorageTab() {
     return <p className="setup-empty">This emulator reports no memory cards, hard disks or other save media.</p>;
   }
   const after = () => refreshDescription();
+  /** A format kept as a folder rather than a file (PCSX2's folder memory cards). */
+  const folderFormat = (slot: StorageSlot) => slot.formats.find(f => f.extensions.length === 0 && f.id === 'folder');
   const fileFilters = (slot: StorageSlot) => {
     const exts = [...new Set(slot.formats.flatMap(f => f.extensions.map(e => e.replace(/^\./, ''))))];
     return exts.length ? [{ label: slot.formats.map(f => f.name).join(', '), extensions: exts }] : undefined;
@@ -248,10 +250,10 @@ function StorageTab() {
             <h2>{slot.name}</h2>
             <span className="muted">{slot.hot_swap ? 'can be swapped while playing' : 'swap while stopped'}</span>
           </header>
-          <p>{slot.current ? <><Codicon name="file" /> <code>{slot.current.path || '(a card without a file)'}</code> <span className="muted">· {(slot.current.size / 2 ** 20).toFixed(1)} MiB</span></> : <span className="muted">Empty</span>}</p>
+          <p>{slot.current ? <><Codicon name={slot.formats.find(f => f.id === slot.current!.format)?.extensions.length === 0 ? 'folder' : 'file'} /> <code>{slot.current.path || '(a card without a file)'}</code> <span className="muted">· {(slot.current.size / 2 ** 20).toFixed(1)} MiB</span></> : <span className="muted">Empty</span>}</p>
           <div className="account-buttons">
             <button className="button" onClick={async () => {
-              const format = slot.formats[0];
+              const format = slot.formats.find(f => f.extensions.length) ?? slot.formats[0];
               const path = await showFileDialog({ title: `New ${format?.name ?? 'medium'}`, save: true, filters: fileFilters(slot), key: `storage:${slot.kind}` });
               if (path && await run('New', () => cdp('Storage', 'Create', { slot: slot.id, format: format?.id ?? '', size: format?.sizes[0] ?? 0, path, insert: true }))) { await after(); }
             }}><Codicon name="new-file" /> New…</button>
@@ -259,6 +261,19 @@ function StorageTab() {
               const path = await showFileDialog({ title: `Insert into ${slot.name}`, filters: fileFilters(slot), key: `storage:${slot.kind}` });
               if (path && await run('Insert', () => cdp('Storage', 'Insert', { slot: slot.id, path }))) { await after(); }
             }}><Codicon name="folder-opened" /> Insert…</button>
+            {folderFormat(slot) && (
+              <>
+                <button className="button secondary" title={`A folder of saves (${folderFormat(slot)!.name})`} onClick={async () => {
+                  const format = folderFormat(slot)!;
+                  const path = await showFileDialog({ title: `New ${format.name}: name the folder`, save: true, key: `storage:${slot.kind}:folder` });
+                  if (path && await run('New Folder', () => cdp('Storage', 'Create', { slot: slot.id, format: format.id, size: format.sizes[0] ?? 0, path, insert: true }))) { await after(); }
+                }}><Codicon name="new-folder" /> New Folder…</button>
+                <button className="button secondary" onClick={async () => {
+                  const path = await showFileDialog({ title: `Insert a folder into ${slot.name}`, folders: true, key: `storage:${slot.kind}:folder` });
+                  if (path && await run('Insert', () => cdp('Storage', 'Insert', { slot: slot.id, path, format: folderFormat(slot)!.id }))) { await after(); }
+                }}><Codicon name="folder" /> Insert Folder…</button>
+              </>
+            )}
             <button className="button secondary" disabled={!slot.current} onClick={async () => { if (await run('Eject', () => cdp('Storage', 'Eject', { slot: slot.id }))) { await after(); } }}>
               <Codicon name="debug-disconnect" /> Eject
             </button>

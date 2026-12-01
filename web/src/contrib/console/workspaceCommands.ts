@@ -152,7 +152,9 @@ async function applyMedia(path: string, workspace: ConsoleWorkspace): Promise<vo
     try {
       if (await exists(file)) { await cdp('Storage', 'Insert', { slot: slotId, path: file }); }
       else {
-        const format = slot.formats[0];
+        // A file format its name ends in; else a folder (PCSX2's folder cards) when the slot takes them.
+        const format = slot.formats.find(f => f.extensions.some(e => file.toLowerCase().endsWith(e.toLowerCase())))
+          ?? slot.formats.find(f => !f.extensions.length) ?? slot.formats[0];
         await cdp('Storage', 'Create', { slot: slotId, path: file, format: format?.id ?? '', size: format?.sizes[0] ?? 0, insert: true });
         info(`Created ${stored} for ${slot.name}.`);
       }

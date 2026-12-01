@@ -75,6 +75,8 @@ debugger and its memory regions.
     In the Game view the keyboard plays port 1, and gamepad n plays port n.
   - **Memory Cards & Storage:** each slot's medium, with New (a fresh card), Insert, Eject and Save Now, swappable
     while playing. Ejecting saves a card to its own file, and Stop saves every card before ending the emulator.
+    Where the emulator keeps cards as folders (Ps2Emulator, as PCSX2's folder cards), New Folder… and Insert
+    Folder… use a folder of saves instead; a workspace's card without a file extension is created as one.
   - **Accessories** (expansion paks and add-ons) and **Settings** (the emulator's settings form) for emulators
     that report them.
 - **Consoles (console packs):** each console comes from a pack (`packs/<id>/console.json`, see
