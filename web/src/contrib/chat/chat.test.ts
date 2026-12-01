@@ -48,13 +48,13 @@ describe('restore points', () => {
 });
 
 describe('messages with context', () => {
-  it('name attached files and quote selections in a fence', () => {
+  it('name attached files and quote selections in a fence (images go as images, not named)', () => {
     expect(composeMessage('hi', [])).toBe('hi');
     const text = composeMessage('Fix it', [
       { kind: 'file', path: '/p/a.ts', label: 'a.ts' },
       { kind: 'image', path: '/shots/1.png', label: 'Pasted image' },
       { kind: 'selection', path: '/p/b.ts', label: 'b.ts:2-3', lines: [2, 3], text: 'x\n```\ny', language: 'typescript' },
     ]);
-    expect(text).toBe('Fix it\n\nAttached (read these): /p/a.ts, /shots/1.png\n\nSelected in /p/b.ts (lines 2-3):\n````typescript\nx\n```\ny\n````');
+    expect(text).toBe('Fix it\n\nAttached (read these): /p/a.ts\n\nSelected in /p/b.ts (lines 2-3):\n````typescript\nx\n```\ny\n````');
   });
 });

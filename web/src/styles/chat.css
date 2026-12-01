@@ -228,3 +228,43 @@ button.chat-result:hover { color: var(--vscode-foreground); text-decoration: und
 .claude-account-head { display: flex; align-items: center; gap: 6px; }
 .claude-account-head .spacer { flex: 1; }
 .claude-account-status { margin: 4px 0 6px; }
+
+/* Images: tool results' (screenshots) and the user's; each opens full size in the lightbox. */
+.chat-images { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px 22px; }
+.chat-images.in-bubble { margin: 6px 0 0; }
+.chat-image { padding: 0; border: 1px solid var(--vscode-widget-border); border-radius: 4px; background: #0003; cursor: zoom-in; overflow: hidden; line-height: 0; }
+.chat-image img { display: block; max-width: 280px; max-height: 200px; object-fit: contain; }
+.chat-image:hover { border-color: var(--vscode-focusBorder); }
+.chat-lightbox { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.82); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+.chat-lightbox img { max-width: 94vw; max-height: 88vh; object-fit: contain; image-rendering: auto; box-shadow: 0 6px 30px #000a; cursor: default; }
+.chat-lightbox-bar { position: absolute; top: 12px; right: 12px; display: flex; gap: 4px; background: #000a; border-radius: 6px; padding: 2px; }
+.chat-lightbox-bar .action { color: #fff; }
+.chat-image-chip { padding: 2px; gap: 2px; }
+.chat-image-chip img { height: 34px; max-width: 64px; object-fit: cover; border-radius: 2px; }
+.chat-input-box.dropping { border-color: var(--vscode-focusBorder); outline: 2px dashed var(--vscode-focusBorder); outline-offset: -4px; }
+
+/* A message waiting for the turn to end. */
+.chat-user-bubble.queued { opacity: 0.75; border-style: dashed; }
+.chat-queued { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--vscode-descriptionForeground); margin-bottom: 4px; }
+
+/* Claude's questions (AskUserQuestion). */
+.chat-question { border: 1px solid var(--vscode-focusBorder); border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 12px; }
+.chat-question.allowed, .chat-question.denied { border-color: var(--vscode-widget-border); gap: 4px; padding: 6px 10px; }
+.chat-question-header { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); margin-bottom: 4px; }
+.chat-question-text { font-weight: 600; margin-bottom: 6px; }
+.chat-question-options { display: flex; flex-direction: column; gap: 3px; }
+.chat-question-option { display: flex; align-items: flex-start; gap: 8px; text-align: left; padding: 6px 8px; border: 1px solid var(--vscode-widget-border); border-radius: 4px; background: transparent; color: var(--vscode-foreground); cursor: pointer; }
+.chat-question-option:hover { background: var(--vscode-list-hoverBackground); }
+.chat-question-option.on { border-color: var(--vscode-focusBorder); background: var(--vscode-list-inactiveSelectionBackground); }
+.chat-question-option .codicon { margin-top: 2px; flex: none; }
+.chat-question-label { font-weight: 500; }
+.chat-question-other { margin-top: 4px; width: 100%; box-sizing: border-box; }
+.chat-question-done { font-size: 12px; }
+
+/* A finished plan (ExitPlanMode). */
+.chat-plan { border: 1px solid var(--vscode-focusBorder); border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.chat-plan.allowed, .chat-plan.denied { border-color: var(--vscode-widget-border); }
+.chat-plan-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.chat-plan-body { max-height: 420px; overflow: auto; border-left: 2px solid var(--vscode-widget-border); padding-left: 10px; }
+.chat-plan-feedback { display: flex; gap: 6px; }
+.chat-plan-feedback .input { flex: 1; min-width: 0; }

@@ -17,13 +17,16 @@
 //   GET  /api/chats                          saved chats, newest first
 //   POST /api/chats/delete?id=
 //   WS   /api/chat?id=                       one chat: snapshot, then items and state as they change;
-//                                            {type:'send', text, options} / {type:'interrupt'} /
-//                                            {type:'answer', id, decision} / {type:'keep'|'undo', turn, path?} /
-//                                            {type:'restore', id}
+//                                            {type:'send', text, options, images?} (queued while busy) /
+//                                            {type:'unqueue', id} / {type:'interrupt'} /
+//                                            {type:'answer', id, decision, answers?, mode?, message?} /
+//                                            {type:'keep'|'undo', turn, path?} / {type:'restore', id}
+//   GET  /api/chat/image?name=               an image of a chat (a tool result's, or one sent; images.ts)
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { imagesDir, isImageName, mediaTypeOf } from './images.ts';
 import { join } from 'node:path';
 import { userDataDir } from '../files.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -219,6 +222,15 @@ export async function handleChatRoutes(req: IncomingMessage, res: ServerResponse
         json(res, 200, { path });
         return true;
       }
+      case 'GET /api/chat/image': {
+        const name = url.searchParams.get('name');
+        if (!isImageName(name)) { json(res, 400, { error: 'bad image name' }); return true; }
+        try {
+          const body = await readFile(join(imagesDir(), name));
+          res.writeHead(200, { 'Content-Type': mediaTypeOf(name), 'Cache-Control': 'private, max-age=31536000, immutable' }).end(body);
+        } catch { json(res, 404, { error: 'This image is no longer kept.' }); }
+        return true;
+      }
       case 'GET /api/chat/original': {
         const q = url.searchParams;
         const id = q.get('id');
@@ -260,10 +272,16 @@ export async function attachChat(socket: WebSocket, id: string | null): Promise<
   const session = await chatSession(id);
   session.attach(socket);
   socket.on('message', raw => {
-    let message: { type?: string; text?: unknown; options?: unknown; id?: unknown; decision?: unknown; turn?: unknown; path?: unknown };
+    let message: {
+      type?: string; text?: unknown; options?: unknown; id?: unknown; decision?: unknown; turn?: unknown; path?: unknown;
+      images?: unknown; answers?: unknown; mode?: unknown; message?: unknown;
+    };
     try { message = JSON.parse(String(raw)); } catch { return; }
     if (message.type === 'send' && typeof message.text === 'string' && message.text.trim()) {
-      void session.send(message.text, parseOptions(message.options));
+      const images = Array.isArray(message.images) ? message.images.filter((p): p is string => typeof p === 'string') : [];
+      void session.send(message.text, parseOptions(message.options), images);
+    } else if (message.type === 'unqueue' && typeof message.id === 'string') {
+      session.unqueue(message.id);
     } else if ((message.type === 'keep' || message.type === 'undo') && typeof message.turn === 'number') {
       const path = typeof message.path === 'string' ? message.path : null;
       void (message.type === 'keep' ? session.keep(message.turn, path) : session.undo(message.turn, path));
@@ -273,7 +291,13 @@ export async function attachChat(socket: WebSocket, id: string | null): Promise<
       session.interrupt();
     } else if (message.type === 'answer' && typeof message.id === 'string'
       && (message.decision === 'allow' || message.decision === 'always' || message.decision === 'deny')) {
-      session.answer(message.id, message.decision);
+      const answers = message.answers && typeof message.answers === 'object' && !Array.isArray(message.answers)
+        ? Object.fromEntries(Object.entries(message.answers as Record<string, unknown>).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k.slice(0, 2000), String(v).slice(0, 4000)]))
+        : undefined;
+      session.answer(message.id, message.decision, {
+        answers, mode: typeof message.mode === 'string' ? message.mode : undefined,
+        message: typeof message.message === 'string' ? message.message.slice(0, 4000) : undefined,
+      });
     }
   });
 }
