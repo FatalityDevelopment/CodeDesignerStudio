@@ -38,8 +38,14 @@ debugger and its memory regions.
   message offers Restore, which puts every file Claude changed since then back as it was.
 - **In the chat:** Claude's plan (TodoWrite) as a checklist, its thinking (collapsed), hook runs, time and tokens
   per turn; code blocks have Copy, Insert at Cursor and Run in Terminal. Add Context attaches workspace files, the
-  selection or the current file; pasted images are attached too. The tools picker turns tools (built-in and
-  each MCP server's) off for new messages (`chat.disabledTools`).
+  selection or the current file. The tools picker turns tools (built-in and each MCP server's) off for new
+  messages (`chat.disabledTools`).
+- **As Claude Code does:** images pasted or dropped on the input go to Claude as images and show in your
+  message; images in tool results (an emulator screenshot, a picture Claude reads) show in the tool's card, and
+  any image opens full size (copy or save it there). A message sent while Claude works waits in a queue and goes
+  when the turn ends (Cancel takes it back); Esc stops Claude. Claude's questions (AskUserQuestion) come as
+  choices to pick, or answer in your own words; a plan finished in plan mode shows with Approve, Approve and
+  Accept Edits (both leave plan mode), or Keep Planning with what to change.
 - **Token usage:** the chat header and status bar show how full the context is (warning from 75%); each turn
   shows tokens in (and how much came from cache), out and the context after it; each tool card shows about how
   many tokens its result added. Token Usage (the chat's dashboard button) breaks the context down as Claude

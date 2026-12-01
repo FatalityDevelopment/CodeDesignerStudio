@@ -7,13 +7,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import type { WebSocket } from 'ws';
 import { userDataDir } from '../files.ts';
 import { anthropicKey } from './accounts.ts';
 import { configDirFor } from './claudeAccounts.ts';
 import { findClaudeCli } from './claudeCli.ts';
 import { Transcript, type ChatItem } from './transcript.ts';
+import { IMAGE_TYPES, storeImage } from './images.ts';
 import { EDIT_TOOLS, EditTracker, editedPath } from './edits.ts';
 import { parseContextUsage, parseUsage, type ContextUsage, type SessionUsage } from './usage.ts';
 
@@ -90,6 +91,8 @@ export class ChatSession {
   /** Our control requests waiting for Claude Code's answer. */
   private readonly waiting = new Map<string, { resolve: (answer: Record<string, any>) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   readonly edits = new EditTracker();
+  /** Messages sent while a turn ran, waiting for it to end (Claude Code's queued messages). */
+  private readonly queue: Array<{ itemId: string; text: string; images: Array<{ mediaType: string; data: string }>; options: ChatOptions }> = [];
   private cwd: string | null = null;
 
   constructor(id: string, saved?: Saved) {
@@ -97,7 +100,7 @@ export class ChatSession {
     this.title = saved?.title ?? 'New Chat';
     this.created = saved?.created ?? Date.now();
     this.updated = saved?.updated ?? this.created;
-    this.transcript = new Transcript(saved?.items ?? []);
+    this.transcript = new Transcript(saved?.items ?? [], storeImage);
     this.transcript.sessionId = saved?.sessionId ?? null;
     this.account = saved?.account ?? null;
   }
@@ -204,6 +207,9 @@ export class ChatSession {
         const detail = this.stderr.trim().split('\n').slice(-3).join('\n');
         this.notice('error', `Claude Code stopped (exit code ${code}).${detail ? `\n${detail}` : ''}`);
         this.setBusy(false);
+        // Messages waiting for the turn go now (Claude Code starts again for them).
+        const next = this.queue.shift();
+        if (next) { void this.deliver(next); }
       }
     });
     // A PreToolUse hook on file edits saves each file before Claude changes it, for review and checkpoints.
@@ -237,6 +243,8 @@ export class ChatSession {
       this.updated = Date.now();
       this.setBusy(false);
       void this.save();
+      const next = this.queue.shift();
+      if (next) { void this.deliver(next); }
     }
   }
 
@@ -336,30 +344,88 @@ export class ChatSession {
     return this.edits.find(turn, path)?.original;
   }
 
-  /** The user's answer to an approval request. */
-  answer(requestId: string, decision: 'allow' | 'always' | 'deny'): void {
+  /**
+   * The user's answer to an approval request. A question (AskUserQuestion) is answered with `answers` (question →
+   * the chosen labels, or what the user wrote); an approved plan (ExitPlanMode) may move the session to `mode`; a
+   * denial may say why (`message`: what to do instead).
+   */
+  answer(requestId: string, decision: 'allow' | 'always' | 'deny', extra: { answers?: Record<string, string>; mode?: string; message?: string } = {}): void {
     const item = this.transcript.get(requestId);
     if (item?.kind !== 'permission' || item.status !== 'pending') { return; }
     if (decision === 'deny') {
-      this.respond(requestId, { behavior: 'deny', message: 'The user declined this action.' });
+      const message = extra.message?.trim()
+        ? `The user declined this and said: ${extra.message.trim()}`
+        : item.toolName === 'ExitPlanMode' ? 'The user wants to keep planning. Ask what to change, or refine the plan.' : 'The user declined this action.';
+      this.respond(requestId, { behavior: 'deny', message });
     } else {
       if (decision === 'always') { this.alwaysAllow.add(permissionKey(item.toolName, item.input)); }
-      this.respond(requestId, { behavior: 'allow', updatedInput: item.input });
+      const input = item.toolName === 'AskUserQuestion' && extra.answers
+        ? { ...(item.input as object), answers: extra.answers }
+        : item.input;
+      const modes = ['default', 'acceptEdits', 'auto', 'bypassPermissions'];
+      this.respond(requestId, {
+        behavior: 'allow', updatedInput: input,
+        ...(item.toolName === 'ExitPlanMode' && extra.mode && modes.includes(extra.mode)
+          ? { updatedPermissions: [{ type: 'setMode', mode: extra.mode, destination: 'session' }] } : {}),
+      });
     }
-    this.emit([this.transcript.upsert({ ...item, status: decision === 'deny' ? 'denied' : 'allowed' })]);
+    this.emit([this.transcript.upsert({
+      ...item, status: decision === 'deny' ? 'denied' : 'allowed',
+      ...(extra.answers ? { answers: extra.answers } : {}),
+    })]);
   }
 
-  async send(text: string, options: ChatOptions): Promise<void> {
-    if (this.busy) { return; }
+  /**
+   * Sends a message, with images (files the panel uploaded) sent as images, as Claude Code sends pasted ones. While a
+   * turn runs the message waits in a queue and goes when it ends.
+   */
+  async send(text: string, options: ChatOptions, imagePaths: string[] = []): Promise<void> {
     if (this.title === 'New Chat') {
       this.title = text.replace(/\s+/g, ' ').trim().slice(0, 60) || 'New Chat';
     }
-    const userItem = this.transcript.upsert({ kind: 'user', id: this.transcript.nextId('user'), text });
-    this.edits.startTurn(userItem.id);
+    const images = await readAttachments(imagePaths);
+    const names = images.map(i => storeImage(i.mediaType, i.data)).filter((n): n is string => !!n);
+    const queued = this.busy || this.queue.length > 0;
+    const userItem = this.transcript.upsert({
+      kind: 'user', id: this.transcript.nextId('user'), text, ...(names.length ? { images: names } : {}), ...(queued ? { queued: true } : {}),
+    });
     this.emit([userItem]);
+    const message = { itemId: userItem.id, text, images, options };
+    if (queued) { this.queue.push(message); return; }
+    await this.deliver(message);
+  }
+
+  /** Withdraws a message still waiting in the queue. */
+  unqueue(itemId: string): void {
+    const i = this.queue.findIndex(m => m.itemId === itemId);
+    if (i < 0) { return; }
+    this.queue.splice(i, 1);
+    const item = this.transcript.get(itemId);
+    if (item?.kind === 'user') {
+      this.transcript.items.splice(this.transcript.items.indexOf(item), 1);
+      this.broadcast({ type: 'removed', id: itemId });
+      // The transcript's index is rebuilt from its items.
+      this.transcript.reindex();
+    }
+  }
+
+  private async deliver(message: { itemId: string; text: string; images: Array<{ mediaType: string; data: string }>; options: ChatOptions }): Promise<void> {
+    const item = this.transcript.get(message.itemId);
+    if (item?.kind === 'user' && item.queued) {
+      // A queued message moves to where it is sent: after the turn it waited for.
+      const { queued: _, ...rest } = item;
+      this.transcript.items.splice(this.transcript.items.indexOf(item), 1);
+      this.transcript.reindex();
+      this.broadcast({ type: 'removed', id: item.id });
+      this.emit([this.transcript.upsert(rest)]);
+    }
+    this.edits.startTurn(message.itemId);
     this.setBusy(true);
-    if (!(await this.start(options))) { this.setBusy(false); void this.save(); return; }
-    this.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: this.transcript.sessionId ?? '' });
+    if (!(await this.start(message.options))) { this.setBusy(false); void this.save(); return; }
+    const content = message.images.length
+      ? [{ type: 'text', text: message.text }, ...message.images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: i.data } }))]
+      : message.text;
+    this.write({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: this.transcript.sessionId ?? '' });
   }
 
   interrupt(): void {
@@ -384,6 +450,20 @@ export class ChatSession {
     };
     await writeFile(join(chatsDir(), `${this.id}.json`), JSON.stringify(saved));
   }
+}
+
+/** The pasted images the panel uploaded (only files in the attachments folder), as base64 for the message. */
+async function readAttachments(paths: string[]): Promise<Array<{ mediaType: string; data: string }>> {
+  const dir = resolve(userDataDir(), 'attachments');
+  const out: Array<{ mediaType: string; data: string }> = [];
+  for (const p of paths.slice(0, 20)) {
+    const full = resolve(p);
+    if (!full.startsWith(dir + sep)) { continue; }
+    const mediaType = Object.entries(IMAGE_TYPES).find(([, ext]) => `.${ext}` === extname(full).toLowerCase())?.[0];
+    if (!mediaType) { continue; }
+    try { out.push({ mediaType, data: (await readFile(full)).toString('base64') }); } catch { /* gone: skipped */ }
+  }
+  return out;
 }
 
 const sessions = new Map<string, ChatSession>();

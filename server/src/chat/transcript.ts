@@ -1,19 +1,32 @@
 // A chat's transcript, built from Claude Code's stream-json output (`claude -p --output-format stream-json
 // --include-partial-messages`). Each line the CLI prints becomes changes to a list of chat items: the user's
 // messages, Claude's text (streamed as it is written), tool calls with their results, approval requests and the
-// end-of-turn summary. Items have ids, so the panel applies changes as upserts.
+// end-of-turn summary. Items have ids, so the panel applies changes as upserts. Images (in tool results, and the
+// user's pasted ones) are kept apart by a store the session gives (images.ts) and named in the items.
 
 export type ChatItem =
-  | { kind: 'user'; id: string; text: string }
+  | {
+    kind: 'user'; id: string; text: string;
+    /** Images sent with the message (names in the image store). */
+    images?: string[];
+    /** Sent while Claude was busy: it waits for the turn to end. */
+    queued?: boolean;
+  }
   | { kind: 'text'; id: string; text: string; parent: string | null }
   | { kind: 'thinking'; id: string; text: string; parent: string | null }
   | {
     kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error';
     result?: string; parent: string | null;
+    /** Images the result holds (names in the image store): screenshots, pictures read. */
+    images?: string[];
     /** About how many tokens the whole result put into the context (characters / 4, before cutting). */
     resultTokens?: number;
   }
-  | { kind: 'permission'; id: string; toolName: string; input: unknown; status: 'pending' | 'allowed' | 'denied' }
+  | {
+    kind: 'permission'; id: string; toolName: string; input: unknown; status: 'pending' | 'allowed' | 'denied';
+    /** A question's answers (AskUserQuestion): question → what the user chose. */
+    answers?: Record<string, string>;
+  }
   | {
     kind: 'result'; id: string; isError: boolean; text?: string; costUsd?: number; durationMs?: number; turns?: number;
     /** Input read this turn, cache included (= uncached + cacheRead + cacheWrite), and output written. */
@@ -35,6 +48,13 @@ export type ChatItem =
 export const MAX_RESULT_CHARS = 20_000;
 
 type Json = Record<string, any>;
+
+/** The images in a tool result's content blocks, as {mediaType, data}. */
+export function resultImages(content: unknown): Array<{ mediaType: string; data: string }> {
+  if (!Array.isArray(content)) { return []; }
+  return content.filter(c => c?.type === 'image' && c.source?.type === 'base64' && typeof c.source.data === 'string')
+    .map(c => ({ mediaType: String(c.source.media_type ?? 'image/png'), data: c.source.data as string }));
+}
 
 function resultText(content: unknown): string {
   if (typeof content === 'string') { return content; }
@@ -115,8 +135,18 @@ export class Transcript {
   /** Tokens in the context at the main thread's latest request (its input, cache included, plus its output). */
   private contextTokens: number | undefined;
 
-  constructor(items: ChatItem[] = []) {
+  /** Keeps an image and names it (undefined: not kept); without a store, results' images are left out. */
+  private readonly storeImage: ((mediaType: string, data: string) => string | undefined) | undefined;
+
+  constructor(items: ChatItem[] = [], storeImage?: (mediaType: string, data: string) => string | undefined) {
+    this.storeImage = storeImage;
     for (const item of items) { this.upsert(item); }
+  }
+
+  /** Rebuilds the id index after items were removed. */
+  reindex(): void {
+    this.at.clear();
+    this.items.forEach((item, i) => this.at.set(item.id, i));
   }
 
   get(id: string): ChatItem | undefined {
@@ -213,7 +243,13 @@ export class Transcript {
           const tool = this.get(block.tool_use_id);
           if (tool?.kind !== 'tool') { continue; }
           const text = resultText(block.content);
-          changed.push(this.upsert({ ...tool, status: block.is_error ? 'error' : 'done', result: clip(text), resultTokens: estimateTokens(text) }));
+          const images = this.storeImage
+            ? resultImages(block.content).map(i => this.storeImage!(i.mediaType, i.data)).filter((n): n is string => !!n)
+            : [];
+          changed.push(this.upsert({
+            ...tool, status: block.is_error ? 'error' : 'done', result: clip(text), resultTokens: estimateTokens(text),
+            ...(images.length ? { images } : {}),
+          }));
         }
         break;
       }

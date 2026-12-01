@@ -11,11 +11,16 @@ import { workspaceFolder } from '../files/workspace';
 
 /** As server/src/chat/transcript.ts defines them. */
 export type ChatItem =
-  | { kind: 'user'; id: string; text: string }
+  | { kind: 'user'; id: string; text: string; images?: string[]; queued?: boolean }
   | { kind: 'text'; id: string; text: string; parent: string | null }
   | { kind: 'thinking'; id: string; text: string; parent: string | null }
-  | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error'; result?: string; parent: string | null; resultTokens?: number }
-  | { kind: 'permission'; id: string; toolName: string; input: unknown; status: 'pending' | 'allowed' | 'denied' }
+  | {
+    kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error'; result?: string; parent: string | null;
+    resultTokens?: number;
+    /** Images in its result (see imageUrl). */
+    images?: string[];
+  }
+  | { kind: 'permission'; id: string; toolName: string; input: unknown; status: 'pending' | 'allowed' | 'denied'; answers?: Record<string, string> }
   | {
     kind: 'result'; id: string; isError: boolean; text?: string; costUsd?: number; durationMs?: number; turns?: number;
     inputTokens?: number; outputTokens?: number;
@@ -67,11 +72,16 @@ export async function uploadImage(blob: Blob): Promise<string> {
   return body.path as string;
 }
 
-/** The message as sent: the text, then what is attached, said so Claude reads it. */
+/** Where a chat image (a tool result's, or one sent) loads from. */
+export function imageUrl(name: string): string {
+  return `/api/chat/image?${new URLSearchParams({ name })}`;
+}
+
+/** The message as sent: the text, then what is attached, said so Claude reads it. Images go as images (sendMessage). */
 export function composeMessage(text: string, attached: Attachment[]): string {
   if (!attached.length) { return text; }
   const parts = [text];
-  const files = attached.filter(a => a.kind === 'file' || a.kind === 'image').map(a => a.path);
+  const files = attached.filter(a => a.kind === 'file').map(a => a.path);
   if (files.length) { parts.push(`Attached (read these): ${files.join(', ')}`); }
   for (const a of attached.filter(x => x.kind === 'selection')) {
     const fence = a.text?.includes('```') ? '````' : '```';
@@ -122,6 +132,10 @@ export function openChat(id: string): void {
     if (message.type === 'snapshot') { items.set(message.items ?? []); chatState.set(message.state ?? null); }
     else if (message.type === 'items' && message.items) { upsert(message.items); }
     else if (message.type === 'state' && message.state) { chatState.set(message.state); }
+    else if (message.type === 'removed' && typeof (message as { id?: unknown }).id === 'string') {
+      const gone = (message as unknown as { id: string }).id;
+      items.update(list => list.filter(i => i.id !== gone));
+    }
   };
   ws.onclose = () => {
     if (socket !== ws) { return; }
@@ -166,9 +180,13 @@ function post(message: object): boolean {
   return true;
 }
 
-export function sendMessage(text: string): boolean {
-  return post({ type: 'send', text, options: chatOptions() });
+/** Sends a message (with images, the uploaded files' paths); while Claude works it waits in a queue. */
+export function sendMessage(text: string, images: string[] = []): boolean {
+  return post({ type: 'send', text, options: chatOptions(), images });
 }
+
+/** Takes back a message still waiting in the queue. */
+export function unqueue(id: string): void { post({ type: 'unqueue', id }); }
 
 /** Review of a turn's changed files: keep or undo one (or all, without a path). */
 export function keepEdits(turn: number, path?: string): void { post({ type: 'keep', turn, path }); }
@@ -188,8 +206,12 @@ export function interrupt(): void {
   post({ type: 'interrupt' });
 }
 
-export function answerPermission(id: string, decision: 'allow' | 'always' | 'deny'): void {
-  post({ type: 'answer', id, decision });
+/**
+ * Answers an approval. A question is answered with `answers` (question → chosen labels or written answer); an
+ * approved plan can move the session to another permission `mode`; a denial can say what to do instead (`message`).
+ */
+export function answerPermission(id: string, decision: 'allow' | 'always' | 'deny', extra: { answers?: Record<string, string>; mode?: string; message?: string } = {}): void {
+  post({ type: 'answer', id, decision, ...extra });
 }
 
 export async function listChats(): Promise<ChatSummary[]> {

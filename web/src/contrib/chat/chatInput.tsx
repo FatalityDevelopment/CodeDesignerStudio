@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import { Codicon } from '../../base/Codicon';
 import { getSetting, updateSetting } from '../../platform/configuration';
 import { showContextMenu } from '../../platform/contextMenu';
+import { fs } from '../../platform/fileSystem';
 import { error as showError } from '../../platform/notifications';
 import { activeCode } from '../files/files';
 import {
@@ -208,29 +209,43 @@ export function ChatInput({ onSent }: { onSent: () => void }) {
   // The current file goes along as VS Code's implicit context unless it is already attached or turned off.
   const implicit = code && withFile && !attached.some(a => a.path === code.file.resource) ? code.file.resource : null;
 
+  /** Sends now, or (while Claude works) queues the message for when the turn ends, as Claude Code does. */
   const send = () => {
     const message = text.trim();
-    if (!message || busy) { return; }
+    if (!message) { return; }
     let full = composeMessage(message, attached);
     // The current file is a hint (where the user is looking), not something Claude must read.
     if (implicit) {
       const sel = selectionAttachment();
       full += `\n\n[The user is looking at ${implicit}${sel?.lines ? ` (lines ${sel.lines[0]}-${sel.lines[1]} selected)` : ''}.]`;
     }
-    if (sendMessage(full)) { setText(''); attachments.set([]); onSent(); }
+    const images = attached.filter(a => a.kind === 'image').map(a => a.path);
+    if (sendMessage(full, images)) { setText(''); attachments.set([]); onSent(); }
+  };
+
+  const addImages = (files: File[], how: string) => {
+    for (const blob of files) {
+      void uploadImage(blob)
+        .then(path => attach({ kind: 'image', path, label: blob.name && how === 'Dropped' ? blob.name : `${how} image ${new Date().toLocaleTimeString()}` }))
+        .catch(err => showError(err instanceof Error ? err.message : String(err)));
+    }
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
-    const images = [...e.clipboardData.items].filter(i => i.kind === 'file' && i.type.startsWith('image/'));
+    const images = [...e.clipboardData.items].filter(i => i.kind === 'file' && i.type.startsWith('image/')).map(i => i.getAsFile()).filter((f): f is File => !!f);
     if (!images.length) { return; }
     e.preventDefault();
-    for (const item of images) {
-      const blob = item.getAsFile();
-      if (!blob) { continue; }
-      void uploadImage(blob)
-        .then(path => attach({ kind: 'image', path, label: `Pasted image ${new Date().toLocaleTimeString()}` }))
-        .catch(err => showError(err instanceof Error ? err.message : String(err)));
-    }
+    addImages(images, 'Pasted');
+  };
+
+  const [dropping, setDropping] = useState(false);
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDropping(false);
+    const files = [...e.dataTransfer.files];
+    const images = files.filter(f => f.type.startsWith('image/'));
+    addImages(images, 'Dropped');
+    if (images.length < files.length) { showError('Only images can be dropped here; attach files with Add Context.'); }
   };
 
   const addContext = (e: React.MouseEvent) => {
@@ -245,7 +260,10 @@ export function ChatInput({ onSent }: { onSent: () => void }) {
   return (
     <div className="chat-input-area">
       <SlashSuggestions text={text} onPick={name => { setText(`/${name} `); input.current?.focus(); }} />
-      <div className="chat-input-box">
+      <div className={`chat-input-box${dropping ? ' dropping' : ''}`}
+        onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
+        onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { setDropping(false); } }}
+        onDrop={onDrop}>
         <div className="chat-chips">
           <button className="chat-chip chat-add-context" title="Add Context (files, selection; paste images into the text)" onClick={addContext}>
             <Codicon name="attach" /><span>Add Context…</span>
@@ -254,16 +272,26 @@ export function ChatInput({ onSent }: { onSent: () => void }) {
             <Chip icon={withFile ? 'eye' : 'eye-closed'} label={code.input.title} off={!withFile} onClick={() => setWithFile(!withFile)}
               title={withFile ? 'The current file goes with your message. Click to leave it out.' : 'Click to send the current file with your message.'} />
           )}
-          {attached.map(a => (
+          {attached.map(a => (a.kind === 'image' ? (
+            <span key={`image:${a.path}`} className="chat-chip chat-image-chip" title={a.label}>
+              <img src={fs.url(a.path)} alt={a.label} />
+              <button className="action" title="Remove" onClick={() => detach(a)}><Codicon name="close" /></button>
+            </span>
+          ) : (
             <Chip key={`${a.kind}:${a.path}:${a.lines?.join('-') ?? ''}`} icon={CHIP_ICONS[a.kind]} label={a.label}
               title={a.kind === 'selection' ? `${a.path}, lines ${a.lines?.join('-')}` : a.path} onRemove={() => detach(a)} />
-          ))}
+          )))}
         </div>
         <textarea ref={input} className="chat-input" rows={Math.min(8, Math.max(2, text.split('\n').length))} value={text}
-          placeholder={connected() ? 'Ask Claude… (Enter to send, Shift+Enter for a new line, / for commands)' : 'Connecting to the Code Designer server…'}
+          placeholder={!connected() ? 'Connecting to the Code Designer server…'
+            : busy ? 'Claude is working: a message now waits until it finishes (Esc stops it)'
+              : 'Ask Claude… (Enter to send, Shift+Enter for a new line, / for commands; paste or drop images)'}
           disabled={!connected()} spellCheck={false}
           onChange={e => setText(e.target.value)} onPaste={onPaste}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+            else if (e.key === 'Escape' && busy) { e.preventDefault(); interrupt(); }
+          }} />
         <div className="chat-input-toolbar">
           <ModelPicker />
           <EffortPicker />
@@ -272,9 +300,12 @@ export function ChatInput({ onSent }: { onSent: () => void }) {
           <Picker setting="chat.claude.account" options={accountChoices()} title="Account: which Claude subscription (or the API key) the chat runs on" />
           <ToolsPicker />
           <span className="chat-input-spacer" />
-          {busy
-            ? <button className="action chat-send" title="Stop" onClick={interrupt}><Codicon name="debug-stop" /></button>
-            : <button className="action chat-send" title="Send (Enter)" disabled={!text.trim()} onClick={send}><Codicon name="send" /></button>}
+          {busy && <button className="action chat-send" title="Stop (Esc)" onClick={interrupt}><Codicon name="debug-stop" /></button>}
+          {(!busy || text.trim()) && (
+            <button className="action chat-send" title={busy ? 'Queue: sent when Claude finishes (Enter)' : 'Send (Enter)'} disabled={!text.trim()} onClick={send}>
+              <Codicon name={busy ? 'list-ordered' : 'send'} />
+            </button>
+          )}
         </div>
       </div>
     </div>

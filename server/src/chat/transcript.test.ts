@@ -136,3 +136,23 @@ test('a hook run shows its matcher, and what it printed once (as Claude Code sen
   });
   assert.deepEqual(t.get('hook:h9'), { kind: 'hook', id: 'hook:h9', event: 'PostToolUse', name: 'Edit', status: 'done', output: 'hook-ran\n' });
 });
+
+test('images in a tool result are kept by the store and named on the tool', () => {
+  const kept: string[] = [];
+  const t = new Transcript([], (type, data) => { kept.push(`${type}:${data}`); return `${kept.length}.png`; });
+  t.ingest({ type: 'assistant', message: { id: 'm', content: [{ type: 'tool_use', id: 'shot', name: 'mcp__ps2__screenshot', input: {} }] } });
+  const [tool] = t.ingest({
+    type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'shot', content: [
+      { type: 'text', text: '640x448' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0' } },
+    ] }] },
+  });
+  assert.equal(tool.kind, 'tool');
+  assert.deepEqual(tool.kind === 'tool' && tool.images, ['1.png']);
+  assert.deepEqual(kept, ['image/png:iVBORw0']);
+  assert.match(tool.kind === 'tool' ? tool.result ?? '' : '', /640x448/);
+  // Without a store, the text stays and no image is named.
+  const plain = new Transcript();
+  plain.ingest({ type: 'assistant', message: { id: 'm', content: [{ type: 'tool_use', id: 'r', name: 'Read', input: {} }] } });
+  const [read] = plain.ingest({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'x' } }] }] } });
+  assert.equal(read.kind === 'tool' && read.images, undefined);
+});
