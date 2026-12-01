@@ -22,6 +22,7 @@ import { branchDistance, commentTokens, operandTokens, selectedBranch, type Toke
 import { BreakpointsView, CallStackTable, ModulesTable, ReferencesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
 import { entriesByAddress, setDataFormat, setUserLabel, signatureOf, userFormats, userLabelAt } from './labelSets';
 import { liveValueAt } from './liveLabels';
+import { showLabelManager } from './labelManager';
 import { typeOf } from './labelModel';
 import { DATA_KINDS, applyFormats, formatAt, pointerText, type DataKind } from './dataFormat';
 import { showInputBox, showQuickPick } from '../../platform/quickInput';
@@ -404,6 +405,9 @@ function Disassembly() {
         <button className={`cd-tool${panel === 'goto' ? ' active' : ''}`} title="Go to an address" onClick={() => { setPanel(panel === 'goto' ? null : 'goto'); setPanelText(''); }}>
           <Codicon name="arrow-right" /><span>Go To</span>
         </button>
+        <button className="cd-tool" title="Label Manager: your label sets, structures and live values" onClick={() => showLabelManager()}>
+          <Codicon name="tag" /><span>Labels</span>
+        </button>
         <button className={`cd-tool${searchOpen ? ' active' : ''}`} title="Search the listing and memory (Ctrl+F)" onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}>
           <Codicon name="search" /><span>Search</span>
         </button>
@@ -523,6 +527,7 @@ function Disassembly() {
                   { label: 'Go to Target Address', disabled: !hasTarget, run: () => go(line.target!) },
                   { label: 'Find References', keybinding: 'X', run: () => findReferences(line.address) },
                   { label: label ? 'Rename Label…' : 'Add Label…', keybinding: 'N', run: () => void editLabel(line.address) },
+                  { label: 'Add to Label Manager…', run: () => showLabelManager(line.address) },
                   { label: line.data ? `Format as… (now ${line.data})` : 'Format as…', run: () => void pickFormat(line.address) },
                   ...(line.data ? [{ label: 'Show as Code', keybinding: 'A', run: () => formatAs(line.address, null) }] : []),
                   { label: 'Show in Memory', run: () => showMemory(cpu.code_space, line.address) },
