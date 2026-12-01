@@ -1,4 +1,10 @@
 {
   "emulator": "Ps2Emulator",
-  "games": {}
+  "games": {
+    "SCUS-97275": {
+      "status": "playable",
+      "tested": "2026-12-01",
+      "version": "0.1.0"
+    }
+  }
 }

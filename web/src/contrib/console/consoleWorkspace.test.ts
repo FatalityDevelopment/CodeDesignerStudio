@@ -38,7 +38,7 @@ describe('console workspaces', () => {
       // The memory card, network adapter and hard disk settings, filled in by launch().
       '--memcard', '${config:ps2Emulator.memoryCard1}', '--memcard2', '${config:ps2Emulator.memoryCard2}',
       '${configFlag:ps2Emulator.network:--network}', '--hdd', '${config:ps2Emulator.hdd}',
-      '--disc', 'F:\\Games\\SOCOM II.iso', '--debug-server', '0', '--port-file', '${portFile}',
+      '${configFlag:ps2Emulator.fastBoot:--fast-boot}', '--disc', 'F:\\Games\\SOCOM II.iso', '--debug-server', '0', '--port-file', '${portFile}',
     ]);
     expect(launch.cwd).toBe('C:\\games\\socom');
     // No NVRAM: the argument is left empty, and launch() drops it with its flag.
