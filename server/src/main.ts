@@ -15,6 +15,7 @@ import { isAllowedRequest, type Allowed } from './security.ts';
 import { attachTerminal, detectProfiles } from './terminal.ts';
 import { attachWatcher, handleFiles } from './files.ts';
 import { attachChat, handleChatRoutes } from './chat/routes.ts';
+import { setStudioServer } from './chat/session.ts';
 import { attachConsoleEvents, attachConsoleFrames, handleConsoleRoutes } from './console/routes.ts';
 import { handlePackRoutes } from './packs/routes.ts';
 import { handleEmulatorRoutes } from './emulators/routes.ts';
@@ -25,6 +26,8 @@ const DEV_PORT = 5180;
 const portArg = process.argv.indexOf('--port');
 const port = Number(portArg >= 0 ? process.argv[portArg + 1] : process.env.PORT ?? 5181);
 const allowed: Allowed = { ports: [port, DEV_PORT] };
+// Every chat gets the studio MCP server: Claude uses the workbench through it (mcp/studio.ts).
+setStudioServer({ command: process.execPath, args: [fileURLToPath(new URL('./mcp/studio.ts', import.meta.url)), '--port', String(port)] });
 const webRoot = resolve(fileURLToPath(new URL('../../web/dist', import.meta.url)));
 const profiles = detectProfiles();
 

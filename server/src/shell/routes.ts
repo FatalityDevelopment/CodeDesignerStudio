@@ -5,10 +5,11 @@
 //   POST /api/associations        {associations: [{extension, description}]}: make it exactly these (opening
 //                                 through this server's port)
 //   WS   /api/workbench           a workbench tab: receives {type:'open', path}, sends {type:'focus'}
+//   POST /api/ui/call             {tool, args}: runs one of the AI's UI tools in the tab focused last (mcp/studio.ts)
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentAssociations, setAssociations, type Association } from './associations.ts';
-import { deliverOpen } from './openRequests.ts';
+import { callWorkbench, deliverOpen } from './openRequests.ts';
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -42,6 +43,13 @@ export async function handleShellRoutes(req: IncomingMessage, res: ServerRespons
         const list = (Array.isArray(b.associations) ? b.associations : [])
           .filter((a): a is Association => !!a && typeof a.extension === 'string' && typeof a.description === 'string');
         json(res, 200, { supported: true, extensions: await setAssociations(list, serverPort === 5181 ? undefined : serverPort) });
+        return true;
+      }
+      case 'POST /api/ui/call': {
+        const b = await readJson(req);
+        if (typeof b.tool !== 'string' || !/^[a-z_]{1,40}$/.test(b.tool)) { json(res, 400, { error: 'Which tool? {tool, args}' }); return true; }
+        try { json(res, 200, { result: await callWorkbench(b.tool, b.args ?? {}) }); }
+        catch (err) { json(res, 200, { error: (err as Error).message }); }
         return true;
       }
       default:

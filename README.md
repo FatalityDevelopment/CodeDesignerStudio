@@ -25,6 +25,14 @@ debugger and its memory regions.
   machine with your own Claude Code sign-in, or with an Anthropic API key. Replies stream in as Markdown; each
   tool call is a card (diffs for edits, output for commands); edits and commands ask first (Allow / Always Allow /
   Deny). With `ps2Emulator.path` set it also gets Ps2Emulator's debugger tools. Chats are saved and resume.
+- **Claude uses the workbench as you do:** every chat gets Studio's own MCP server (`studio`,
+  `server/src/mcp/studio.ts`), whose tools run in the Studio window used last: `ui_state` (editors, side bars,
+  panel, what is open on top, the emulator), `ui_snapshot` (the visible UI as an outline, every control numbered),
+  `ui_click` (right and double clicks too), `ui_type`, `ui_key` (shortcuts go through the keybindings),
+  `ui_hover`, `ui_scroll`, `ui_select`, `ui_commands` and `ui_run_command`, `ui_open` (a file, a memory dump, or
+  Disassembly or Memory at an address), `ui_close` and `ui_wait`. Each action answers what it changed.
+- **Follow AI** (`chat.followAi`, on by default): while Claude works in the emulator, Disassembly and Memory go
+  to the addresses it disassembles, reads, writes, or sets breakpoints and watchpoints at.
 - **Chat edits and checkpoints:** each turn that changed files ends with a "N files changed" card: Keep or Undo
   each file or all, and click a file for a diff of Claude's changes (Keep / Undo in its title bar). Hovering your
   message offers Restore, which puts every file Claude changed since then back as it was.

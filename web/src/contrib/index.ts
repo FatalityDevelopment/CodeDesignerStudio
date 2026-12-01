@@ -24,6 +24,8 @@ import { activateSettingsEditor } from './settings/settingsEditor';
 import { activateTerminal } from './terminal/terminalView';
 import { activateWelcome, openStartupEditor } from './welcome/welcome';
 import { activateContainerCommands, activateWorkbenchActions } from './workbench/workbenchActions';
+import { activateUiControl } from './uiControl/uiControl';
+import { activateFollowAi } from './uiControl/followAi';
 
 export function activateContributions(): void {
   setCommandErrorHandler((command, err) => error(`${command.title} failed: ${err instanceof Error ? err.message : String(err)}`));
@@ -39,6 +41,8 @@ export function activateContributions(): void {
   activatePacks();
   activateCheats();
   activateChat();
+  activateUiControl();
+  activateFollowAi();
   activateAccounts();
   activateMcp();
   activateCustomizations();
