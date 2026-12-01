@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findPattern, findRefs, lineText, parseBytePattern, searchRange, stringPattern, textMatcher } from './disasmSearch';
+import { findPattern, findRefs, labelEnd, lineText, parseBytePattern, searchRange, stringPattern, textMatcher } from './disasmSearch';
 import type { TargetDescription } from './cdp';
 
 /** Little-endian words as bytes. */
@@ -33,6 +33,13 @@ describe('disassembly search', () => {
     const lw = (0x23 << 26) | (6 << 21) | (2 << 16) | 0x8010; // lw v0, -0x7ff0(a2), with no lui for a2
     const data = words(0, jal, lui, 0, addiu, target, luiOri, ori, lw);
     expect(findRefs(data, 0x0010_0000, target)).toEqual([0x0010_0004, 0x0010_0008, 0x0010_0014, 0x0010_0018]);
+  });
+
+  it('a label names up to the next label, its size or 4 KiB', () => {
+    const labels = [{ address: 0x100 }, { address: 0x140, size: 8 }, { address: 0x2000 }];
+    expect(labelEnd(labels, 0)).toBe(0x140);
+    expect(labelEnd(labels, 1)).toBe(0x148);
+    expect(labelEnd(labels, 2)).toBe(0x3000);
   });
 
   it('match lines as text (any case) or regular expressions', () => {

@@ -1,10 +1,12 @@
 // Runs a Disassembly search against the emulator: reads the range a chunk at a time (a few requests at once) and
 // reports matches as they are found, so the first can be shown while the rest of a long search runs. Memory modes
-// find everything once the range is read; the text modes disassemble it, skipping blocks that are all zero.
+// find everything once the range is read. The text modes ask the emulator to search its disassembly (Code.Search,
+// capability code.search), passing the addresses of labels whose names match so branches to them count; an emulator
+// without it has the range disassembled here, a block at a time, skipping blocks that are all zero.
 
 import { cdp } from './consoleService';
 import { fromBase64, type Instruction } from './cdp';
-import { findPattern, findRefs, lineText, parseBytePattern, stringPattern, textMatcher, type SearchMode } from './disasmSearch';
+import { findPattern, findRefs, labelEnd, lineText, parseBytePattern, stringPattern, textMatcher, type SearchMode } from './disasmSearch';
 
 /** Where a search stands. */
 export interface SearchState {
@@ -38,6 +40,10 @@ export interface SearchRequest {
   /** The label at an address and the name a branch's target has, for the text modes. */
   label: (address: number) => string;
   comment: (instruction: Instruction) => string;
+  /** The space's labels by address, for the text modes on an emulator that searches (their names are matched here). */
+  labels: ReadonlyArray<{ address: number; name: string; size?: number }>;
+  /** The emulator searches its own disassembly (code.search). */
+  serverSearch: boolean;
 }
 
 /** Runs `tasks` with at most PARALLEL at once, stopping early when `cancelled()`. */
@@ -84,6 +90,19 @@ export function runSearch(request: SearchRequest, update: (state: SearchState) =
     send({ matches: found.slice(0, MAX_MATCHES), progress: 1, done: true, truncated: found.length > MAX_MATCHES });
   };
 
+  const served = async (match: (line: string) => boolean) => {
+    const named = request.labels.flatMap((l, k) => (match(l.name) ? [{ label: l, end: labelEnd(request.labels, k) }] : []));
+    const reply = await cdp<{ addresses: number[]; truncated: boolean }>('Code', 'Search', {
+      cpu: request.cpu, range: { space: request.space, address: start, length }, pattern: request.query.trim(),
+      regex: request.mode === 'regex', limit: MAX_MATCHES,
+      targets: named.map(({ label, end }) => ({ space: request.space, address: label.address, length: end - label.address })),
+    });
+    // The rows whose own label matches, with what the emulator found.
+    const rows = named.map(n => n.label.address).filter(a => a >= start && a < start + length);
+    const found = [...new Set([...reply.addresses.map(Number), ...rows])].sort((a, b) => a - b);
+    send({ matches: found.slice(0, MAX_MATCHES), progress: 1, done: true, truncated: reply.truncated || found.length > MAX_MATCHES });
+  };
+
   const text = async (match: (line: string) => boolean) => {
     // Memory first, to skip the blocks with nothing in them (most of RAM in many games).
     const data = await readRange(request.space, start, length, p => send({ matches: [], progress: p * 0.1, done: false }), isCancelled);
@@ -102,7 +121,7 @@ export function runSearch(request: SearchRequest, update: (state: SearchState) =
         cpu: request.cpu, address: { space: request.space, address: start + off }, count: Math.min(LINES, (length - off) / request.instructionSize),
       });
       for (const i of reply.instructions) {
-        if (match(lineText(i.address, request.label(i.address), i.text, request.comment(i)))) { found.push(i.address); }
+        if (match(lineText(i.address, request.label(i.address), `${i.mnemonic} ${i.operands}`.trim(), request.comment(i)))) { found.push(i.address); }
       }
       if (found.length > MAX_MATCHES) { truncated = true; }
       searched++;
@@ -138,7 +157,7 @@ export function runSearch(request: SearchRequest, update: (state: SearchState) =
       if (!query) { fail('Type something to find.'); return () => {}; }
       const matcher = textMatcher(request.mode, query);
       if (typeof matcher !== 'function') { fail(matcher.error); return () => {}; }
-      job = text(matcher);
+      job = request.serverSearch ? served(matcher) : text(matcher);
     }
   }
   send({ matches: [], progress: 0, done: false });
