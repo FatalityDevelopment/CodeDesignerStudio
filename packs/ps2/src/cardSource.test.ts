@@ -42,7 +42,7 @@ describe('folder memory cards', () => {
   it('writes an index it reads back', () => {
     const d = new Date(1_600_000_000_000);
     const ix = parseIndex(formatIndex({ created: d, modified: d }, [{ name: 'a b:c', created: d, modified: d }, { name: 'icon.sys', created: d, modified: d }]));
-    expect(ix.get('$ROOT')).toEqual({ created: 1_600_000_000, modified: 1_600_000_000 });
+    expect(ix.get('$ROOT')).toEqual({ created: 1_600_000_000 + 9 * 3600, modified: 1_600_000_000 + 9 * 3600 });
     expect(ix.get('a b:c')?.order).toBe(1);
     expect(ix.get('icon.sys')?.order).toBe(2);
   });
@@ -59,8 +59,9 @@ describe('folder memory cards', () => {
     const [save] = card.saves();
     expect(save.name).toBe('BASLUS-1');
     expect(save.files.map(f => f.name)).toEqual(['save.dat', 'icon.sys']);
-    expect(save.created.getTime()).toBe(1_000_000);
-    expect(save.modified.getTime()).toBe(2_000_000);
+    // The index holds the card's Japan-time fields read as UTC.
+    expect(save.created.getTime()).toBe(1_000_000 - 9 * 3600_000);
+    expect(save.modified.getTime()).toBe(2_000_000 - 9 * 3600_000);
     expect(save.sizeOnCard).toBe((2 + 1 + 3) * 1024);
     expect(card.readFile('baslus-1', 'SAVE.DAT').length).toBe(3000);
     expect(card.space().total).toBe(allocatableClusters() * 1024);

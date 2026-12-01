@@ -6215,8 +6215,11 @@ function parseIndex(text) {
   }
   return out;
 }
+var JST = 9 * 36e5;
+var fromIndexTime = (seconds) => new Date(seconds * 1e3 - JST);
+var toIndexTime = (d) => Math.floor((d.getTime() + JST) / 1e3);
 function formatIndex(root, files) {
-  const s = (d) => Math.floor(d.getTime() / 1e3);
+  const s = toIndexTime;
   const q = (k) => JSON.stringify(k);
   const lines = [`$ROOT:`, `  timeCreated: ${s(root.created)}`, `  timeModified: ${s(root.modified)}`];
   files.forEach((f, i) => lines.push(`${q(f.name)}:`, `  order: ${i + 1}`, `  timeCreated: ${s(f.created)}`, `  timeModified: ${s(f.modified)}`));
@@ -6254,7 +6257,7 @@ var FolderCard = class _FolderCard {
     const indexBytes = entries.some((e) => e.name === "_pcsx2_index") ? await tryRead("_pcsx2_index") : void 0;
     const index = indexBytes ? parseIndex(new TextDecoder().decode(indexBytes)) : /* @__PURE__ */ new Map();
     const metaDir = entries.some((e) => e.name === "_pcsx2_meta_directory") ? await tryRead("_pcsx2_meta_directory") : void 0;
-    const date = (seconds, fallback) => new Date(seconds !== void 0 ? seconds * 1e3 : fallback);
+    const date = (seconds, fallback) => seconds !== void 0 ? fromIndexTime(seconds) : new Date(fallback);
     const own = entries.filter((e) => e.type === "file" && !e.name.startsWith(META_PREFIX));
     const data = /* @__PURE__ */ new Map();
     const saveFiles = [];
