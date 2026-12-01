@@ -420,3 +420,50 @@ select.cd-tool { padding: 0 4px; }
 .ae-history tr.ae-now td { border-top: 1px solid var(--vscode-panel-border, #3e3e42); }
 .ae-empty { padding: 8px 0; }
 .ae-refs { max-height: 50vh; overflow: auto; }
+
+/* ── Cheat Manager (Code Designer's Cheat List) and the Cheats code entry view ── */
+.cm { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.cm-sep { width: 1px; align-self: stretch; margin: 2px 4px; background: var(--vscode-panel-border, #3e3e42); }
+.cm-split { display: inline-flex; gap: 1px; }
+.cm-pill { display: inline-flex; align-items: center; gap: 6px; padding: 1px 9px; border-radius: 10px; font-size: 11px; background: rgba(255, 255, 255, 0.06); color: var(--vscode-descriptionForeground); }
+.cm-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: #6e7681; }
+.cm-pill.on { color: #89d185; background: rgba(137, 209, 133, 0.12); }
+.cm-pill.on .cm-pill-dot { background: #89d185; box-shadow: 0 0 6px #89d185; }
+.cm-paste { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; }
+.cm-paste-actions { display: flex; align-items: center; gap: 6px; }
+.cm-code { width: 100%; min-height: 110px; resize: vertical; font-family: var(--vscode-editor-font-family); font-size: 12px; }
+.cm-status { padding: 4px 12px; font-size: 12px; color: #89d185; border-bottom: 1px solid var(--vscode-panel-border, #3e3e42); }
+.cm-status.error { color: #f48771; }
+.cm-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); }
+.cm-list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--vscode-panel-border, #3e3e42); }
+.cm-list-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, #3e3e42); }
+.cm-filter { flex: 1; min-width: 0; }
+.cm-rows { flex: 1; overflow: auto; }
+.cm-row { display: flex; align-items: center; gap: 8px; padding: 3px 10px; cursor: pointer; }
+.cm-row:hover { background: var(--vscode-list-hoverBackground, #2a2d2e); }
+.cm-row.selected { background: var(--vscode-list-activeSelectionBackground, #04395e); }
+.cm-row:not(.on) .cm-row-name { opacity: 0.6; }
+.cm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.cm-dot-ok { background: #89d185; }
+.cm-dot-error { background: #f48771; }
+.cm-empty { padding: 16px; color: var(--vscode-descriptionForeground); }
+.cm-editor { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 8px 12px; }
+.cm-fields { display: flex; align-items: center; gap: 6px; }
+.cm-name { flex: 2; min-width: 0; }
+.cm-section { flex: 1; min-width: 0; }
+.cm-check { display: inline-flex; align-items: center; gap: 4px; }
+.cm-source { flex: 1; min-height: 140px; border: 1px solid var(--vscode-panel-border, #3e3e42); }
+.cm-notes { width: 100%; }
+.cm-output { flex-shrink: 0; max-height: 34%; display: flex; flex-direction: column; min-height: 0; }
+.cm-output-head { display: flex; align-items: center; gap: 8px; }
+.cm-title { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--vscode-descriptionForeground); }
+.cm-codes { margin: 4px 0 0; overflow: auto; font-family: var(--vscode-editor-font-family); font-size: 12px; color: #b5cea8; }
+.cm-errors { margin: 4px 0 0; padding-left: 18px; overflow: auto; color: #f48771; font-size: 12px; }
+.cm-errors .warning { color: #cca700; }
+.cv { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px 10px; }
+.cv-code { width: 100%; min-height: 120px; resize: vertical; font-family: var(--vscode-editor-font-family); font-size: 12px; }
+.cv-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.cv-output { display: flex; flex-direction: column; min-height: 0; }
+.cv-output-head { display: flex; align-items: center; gap: 4px; }
+.cv-output .cm-codes { max-height: 200px; }
