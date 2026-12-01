@@ -120,9 +120,17 @@ export function parseIndex(text: string): Map<string, IndexEntry> {
   return out;
 }
 
-/** A _pcsx2_index for a save written here: its times, and each file's order and times (Unix seconds). */
+/**
+ * PCSX2 keeps a card time in the index as its date fields read as UTC (timegm). The fields are Japan time (UTC+9),
+ * so the moment is nine hours earlier than those seconds say.
+ */
+const JST = 9 * 3600_000;
+export const fromIndexTime = (seconds: number) => new Date(seconds * 1000 - JST);
+export const toIndexTime = (d: Date) => Math.floor((d.getTime() + JST) / 1000);
+
+/** A _pcsx2_index for a save written here: its times, and each file's order and times. */
 export function formatIndex(root: { created: Date; modified: Date }, files: Array<{ name: string; created: Date; modified: Date }>): string {
-  const s = (d: Date) => Math.floor(d.getTime() / 1000);
+  const s = toIndexTime;
   const q = (k: string) => JSON.stringify(k);
   const lines = [`$ROOT:`, `  timeCreated: ${s(root.created)}`, `  timeModified: ${s(root.modified)}`];
   files.forEach((f, i) => lines.push(`${q(f.name)}:`, `  order: ${i + 1}`, `  timeCreated: ${s(f.created)}`, `  timeModified: ${s(f.modified)}`));
@@ -154,7 +162,7 @@ export class FolderCard implements CardSource {
     const indexBytes = entries.some(e => e.name === '_pcsx2_index') ? await tryRead('_pcsx2_index') : undefined;
     const index = indexBytes ? parseIndex(new TextDecoder().decode(indexBytes)) : new Map<string, IndexEntry>();
     const metaDir = entries.some(e => e.name === '_pcsx2_meta_directory') ? await tryRead('_pcsx2_meta_directory') : undefined;
-    const date = (seconds: number | undefined, fallback: number) => new Date(seconds !== undefined ? seconds * 1000 : fallback);
+    const date = (seconds: number | undefined, fallback: number) => (seconds !== undefined ? fromIndexTime(seconds) : new Date(fallback));
 
     const own = entries.filter(e => e.type === 'file' && !e.name.startsWith(META_PREFIX));
     const data = new Map<string, Uint8Array>();
