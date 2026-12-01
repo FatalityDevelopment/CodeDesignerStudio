@@ -10,6 +10,7 @@
 //   GET  /api/fs/read?path=&offset=&length=  bytes from offset (up to 64 MiB; fewer at the end), for disk images
 //                                         of any size (X-Size header: the whole file's)
 //   PUT  /api/fs/write?path=&create=&overwrite=   body = bytes → {mtime}
+//   PUT  /api/fs/write?path=&offset=       body = bytes written over the file from offset (it must exist) → {mtime}
 //   POST /api/fs/mkdir?path=
 //   POST /api/fs/rename?from=&to=&overwrite=
 //   POST /api/fs/delete?path=             files and folders (recursive)
@@ -28,6 +29,21 @@ import type { WebSocket } from 'ws';
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 export const MAX_LISTED_FILES = 50_000;
 export const DEFAULT_EXCLUDES = ['.git', 'node_modules', 'target', 'dist', 'bin', 'obj', '.vs'];
+
+/** Writes `data` over a file from `offset`, leaving the rest as it is (the file must exist). */
+export async function writeRange(path: string, offset: number, data: Uint8Array): Promise<void> {
+  if (!Number.isSafeInteger(offset) || offset < 0) { throw new HttpError(400, 'offset is a whole number of bytes'); }
+  const file = await open(path, 'r+');
+  try {
+    let done = 0;
+    while (done < data.length) {
+      const { bytesWritten } = await file.write(data, done, data.length - done, offset + done);
+      done += bytesWritten;
+    }
+  } finally {
+    await file.close();
+  }
+}
 
 /** Reads up to `length` bytes of a file from `offset` (fewer past its end). */
 export async function readRange(path: string, offset: number, length: number): Promise<Buffer> {
@@ -259,6 +275,11 @@ export async function handleFiles(req: IncomingMessage, res: ServerResponse, url
       }
       case 'PUT /api/fs/write': {
         const path = requirePath(q.get('path'));
+        if (q.has('offset')) {
+          await writeRange(path, Number(q.get('offset')), await readBody(req, MAX_FILE_BYTES));
+          json(res, 200, { mtime: (await stat(path)).mtimeMs });
+          return true;
+        }
         const exists = existsSync(path);
         if (!exists && q.get('create') !== '1') { throw new HttpError(404, `${path} does not exist`); }
         if (exists && q.get('overwrite') === '0') { throw new HttpError(409, `${path} already exists`); }

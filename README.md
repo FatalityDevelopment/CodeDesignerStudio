@@ -65,6 +65,11 @@ debugger and its memory regions.
     until few are left, with Undo. It runs in the emulator (CDP Search), so memory never leaves it. Results show their
     value now beside the last scan's; write a value to one or many, open one in Memory, copy them as raw cheat codes,
     or find pointer chains that lead to one.
+  - **Memory dumps** (Run: Open Memory Dump…): a dump (EE RAM is 32 MB from 0) becomes a CPU and a memory space
+    of its own, so Disassembly, Memory, the hex strip, Go To, search, references, labels (the EE's) and the Address
+    Editor work on it as on live memory, with or without an emulator running: it is read in ranges, disassembled by
+    the emulator's own disassembler (its `disasm` command when none is running), and edits in Memory are written to
+    the file. Dumps stay open across restarts until closed (Close Memory Dump…).
   - **Run side bar:** Registers (per CPU and group, changes since the last pause highlighted, double-click to edit),
     Breakpoints (enable, hit counts, remove), and the Memory Map (every space and its regions, opening in Memory).
 - **Console Setup** (gear in the Run side bar or the Game view), built from what the emulator describes:

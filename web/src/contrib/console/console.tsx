@@ -28,6 +28,7 @@ import { CheatsView } from './cheatsView';
 import { CONTROLLER, renderController, showController } from './controllerEditor';
 import { MEMORY, renderMemory, showMemory } from './memoryEditor';
 import { MEMORY_DIFF, renderMemoryDiff, showMemoryDiff } from './memoryDiffEditor';
+import { closeMemoryDump, dumps, openMemoryDump, restoreMemoryDumps } from './memoryDump';
 import { renderScanner, SCANNER, showScanner } from './scannerEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
 import { activeWorkspace, restoreActiveWorkspace, workspaceConsole } from './consoleWorkspace';
@@ -299,6 +300,27 @@ export function activateConsole(): void {
   registerCommand({ id: 'console.showDisassembly', title: 'Show Disassembly', category: 'Run', run: () => showDisassembly() });
   registerCommand({ id: 'console.showMemory', title: 'Show Memory', category: 'Run', run: () => showMemory() });
   registerCommand({ id: 'console.memoryDiff', title: 'Memory Diff', category: 'Run', run: () => showMemoryDiff() });
+  registerCommand({
+    id: 'console.openMemoryDump', title: 'Open Memory Dump…', category: 'Run',
+    run: async (path?: unknown, base?: unknown) => {
+      const file = typeof path === 'string' ? path : await showFileDialog({ title: 'Open a memory dump (EE RAM is 32 MB from 0)', key: 'console.memoryDump', filters: [{ label: 'Memory dumps', extensions: ['bin', 'raw', 'dump', 'mem'] }] });
+      if (!file) { return; }
+      let at = typeof base === 'number' ? base : undefined;
+      if (at === undefined && typeof path !== 'string') {
+        const typed = await showInputBox({ title: 'The address of the dump\'s first byte (hex)', value: '0', placeholder: '0 for EE RAM' });
+        if (typed === undefined) { return; }
+        at = parseInt(typed.replace(/^0x/i, '') || '0', 16) || 0;
+      }
+      await guarded('Open Memory Dump', () => openMemoryDump(file, at));
+    },
+  });
+  registerCommand({
+    id: 'console.closeMemoryDump', title: 'Close Memory Dump…', category: 'Run', enabled: () => dumps().length > 0,
+    run: async () => {
+      const picked = dumps().length === 1 ? { data: dumps()[0].id } : await showQuickPick(dumps().map(d => ({ label: d.path, data: d.id })), 'Close which dump?');
+      if (picked) { closeMemoryDump(picked.data as string); }
+    },
+  });
   registerCommand({ id: 'console.scanner', title: 'Cheat Scanner', category: 'Run', run: () => showScanner() });
   registerCommand({
     id: 'console.accessTrace', title: 'Trace Memory Accesses', category: 'Run', enabled: () => hasCapability('trace.access'),
@@ -357,6 +379,7 @@ export function activateConsole(): void {
   });
 
   followConsole();
+  void restoreMemoryDumps();
   followSymbols();
   followLabelSets();
   followCheatLists();

@@ -9,6 +9,8 @@
 //                                   {items: [...]}
 //   POST /api/console/cds           {program, mode: check|compile, source, dir?, labels?}: CDS compiled by the
 //                                   emulator (cds.ts), its JSON
+//   POST /api/console/disasm        {program, path, offset, length, at}: a dump's words disassembled by the
+//                                   emulator's CLI (disasm.ts), [{address, word, text}]
 //   WS   /api/console/events        {type:'status'|'output'|'event'} as they happen; send {type:'input', port,
 //                                   controls, pointers?} to set controller input
 //   WS   /api/console/frames?fps=   binary frames: width u32, height u32, frame u32 (little-endian), then RGBA
@@ -16,6 +18,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
 import { runCds } from './cds.ts';
+import { runDisasm } from './disasm.ts';
 import { describeError, SERVICES, statusCode, target, type ServiceName } from './target.ts';
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -94,6 +97,19 @@ export async function handleConsoleRoutes(req: IncomingMessage, res: ServerRespo
           json(res, 200, { items: await target.collect(service, b.method, b.request ?? {}, limit) });
         } catch (error) {
           json(res, httpStatus(statusCode(error)), { error: describeError(error), code: statusCode(error) });
+        }
+        return true;
+      }
+      case 'POST /api/console/disasm': {
+        const b = await readJson(req);
+        if (typeof b.program !== 'string' || !b.program.trim() || typeof b.path !== 'string' || !b.path) {
+          json(res, 400, { error: 'Disassembling a dump needs the emulator program and the file.' });
+          return true;
+        }
+        try {
+          json(res, 200, await runDisasm({ program: b.program, path: b.path, offset: Number(b.offset), length: Number(b.length), at: Number(b.at) }));
+        } catch (error) {
+          json(res, 502, { error: (error as Error).message });
         }
         return true;
       }
