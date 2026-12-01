@@ -90,6 +90,12 @@ const index = computed(() => {
   return spaces;
 });
 
+/** Every winning label in a space, by address (for searching their names). */
+export function labelsIn(space: string): ResolvedLabel[] {
+  const s = index().get(space);
+  return s ? s.sorted.map(a => s.at.get(a)!) : [];
+}
+
 /** The label at exactly this address. */
 export function labelAt(space: string, address: number): ResolvedLabel | undefined {
   return index().get(space)?.at.get(address);

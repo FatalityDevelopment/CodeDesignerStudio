@@ -17,7 +17,7 @@ import { addWatchpoint, asciiOf, breakpoints, parseAddress, refreshBreakpoints, 
 import { SEARCH_MODES, searchRange, type SearchMode } from './disasmSearch';
 import { runSearch, type SearchState } from './disasmSearchRun';
 import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
-import { labelAddress, labelAt, labelNear, labelText } from './labels';
+import { labelAddress, labelAt, labelNear, labelsIn, labelText } from './labels';
 import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
 import { BreakpointsView, CallStackTable, ModulesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
 import { showMemory } from './memoryEditor';
@@ -271,6 +271,8 @@ function Disassembly() {
       cpu: cpu.id, space: cpu.code_space, range, mode: searchMode, query: searchQuery, instructionSize,
       label: a => labelAt(cpu.code_space, labelKey(a))?.name ?? '',
       comment: i => (i.target !== null && i.target !== undefined ? targetName(i.target) ?? '' : ''),
+      labels: labelsIn(cpu.code_space),
+      serverSearch: hasCapability('code.search', cpu.id),
     }, state => {
       setSearch(state);
       if (shown || !state.matches.length) { return; }

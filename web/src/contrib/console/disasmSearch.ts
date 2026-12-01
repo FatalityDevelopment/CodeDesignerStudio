@@ -88,9 +88,20 @@ export function findRefs(data: Uint8Array, base: number, target: number, limit =
   return found;
 }
 
-/** A line as the text and regex searches see it: address, label, instruction and comment. */
-export function lineText(address: number, label: string, text: string, comment: string): string {
-  return `${address.toString(16).padStart(8, '0')} ${label} ${text} ${comment}`;
+/** A line as the text and regex searches see it where the emulator cannot search: address, label, instruction
+ *  ("mnemonic operands", one space apart, as Code.Search sees it) and comment. */
+export function lineText(address: number, label: string, instruction: string, comment: string): string {
+  return `${address.toString(16).padStart(8, '0')} ${label} ${instruction} ${comment}`;
+}
+
+/** How far past a label with no size the listing still names an address after it ("name+0x40"), as labelNear. */
+export const LABEL_REACH = 0x1000;
+
+/** Where the stretch labels[k] names ends: the next label, its size or LABEL_REACH, whichever is first. The listing
+ *  names a branch target by the label below it within that stretch, so a search for the name finds those branches. */
+export function labelEnd(labels: ReadonlyArray<{ address: number; size?: number }>, k: number): number {
+  const own = labels[k].address + (labels[k].size ?? LABEL_REACH);
+  return k + 1 < labels.length ? Math.min(own, labels[k + 1].address) : own;
 }
 
 /** A matcher for the text modes, or an error for a bad regular expression. */
