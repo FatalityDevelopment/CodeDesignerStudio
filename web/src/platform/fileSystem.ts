@@ -74,6 +74,9 @@ export const fs = {
     const res = await call('GET', 'read', { path, offset: String(offset), length: String(length) });
     return { bytes: new Uint8Array(await res.arrayBuffer()), size: Number(res.headers.get('X-Size') ?? 0) };
   },
+  /** Writes `bytes` over an existing file from `offset`, leaving the rest as it is. */
+  writeRange: async (path: string, offset: number, bytes: Uint8Array): Promise<{ mtime: number }> =>
+    (await call('PUT', 'write', { path, offset: String(offset) }, bytes as BodyInit)).json(),
   /** Writes a file; `create` allows a new one, `overwrite: false` refuses an existing one. */
   write: async (path: string, bytes: Uint8Array, options: { create?: boolean; overwrite?: boolean } = {}): Promise<{ mtime: number }> =>
     (await call('PUT', 'write', {

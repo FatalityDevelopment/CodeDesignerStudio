@@ -8,7 +8,7 @@ import { contributedLaunchConfigurations, fillEmulatorPaths } from '../../platfo
 import { showFileDialog } from '../../platform/fileDialog';
 import { appendToChannel } from '../../platform/output';
 import { workspaceFolder } from '../files/workspace';
-import type { Module, TargetDescription } from './cdp';
+import type { Cpu, MemorySpace, Module, TargetDescription } from './cdp';
 import { fetchHardwareMaps, hardwareMapsFor, withHardwareMaps } from './hardwareMap';
 
 export type TargetState = 'idle' | 'launching' | 'connected' | 'exited' | 'error';
@@ -36,11 +36,34 @@ export const OUTPUT_CHANNEL = 'Emulator';
 export const status = signal<TargetStatus>({ state: 'idle', launched: false });
 /** What the target describes, as it sent it. */
 const described = signal<TargetDescription | null>(null);
-/** What the target describes, with registers from the console's pack where the emulator listed none. */
+/**
+ * CPUs and memory spaces Studio serves itself (memory dumps, memoryDump.ts): listed with the target's, and their CDP
+ * calls answered by `local` instead of the emulator, so every view works on them as on live memory.
+ */
+export const virtualTarget = signal<{ cpus: Cpu[]; spaces: MemorySpace[]; local: LocalCdp | null; labelSpaces?: Record<string, string> }>({ cpus: [], spaces: [], local: null });
+/** Answers a CDP call for a virtual CPU or space, or returns undefined when the call is not for one. */
+export type LocalCdp = (service: string, method: string, request: any) => Promise<unknown> | undefined;
+
+/** What the target describes, with registers from the console's pack where the emulator listed none, and the
+ *  virtual CPUs and spaces (dumps); with no emulator connected, the virtual ones alone. */
 export const description = computed(() => {
   const d = described();
-  return d && withHardwareMaps(d, hardwareMapsFor(d.system.id));
+  const v = virtualTarget();
+  const live = d && withHardwareMaps(d, hardwareMapsFor(d.system.id));
+  if (!v.cpus.length && !v.spaces.length) { return live; }
+  const base: TargetDescription = live ?? {
+    system: { id: 'dumps', name: 'Memory dumps', manufacturer: '', variant: '' }, game: null, cpus: [], spaces: [], screens: [],
+    input_ports: [], storage: [], expansions: [], cheat_formats: [], capabilities: [], settings_schema_json: '', extensions: [], revision: 0,
+  };
+  return {
+    ...base,
+    cpus: [...base.cpus, ...v.cpus],
+    spaces: [...base.spaces, ...v.spaces],
+    capabilities: [...new Set([...base.capabilities, 'code.disassemble'])],
+  };
 });
+/** Whether a target or memory dump can be shown: views that read memory and code work when this holds. */
+export const hasTarget = computed(() => !!description());
 /** Whether the target is paused, and where (from Session events and calls). */
 export const paused = signal<{ reason: string; pcs: Record<string, number>; cpu?: string } | null>(null);
 /** Bumped on every pause, so views refresh what they show. */
@@ -50,6 +73,13 @@ export const modules = signal<Module[]>([]);
 
 /** A CDP call through the server. Bytes are base64 strings both ways. */
 export async function cdp<T = any>(service: string, method: string, request: unknown = {}): Promise<T> {
+  const local = virtualTarget().local?.(service, method, request);
+  if (local) { return local as Promise<T>; }
+  return cdpRemote<T>(service, method, request);
+}
+
+/** A CDP call to the emulator itself, never answered by Studio (memory dumps' calls go to `cdp`). */
+export async function cdpRemote<T = any>(service: string, method: string, request: unknown = {}): Promise<T> {
   const res = await fetch('/api/console/call', { method: 'POST', body: JSON.stringify({ service, method, request }) });
   const body = await res.json().catch(() => ({ error: `${service}.${method} failed (${res.status})` }));
   if (!res.ok) { throw new CdpError(body.error ?? `${service}.${method} failed`, body.code); }

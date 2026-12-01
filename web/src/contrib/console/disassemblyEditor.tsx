@@ -214,6 +214,15 @@ function Disassembly() {
 
   useEffect(() => { if (top !== null) { void load(top); } }, [rows, cpu?.id, top === null, hints]);
 
+  // A CPU with no program counter to follow (a memory dump) starts where its code does.
+  useEffect(() => {
+    if (!cpu || top !== null || requested.current || cpu.register_groups.length) { return; }
+    const space = d?.spaces.find(x => x.id === cpu.code_space);
+    const start = space && space.base <= 0x100000 && space.base + space.size > 0x100000 ? 0x100000 : space?.base ?? 0;
+    setFollow(false);
+    setTop(start);
+  }, [cpu?.id]);
+
   const scrollBy = (count: number) => {
     setFollow(false);
     if (!lines.length) { return; }
@@ -258,7 +267,7 @@ function Disassembly() {
     setPanel(null);
   };
 
-  if (!connected || !d) { return <div className="editor-message">No emulator is connected. Start one from Run and Debug.</div>; }
+  if (!d) { return <div className="editor-message">No emulator is connected. Start one from Run and Debug, or open a memory dump (Run: Open Memory Dump…).</div>; }
   if (!cpu) { return <div className="editor-message">This emulator does not disassemble.</div>; }
 
   const labelKey = (a: number) => labelAddress(d, cpu.code_space, a);
@@ -441,7 +450,7 @@ function Disassembly() {
           </select>
         )}
         <span className="spacer" />
-        <span className={`cd-state ${p ? 'paused' : 'live'}`}>{cpu.name} · {p ? 'paused' : 'running'}</span>
+        <span className={`cd-state ${p ? 'paused' : 'live'}`}>{cpu.name} · {cpu.id.startsWith('dump-') ? 'memory dump' : p ? 'paused' : 'running'}</span>
       </div>
       {panel && (
         <div className="cd-panel">

@@ -134,7 +134,7 @@ function MemoryView() {
     else if (row >= topRow + rows) { setTopRow(clampRow(row - rows + 1)); }
   };
 
-  if (!connected || !d) { return <div className="editor-message">No emulator is connected. Start one from Run and Debug.</div>; }
+  if (!d) { return <div className="editor-message">No emulator is connected. Start one from Run and Debug, or open a memory dump (Run: Open Memory Dump…).</div>; }
   if (!space) { return <div className="editor-message">This emulator describes no memory.</div>; }
 
   const digits = addressDigits(space.base + space.size);

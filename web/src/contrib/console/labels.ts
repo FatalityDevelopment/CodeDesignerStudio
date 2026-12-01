@@ -5,6 +5,7 @@
 import { computed, signal } from '../../base/signals';
 import { toDisposable, type Disposable } from '../../base/disposable';
 import type { TargetDescription } from './cdp';
+import { virtualTarget } from './consoleService';
 
 /** The layers, highest first. */
 export const LAYERS = ['user', 'game', 'modules', 'sdk', 'os', 'hardware'] as const;
@@ -91,14 +92,19 @@ const index = computed(() => {
 });
 
 /** Every winning label in a space, by address (for searching their names). */
+/** The space whose labels a space shows: a memory dump shows the labels of the CPU it was dumped from. */
+function labelSpace(space: string): string {
+  return virtualTarget().labelSpaces?.[space] ?? space;
+}
+
 export function labelsIn(space: string): ResolvedLabel[] {
-  const s = index().get(space);
+  const s = index().get(labelSpace(space));
   return s ? s.sorted.map(a => s.at.get(a)!) : [];
 }
 
 /** The label at exactly this address. */
 export function labelAt(space: string, address: number): ResolvedLabel | undefined {
-  return index().get(space)?.at.get(address);
+  return index().get(labelSpace(space))?.at.get(address);
 }
 
 /**
@@ -106,7 +112,7 @@ export function labelAt(space: string, address: number): ResolvedLabel | undefin
  * (or the label's size, when it has one).
  */
 export function labelNear(space: string, address: number, limit = 0x1000): { label: ResolvedLabel; offset: number } | undefined {
-  const s = index().get(space);
+  const s = index().get(labelSpace(space));
   if (!s) { return undefined; }
   let lo = 0;
   let hi = s.sorted.length - 1;

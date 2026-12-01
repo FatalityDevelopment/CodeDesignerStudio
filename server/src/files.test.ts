@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HttpError, listFiles, readRange, requirePath, sortEntries, statusFor, type Entry } from './files.ts';
+import { HttpError, listFiles, readRange, writeRange, requirePath, sortEntries, statusFor, type Entry } from './files.ts';
 
 test('paths must be given and absolute', () => {
   assert.throws(() => requirePath(null), HttpError);
@@ -57,6 +57,9 @@ test('readRange reads a stretch of a file, shorter at its end', async () => {
     assert.equal((await readRange(file, 100, 4)).length, 0);
     await assert.rejects(readRange(file, -1, 4), HttpError);
     await assert.rejects(readRange(file, 0, 65 * 1024 * 1024), /64 MiB/);
+    await writeRange(file, 2, new Uint8Array([9, 9]));
+    assert.deepEqual([...await readRange(file, 0, 8)], [0, 1, 9, 9, 4, 5, 6, 7]);
+    await assert.rejects(writeRange(join(root, 'missing.raw'), 0, new Uint8Array(1)));
   } finally {
     await rm(root, { recursive: true });
   }
