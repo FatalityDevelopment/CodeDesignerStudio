@@ -199,6 +199,8 @@ function packApi(a: Applied) {
     input: { quickPick: showQuickPick, inputBox: showInputBox, confirm, file: showFileDialog },
     files: {
       read: async (path: string) => (await fs.read(path)).bytes,
+      /** Up to `length` bytes of a file from `offset`, for disk images too big to read whole. */
+      readRange: async (path: string, offset: number, length: number) => (await fs.readRange(path, offset, length)).bytes,
       write: (path: string, bytes: Uint8Array) => fs.write(path, bytes, { create: true }),
       stat: fs.stat,
       list: fs.list,

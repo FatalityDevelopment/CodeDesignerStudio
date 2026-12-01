@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HttpError, listFiles, requirePath, sortEntries, statusFor, type Entry } from './files.ts';
+import { HttpError, listFiles, readRange, requirePath, sortEntries, statusFor, type Entry } from './files.ts';
 
 test('paths must be given and absolute', () => {
   assert.throws(() => requirePath(null), HttpError);
@@ -42,6 +42,21 @@ test('listFiles walks the tree, skips excluded folders and stops at the limit', 
     const two = await listFiles(root, ['node_modules'], 2);
     assert.equal(two.files.length, 2);
     assert.equal(two.truncated, true);
+  } finally {
+    await rm(root, { recursive: true });
+  }
+});
+
+test('readRange reads a stretch of a file, shorter at its end', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cds-range-'));
+  try {
+    const file = join(root, 'disk.raw');
+    await writeFile(file, Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]));
+    assert.deepEqual([...await readRange(file, 2, 3)], [2, 3, 4]);
+    assert.deepEqual([...await readRange(file, 6, 10)], [6, 7]);
+    assert.equal((await readRange(file, 100, 4)).length, 0);
+    await assert.rejects(readRange(file, -1, 4), HttpError);
+    await assert.rejects(readRange(file, 0, 65 * 1024 * 1024), /64 MiB/);
   } finally {
     await rm(root, { recursive: true });
   }

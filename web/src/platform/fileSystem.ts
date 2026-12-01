@@ -69,6 +69,11 @@ export const fs = {
     const res = await call('GET', 'read', { path });
     return { bytes: new Uint8Array(await res.arrayBuffer()), mtime: Number(res.headers.get('X-Mtime') ?? 0) };
   },
+  /** Up to `length` bytes from `offset` (fewer past the end), and the file's size: for images too big to read whole. */
+  readRange: async (path: string, offset: number, length: number): Promise<{ bytes: Uint8Array; size: number }> => {
+    const res = await call('GET', 'read', { path, offset: String(offset), length: String(length) });
+    return { bytes: new Uint8Array(await res.arrayBuffer()), size: Number(res.headers.get('X-Size') ?? 0) };
+  },
   /** Writes a file; `create` allows a new one, `overwrite: false` refuses an existing one. */
   write: async (path: string, bytes: Uint8Array, options: { create?: boolean; overwrite?: boolean } = {}): Promise<{ mtime: number }> =>
     (await call('PUT', 'write', {
