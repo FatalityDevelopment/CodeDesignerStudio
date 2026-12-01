@@ -4419,6 +4419,470 @@ async function followIopModules(api) {
   });
 }
 
+// ../packs/ps2/src/icon.ts
+var IconError = class extends Error {
+};
+var ICON_SYS_SIZE = 964;
+var TEXTURE_SIZE = 128;
+var TEXTURE_BYTES = TEXTURE_SIZE * TEXTURE_SIZE * 2;
+var MODEL_MAGIC = 65536;
+var ANIMATION_MAGIC = 1;
+var FIXED = 4096;
+function asciiz(b, at, len) {
+  let s = "";
+  for (let i = at; i < at + len && i < b.length && b[i] !== 0; i++) {
+    if (b[i] >= 32 && b[i] < 127) {
+      s += String.fromCharCode(b[i]);
+    }
+  }
+  return s.trim();
+}
+function parseIconSys(bytes, titleOf) {
+  if (bytes.length < ICON_SYS_SIZE) {
+    throw new IconError(`icon.sys is too short (${bytes.length} bytes).`);
+  }
+  if (asciiz(bytes, 0, 4) !== "PS2D") {
+    throw new IconError("icon.sys does not start with PS2D.");
+  }
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u326 = (at) => v.getUint32(at, true);
+  const f32 = (at) => v.getFloat32(at, true);
+  const rgbU = (at) => [u326(at) & 255, u326(at + 4) & 255, u326(at + 8) & 255];
+  const rgbF = (at) => [f32(at), f32(at + 4), f32(at + 8)];
+  return {
+    title: titleOf(bytes) ?? "",
+    backgroundAlpha: u326(12),
+    background: [rgbU(16), rgbU(32), rgbU(48), rgbU(64)],
+    lightDirections: [rgbF(80), rgbF(96), rgbF(112)],
+    lightColors: [rgbF(128), rgbF(144), rgbF(160)],
+    ambient: rgbF(176),
+    iconFiles: { normal: asciiz(bytes, 260, 64), copy: asciiz(bytes, 324, 64), delete: asciiz(bytes, 388, 64) }
+  };
+}
+function parseIcon(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 0;
+  const need = (n, what) => {
+    if (at + n > bytes.length) {
+      throw new IconError(`The icon ends in its ${what}.`);
+    }
+  };
+  need(20, "header");
+  if (v.getUint32(0, true) !== MODEL_MAGIC) {
+    throw new IconError("This is not a PS2 icon (bad magic).");
+  }
+  const shapes = v.getUint32(4, true);
+  const texType = v.getUint32(8, true);
+  const vertexCount = v.getUint32(16, true);
+  at = 20;
+  if (shapes < 1 || shapes > 64) {
+    throw new IconError(`The icon has ${shapes} animation shapes.`);
+  }
+  if (vertexCount < 1 || vertexCount > 65535 || vertexCount % 3) {
+    throw new IconError(`The icon has ${vertexCount} vertices.`);
+  }
+  const positions = Array.from({ length: shapes }, () => new Float32Array(vertexCount * 3));
+  const normals = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const colors = new Float32Array(vertexCount * 4);
+  need(vertexCount * (shapes * 8 + 16), "vertices");
+  for (let i = 0; i < vertexCount; i++) {
+    for (let s = 0; s < shapes; s++) {
+      for (let k = 0; k < 3; k++) {
+        positions[s][i * 3 + k] = v.getInt16(at + k * 2, true) / FIXED;
+      }
+      at += 8;
+    }
+    for (let k = 0; k < 3; k++) {
+      normals[i * 3 + k] = v.getInt16(at + k * 2, true) / FIXED;
+    }
+    at += 8;
+    uvs[i * 2] = v.getInt16(at, true) / FIXED;
+    uvs[i * 2 + 1] = v.getInt16(at + 2, true) / FIXED;
+    at += 4;
+    for (let k = 0; k < 4; k++) {
+      colors[i * 4 + k] = Math.min(1, bytes[at + k] / 128);
+    }
+    at += 4;
+  }
+  need(20, "animation header");
+  if (v.getUint32(at, true) !== ANIMATION_MAGIC) {
+    throw new IconError("The icon's animation header is missing.");
+  }
+  const frameLength = v.getUint32(at + 4, true);
+  const speed = v.getFloat32(at + 8, true);
+  const frames = v.getUint32(at + 16, true);
+  at += 20;
+  for (let f = 0; f < frames; f++) {
+    need(16, "animation frames");
+    const keys = v.getUint32(at + 4, true);
+    at += 16 + 8 * Math.max(0, keys - 1);
+  }
+  if (at > bytes.length) {
+    throw new IconError("The icon ends in its animation frames.");
+  }
+  let texture;
+  if (texType & 4) {
+    const raw = texType & 8 ? decompress(bytes, at) : bytes.subarray(at, at + TEXTURE_BYTES);
+    if (raw.length === TEXTURE_BYTES) {
+      texture = abgr1555ToRgba(raw);
+    }
+  }
+  return {
+    shapes,
+    vertexCount,
+    positions,
+    normals,
+    uvs,
+    colors,
+    texture,
+    frameLength: Math.max(1, frameLength),
+    speed: Number.isFinite(speed) && speed > 0 ? speed : 1
+  };
+}
+function decompress(bytes, at) {
+  const out = new Uint8Array(TEXTURE_BYTES);
+  if (at + 4 > bytes.length) {
+    return out.subarray(0, 0);
+  }
+  const size2 = new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0, true);
+  const end = Math.min(bytes.length, at + 4 + size2);
+  let i = at + 4;
+  let o = 0;
+  while (i + 2 <= end && o < TEXTURE_BYTES) {
+    const code = bytes[i] | bytes[i + 1] << 8;
+    i += 2;
+    if (code & 32768) {
+      const n = Math.min((65536 - code) * 2, TEXTURE_BYTES - o, end - i);
+      out.set(bytes.subarray(i, i + n), o);
+      o += n;
+      i += (65536 - code) * 2;
+    } else {
+      if (i + 2 > end) {
+        break;
+      }
+      for (let r = 0; r < code && o < TEXTURE_BYTES; r++) {
+        out[o++] = bytes[i];
+        out[o++] = bytes[i + 1];
+      }
+      i += 2;
+    }
+  }
+  return out.subarray(0, o);
+}
+function abgr1555ToRgba(raw) {
+  const out = new Uint8Array((raw.length >> 1) * 4);
+  const five = (x) => x << 3 | x >> 2;
+  for (let p = 0; p < raw.length >> 1; p++) {
+    const c = raw[p * 2] | raw[p * 2 + 1] << 8;
+    out[p * 4] = five(c & 31);
+    out[p * 4 + 1] = five(c >> 5 & 31);
+    out[p * 4 + 2] = five(c >> 10 & 31);
+    out[p * 4 + 3] = 255;
+  }
+  return out;
+}
+function animationAt(model, seconds) {
+  if (model.shapes < 2) {
+    return { shape: 0, next: 0, t: 0 };
+  }
+  const frame = seconds * 60 * model.speed % model.frameLength;
+  const per = model.frameLength / model.shapes;
+  const shape = Math.min(model.shapes - 1, Math.floor(frame / per));
+  return { shape, next: (shape + 1) % model.shapes, t: (frame - shape * per) / per };
+}
+function fitOf(model) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const p of model.positions) {
+    for (let i = 0; i < p.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        min[k] = Math.min(min[k], p[i + k]);
+        max[k] = Math.max(max[k], p[i + k]);
+      }
+    }
+  }
+  const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+  let r = 0;
+  for (const p of model.positions) {
+    for (let i = 0; i < p.length; i += 3) {
+      r = Math.max(r, Math.hypot(p[i] - center[0], p[i + 1] - center[1], p[i + 2] - center[2]));
+    }
+  }
+  return { center, scale: r > 0 ? 1 / r : 1 };
+}
+
+// ../packs/ps2/src/iconRenderer.ts
+var VERTEX = `#version 300 es
+in vec3 position; in vec3 nextPosition; in vec3 normal; in vec2 uv; in vec4 color;
+uniform float tween; uniform mat4 model; uniform mat4 projection;
+out vec2 vUv; out vec4 vColor; out vec3 vNormal;
+void main() {
+  vUv = uv; vColor = color;
+  vNormal = mat3(model) * normal;
+  gl_Position = projection * model * vec4(mix(position, nextPosition, tween), 1.0);
+}`;
+var FRAGMENT = `#version 300 es
+precision mediump float;
+in vec2 vUv; in vec4 vColor; in vec3 vNormal;
+uniform sampler2D tex; uniform bool hasTexture;
+uniform vec3 ambient; uniform vec3 lightDir[3]; uniform vec3 lightColor[3];
+out vec4 outColor;
+void main() {
+  vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
+  vec3 light = ambient;
+  for (int i = 0; i < 3; i++) { light += lightColor[i] * max(dot(n, -normalize(lightDir[i] + 1e-6)), 0.0); }
+  vec3 base = hasTexture ? texture(tex, vUv).rgb * vColor.rgb : vColor.rgb;
+  outColor = vec4(clamp(base * clamp(light, 0.0, 1.0), 0.0, 1.0), 1.0);
+}`;
+var BG_VERTEX = `#version 300 es
+in vec2 corner; in vec3 color; out vec3 vColor;
+void main() { vColor = color; gl_Position = vec4(corner, 0.0, 1.0); }`;
+var BG_FRAGMENT = `#version 300 es
+precision mediump float;
+in vec3 vColor; uniform float alpha; out vec4 outColor;
+void main() { outColor = vec4(vColor, alpha); }`;
+function perspective(fovY, aspect, near, far) {
+  const f = 1 / Math.tan(fovY / 2);
+  const m = new Float32Array(16);
+  m[0] = f / aspect;
+  m[5] = f;
+  m[10] = (far + near) / (near - far);
+  m[11] = -1;
+  m[14] = 2 * far * near / (near - far);
+  return m;
+}
+function modelMatrix(yaw, pitch, scale, center, distance) {
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const r = [
+    cy,
+    sp * sy,
+    -cp * sy,
+    0,
+    -cp,
+    -sp,
+    sy,
+    -sp * cy,
+    cp * cy
+  ];
+  const m = new Float32Array(16);
+  for (let c = 0; c < 3; c++) {
+    for (let row = 0; row < 3; row++) {
+      m[c * 4 + row] = r[c * 3 + row] * scale;
+    }
+  }
+  for (let row = 0; row < 3; row++) {
+    m[12 + row] = -(m[row] * center[0] + m[4 + row] * center[1] + m[8 + row] * center[2]);
+  }
+  m[14] -= distance;
+  m[15] = 1;
+  return m;
+}
+function compile(gl, vertex, fragment) {
+  const program = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(shader) ?? "shader");
+    }
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(program) ?? "program");
+  }
+  return program;
+}
+var IconStage = class {
+  canvas = document.createElement("canvas");
+  gl;
+  program;
+  bgProgram;
+  bgBuffer;
+  gpu = /* @__PURE__ */ new WeakMap();
+  views = /* @__PURE__ */ new Map();
+  start = performance.now();
+  frame = 0;
+  constructor() {
+    const gl = this.canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: false });
+    if (!gl) {
+      throw new Error("WebGL 2 is not available.");
+    }
+    this.gl = gl;
+    this.program = compile(gl, VERTEX, FRAGMENT);
+    this.bgProgram = compile(gl, BG_VERTEX, BG_FRAGMENT);
+    this.bgBuffer = gl.createBuffer();
+  }
+  /** Draws `view` into `target` every frame until the returned function is called. */
+  show(target, view) {
+    this.views.set(target, view);
+    if (!this.frame) {
+      this.frame = requestAnimationFrame(this.tick);
+    }
+    return () => {
+      this.views.delete(target);
+      if (!this.views.size && this.frame) {
+        cancelAnimationFrame(this.frame);
+        this.frame = 0;
+      }
+    };
+  }
+  tick = () => {
+    this.frame = requestAnimationFrame(this.tick);
+    if (document.hidden) {
+      return;
+    }
+    const seconds = (performance.now() - this.start) / 1e3;
+    for (const [target, view] of this.views) {
+      if (!target.isConnected || !target.clientWidth) {
+        continue;
+      }
+      this.draw(target, view, seconds);
+    }
+  };
+  draw(target, view, seconds) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.round(target.clientWidth * dpr);
+    const h = Math.round(target.clientHeight * dpr);
+    if (target.width !== w || target.height !== h) {
+      target.width = w;
+      target.height = h;
+    }
+    const { gl, canvas } = this;
+    if (canvas.width < w || canvas.height < h) {
+      canvas.width = Math.max(canvas.width, w);
+      canvas.height = Math.max(canvas.height, h);
+    }
+    gl.viewport(0, 0, w, h);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (view.background && view.sys) {
+      this.drawBackground(view.sys);
+    }
+    if (view.model) {
+      this.drawModel(view.model, view.sys, w / h, seconds);
+    }
+    const ctx = target.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, w, h);
+  }
+  drawBackground(sys) {
+    const { gl } = this;
+    const [tl, tr, bl, br] = sys.background.map((c) => c.map((x) => x / 255));
+    const data = new Float32Array([
+      -1,
+      1,
+      ...tl,
+      1,
+      1,
+      ...tr,
+      -1,
+      -1,
+      ...bl,
+      1,
+      -1,
+      ...br
+    ]);
+    gl.useProgram(this.bgProgram);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.bgBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
+    const corner = gl.getAttribLocation(this.bgProgram, "corner");
+    const color = gl.getAttribLocation(this.bgProgram, "color");
+    gl.enableVertexAttribArray(corner);
+    gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(color);
+    gl.vertexAttribPointer(color, 3, gl.FLOAT, false, 20, 8);
+    gl.uniform1f(gl.getUniformLocation(this.bgProgram, "alpha"), Math.min(1, sys.backgroundAlpha / 128));
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.BLEND);
+    gl.disableVertexAttribArray(corner);
+    gl.disableVertexAttribArray(color);
+  }
+  upload(model) {
+    const cached = this.gpu.get(model);
+    if (cached) {
+      return cached;
+    }
+    const { gl } = this;
+    const buffer = (data) => {
+      const b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      return b;
+    };
+    let texture = null;
+    if (model.texture) {
+      texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, TEXTURE_SIZE, TEXTURE_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, model.texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    const gpu = {
+      shapes: model.positions.map(buffer),
+      normals: buffer(model.normals),
+      uvs: buffer(model.uvs),
+      colors: buffer(model.colors),
+      texture,
+      fit: fitOf(model)
+    };
+    this.gpu.set(model, gpu);
+    return gpu;
+  }
+  drawModel(model, sys, aspect, seconds) {
+    const { gl, program } = this;
+    const gpu = this.upload(model);
+    const { shape, next, t } = animationAt(model, seconds);
+    gl.useProgram(program);
+    const attrib = (name, buffer, size2) => {
+      const at = gl.getAttribLocation(program, name);
+      if (at < 0) {
+        return;
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.enableVertexAttribArray(at);
+      gl.vertexAttribPointer(at, size2, gl.FLOAT, false, 0, 0);
+    };
+    attrib("position", gpu.shapes[shape], 3);
+    attrib("nextPosition", gpu.shapes[next], 3);
+    attrib("normal", gpu.normals, 3);
+    attrib("uv", gpu.uvs, 2);
+    attrib("color", gpu.colors, 4);
+    const u = (name) => gl.getUniformLocation(program, name);
+    gl.uniform1f(u("tween"), t);
+    gl.uniformMatrix4fv(u("projection"), false, perspective(Math.PI / 6, aspect, 0.1, 20));
+    gl.uniformMatrix4fv(u("model"), false, modelMatrix(0.4 + seconds * 0.6, 0.12, gpu.fit.scale, gpu.fit.center, 4.2));
+    gl.uniform1i(u("hasTexture"), gpu.texture ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.texture);
+    gl.uniform1i(u("tex"), 0);
+    const lit = sys && (sys.ambient.some((x) => x > 0) || sys.lightColors.some((c) => c.some((x) => x > 0)));
+    gl.uniform3fv(u("ambient"), lit ? sys.ambient : [1, 1, 1]);
+    gl.uniform3fv(u("lightDir"), (sys?.lightDirections ?? [[0, 0, 1], [0, 0, 1], [0, 0, 1]]).flat());
+    gl.uniform3fv(u("lightColor"), lit ? sys.lightColors.flat() : new Float32Array(9));
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.drawArrays(gl.TRIANGLES, 0, model.vertexCount);
+    gl.disable(gl.DEPTH_TEST);
+  }
+};
+
 // ../packs/ps2/src/memcard.ts
 var MAGIC = "Sony PS2 Memory Card Format ";
 var PAGE = 512;
@@ -4991,41 +5455,130 @@ function folderOf(path) {
 function sep(path) {
   return path.includes("\\") ? "\\" : "/";
 }
+function iconsOf(read) {
+  let sys;
+  try {
+    sys = parseIconSys(read("icon.sys"), iconSysTitle);
+  } catch (err) {
+    return { models: {}, problem: err.message };
+  }
+  const loaded = /* @__PURE__ */ new Map();
+  const model = (file) => {
+    if (!file) {
+      return void 0;
+    }
+    if (!loaded.has(file.toLowerCase())) {
+      try {
+        loaded.set(file.toLowerCase(), parseIcon(read(file)));
+      } catch {
+        loaded.set(file.toLowerCase(), void 0);
+      }
+    }
+    return loaded.get(file.toLowerCase());
+  };
+  const models = { normal: model(sys.iconFiles.normal), copy: model(sys.iconFiles.copy), delete: model(sys.iconFiles.delete) };
+  return { sys, models, problem: models.normal ? void 0 : `${sys.iconFiles.normal || "The icon"} is not in the save (the console's own icon).` };
+}
 function memoryCardEditor(api) {
   const { React, h } = api;
+  let stage;
+  const stageOf = () => {
+    if (stage === void 0) {
+      try {
+        stage = new IconStage();
+      } catch {
+        stage = null;
+      }
+    }
+    return stage;
+  };
   function insertedIn(path) {
     if (api.target.status().state !== "connected") {
       return void 0;
     }
     return api.target.description()?.storage.find((s) => s.current?.path?.toLowerCase() === path.toLowerCase());
   }
-  function SaveRow({ save, title, busy, act }) {
-    const [open, setOpen] = React.useState(false);
+  function Icon({ view, className }) {
+    const ref = React.useRef(null);
+    const s = view.model || view.background ? stageOf() : null;
+    React.useEffect(() => ref.current && s ? s.show(ref.current, view) : void 0, [s, view.model, view.sys, view.background]);
+    if (!s) {
+      return h("div", { className: `${className} ps2mc-noicon` }, h("span", { className: "codicon codicon-save" }));
+    }
+    return h("canvas", { ref, className });
+  }
+  function SaveRow({ save, icons, selected, onSelect }) {
+    const view = React.useMemo(() => ({ model: icons?.models.normal, sys: icons?.sys }), [icons]);
+    const title = icons?.sys?.title;
     return h(
-      React.Fragment,
-      null,
+      "div",
+      { className: `ps2mc-save${selected ? " selected" : ""}`, onClick: onSelect, role: "option", "aria-selected": selected },
+      h(Icon, { view, className: "ps2mc-thumb" }),
       h(
-        "tr",
-        { className: "ps2mc-row", onClick: () => setOpen(!open) },
-        h("td", null, h("span", { className: `codicon codicon-${open ? "chevron-down" : "chevron-right"}` })),
-        h("td", null, h("div", { className: "ps2mc-title" }, title ?? save.name), title ? h("div", { className: "muted ps2mc-folder" }, save.name) : null),
-        h("td", { className: "ps2mc-num" }, size(save.sizeOnCard)),
-        h("td", null, save.modified.getTime() ? save.modified.toLocaleString() : ""),
-        h(
-          "td",
-          { className: "ps2mc-actions", onClick: (e) => e.stopPropagation() },
-          h("button", { className: "button secondary", disabled: busy, onClick: () => act("export", save) }, "Export…"),
-          h("button", { className: "button secondary", disabled: busy, onClick: () => act("delete", save) }, "Delete")
-        )
+        "div",
+        { className: "ps2mc-save-text" },
+        h("div", { className: "ps2mc-title" }, title || save.name),
+        h("div", { className: "muted ps2mc-folder" }, title ? save.name : "")
       ),
-      open ? save.files.map((f) => h(
-        "tr",
-        { key: f.name, className: "ps2mc-file" },
-        h("td", null),
-        h("td", null, h("code", null, f.name)),
-        h("td", { className: "ps2mc-num" }, f.size.toLocaleString()),
-        h("td", { colSpan: 2 })
-      )) : null
+      h(
+        "div",
+        { className: "ps2mc-save-meta muted" },
+        h("div", null, size(save.sizeOnCard)),
+        h("div", null, save.modified.getTime() ? save.modified.toLocaleDateString() : "")
+      )
+    );
+  }
+  function Preview({ save, icons, busy, act }) {
+    const [which, setWhich] = React.useState("normal");
+    React.useEffect(() => setWhich("normal"), [save.name]);
+    const sys = icons?.sys;
+    const files = sys?.iconFiles;
+    const variants = files ? ["normal", "copy", "delete"].filter((k, i, all) => icons?.models[k] && all.findIndex((o) => files[o].toLowerCase() === files[k].toLowerCase()) === i) : [];
+    const view = React.useMemo(() => ({ model: icons?.models[which] ?? icons?.models.normal, sys, background: true }), [icons, which, sys]);
+    const titleLines = sys?.title ? [sys.title] : [save.name];
+    return h(
+      "div",
+      { className: "ps2mc-preview" },
+      h(
+        "div",
+        { className: "ps2mc-stage" },
+        h(Icon, { view, className: "ps2mc-stage-canvas" }),
+        !icons?.models.normal ? h("div", { className: "ps2mc-stage-note muted" }, icons?.problem ?? "No icon.sys in this save.") : null
+      ),
+      variants.length > 1 ? h("div", { className: "ps2mc-variants", role: "tablist" }, variants.map((k) => h(
+        "button",
+        { key: k, role: "tab", "aria-selected": which === k, className: `ps2mc-variant${which === k ? " active" : ""}`, onClick: () => setWhich(k) },
+        k === "normal" ? "List" : k === "copy" ? "Copy" : "Delete"
+      ))) : null,
+      h("div", { className: "ps2mc-preview-title" }, titleLines.map((l) => h("div", { key: l }, l))),
+      h("div", { className: "muted ps2mc-folder" }, save.name),
+      h(
+        "dl",
+        { className: "ps2mc-details" },
+        h("dt", null, "Size"),
+        h("dd", null, size(save.sizeOnCard)),
+        h("dt", null, "Created"),
+        h("dd", null, save.created.getTime() ? save.created.toLocaleString() : "—"),
+        h("dt", null, "Modified"),
+        h("dd", null, save.modified.getTime() ? save.modified.toLocaleString() : "—")
+      ),
+      h(
+        "div",
+        { className: "ps2mc-preview-actions" },
+        h("button", { className: "button secondary", disabled: busy, onClick: () => act("export", save) }, "Export…"),
+        h("button", { className: "button secondary", disabled: busy, onClick: () => act("delete", save) }, "Delete")
+      ),
+      h(
+        "table",
+        { className: "ps2mc-files" },
+        h("thead", null, h("tr", null, h("th", null, "File"), h("th", { className: "ps2mc-num" }, "Bytes"))),
+        h("tbody", null, save.files.map((f) => h(
+          "tr",
+          { key: f.name },
+          h("td", null, h("code", null, f.name)),
+          h("td", { className: "ps2mc-num" }, f.size.toLocaleString())
+        )))
+      )
     );
   }
   function CardView({ path }) {
@@ -5033,6 +5586,8 @@ function memoryCardEditor(api) {
     const [fileSize, setFileSize] = React.useState(0);
     const [problem, setProblem] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
+    const [selected, setSelected] = React.useState(null);
+    const [filter, setFilter] = React.useState("");
     const load = async () => {
       try {
         const bytes = await api.files.read(path);
@@ -5048,13 +5603,14 @@ function memoryCardEditor(api) {
       void load();
     }, [path]);
     const slot = insertedIn(path);
-    const titles = React.useMemo(() => new Map((card?.saves() ?? []).map((s) => {
-      try {
-        return [s.name, iconSysTitle(card.readFile(s.name, "icon.sys"))];
-      } catch {
-        return [s.name, void 0];
-      }
-    })), [card]);
+    const saves = React.useMemo(() => card?.saves() ?? [], [card]);
+    const icons = React.useMemo(() => new Map(saves.map((s) => [s.name, iconsOf((file) => card.readFile(s.name, file))])), [card, saves]);
+    const shown = saves.filter((s) => {
+      const q = filter.trim().toLowerCase();
+      return !q || s.name.toLowerCase().includes(q) || (icons.get(s.name)?.sys?.title ?? "").toLowerCase().includes(q);
+    });
+    const current = saves.find((s) => s.name === selected) ?? shown[0];
+    const titleOf = (s) => icons.get(s.name)?.sys?.title || s.name;
     const change = async (work) => {
       if (insertedIn(path)) {
         api.notifications.warn("Eject the card in Console Setup first: the running emulator would write its own copy over the change.");
@@ -5085,12 +5641,12 @@ function memoryCardEditor(api) {
             return;
           }
           await api.files.write(target, card.exportPsu(save.name));
-          api.notifications.info(`Exported ${titles.get(save.name) ?? save.name} to ${target}.`);
+          api.notifications.info(`Exported ${titleOf(save)} to ${target}.`);
         })().catch((err) => api.notifications.error(err.message));
         return;
       }
       void change(async () => {
-        if (!await api.input.confirm(`Delete ${titles.get(save.name) ?? save.name} from this card?`, save.name, "Delete")) {
+        if (!await api.input.confirm(`Delete ${titleOf(save)} from this card?`, save.name, "Delete")) {
           return false;
         }
         card.deleteSave(save.name);
@@ -5116,6 +5672,7 @@ function memoryCardEditor(api) {
         name = card.importPsu(bytes, { overwrite: true });
       }
       await api.files.write(path, card.image);
+      setSelected(name);
       api.notifications.info(`Imported ${name}.`);
     });
     const format = () => void change(async () => {
@@ -5124,20 +5681,35 @@ function memoryCardEditor(api) {
       }
       await api.files.write(path, MemoryCard.format({ ecc: fileSize === 0 || fileSize >= ECC_SIZE }));
     });
+    const onKeyDown = (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") {
+        return;
+      }
+      const i = shown.findIndex((s) => s.name === current?.name);
+      const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (next) {
+        setSelected(next.name);
+        e.preventDefault();
+      }
+    };
     const space = card?.space();
-    const saves = card?.saves() ?? [];
-    return h("div", { className: "accounts" }, h(
+    return h(
       "div",
-      { className: "accounts-inner wide" },
+      { className: "ps2mc" },
       h(
         "div",
-        { className: "mcp-title" },
+        { className: "ps2mc-header" },
         h("h1", null, path.split(/[\\/]/).pop()),
-        h("span", { className: "muted" }, space ? `PS2 memory card · ${size(space.total - space.free)} used · ${size(space.free)} free${card.hasEcc ? "" : " · no ECC"}` : "PS2 memory card"),
+        h("span", { className: "muted" }, space ? `PS2 memory card · ${saves.length} save${saves.length === 1 ? "" : "s"} · ${size(space.total - space.free)} used · ${size(space.free)} free${card.hasEcc ? "" : " · no ECC"}` : "PS2 memory card"),
         h("span", { className: "spacer" }),
         card ? h("button", { className: "button", disabled: busy || !!slot, onClick: importPsu }, "Import .psu…") : null,
         h("button", { className: "button secondary", disabled: busy, onClick: () => void load() }, "Reload")
       ),
+      space ? h(
+        "div",
+        { className: "ps2mc-space", title: `${size(space.total - space.free)} of ${size(space.total)}` },
+        h("div", { style: { width: `${(space.total - space.free) / space.total * 100}%` } })
+      ) : null,
       slot ? h(
         "div",
         { className: "chat-notice" },
@@ -5158,12 +5730,22 @@ function memoryCardEditor(api) {
         ) : null
       ) : null,
       card ? saves.length ? h(
-        "table",
-        { className: "ps2mc-table" },
-        h("thead", null, h("tr", null, h("th", null), h("th", null, "Save"), h("th", { className: "ps2mc-num" }, "Size"), h("th", null, "Modified"), h("th", null))),
-        h("tbody", null, saves.map((s) => h(SaveRow, { key: s.name, save: s, title: titles.get(s.name), busy: busy || !!slot, act })))
+        "div",
+        { className: "ps2mc-body" },
+        h(
+          "div",
+          { className: "ps2mc-list-pane" },
+          h("input", { className: "input ps2mc-filter", placeholder: "Filter saves", value: filter, onChange: (e) => setFilter(e.target.value) }),
+          h(
+            "div",
+            { className: "ps2mc-list", role: "listbox", tabIndex: 0, onKeyDown },
+            shown.map((s) => h(SaveRow, { key: s.name, save: s, icons: icons.get(s.name), selected: s.name === current?.name, onSelect: () => setSelected(s.name) })),
+            shown.length ? null : h("p", { className: "muted ps2mc-empty" }, "No saves match.")
+          )
+        ),
+        current ? h(Preview, { save: current, icons: icons.get(current.name), busy: busy || !!slot, act }) : null
       ) : h("p", { className: "muted" }, "No saves on this card.") : null
-    ));
+    );
   }
   return (input) => h(CardView, { path: input.resource });
 }
