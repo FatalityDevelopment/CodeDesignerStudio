@@ -526,3 +526,30 @@ select.cd-tool { padding: 0 4px; }
 .mdiff-asm-a { color: var(--vscode-gitDecoration-deletedResourceForeground, #c74e39); }
 .mdiff-asm-b { color: var(--vscode-gitDecoration-addedResourceForeground, #81b88b); }
 .mdiff-more { margin-top: 4px; }
+
+/* The Cheat Scanner: the scan form, a status line, then the results (and pointer chains beside them). */
+.scan { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
+.scan-form { padding: 8px 12px; border-bottom: 1px solid var(--vscode-widget-border, #ffffff1a); display: flex; flex-direction: column; gap: 6px; }
+.scan-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.scan-row .spacer, .scan-status .spacer, .scan-pointers-head .spacer { flex: 1; }
+.scan-field { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--vscode-descriptionForeground); }
+.scan-field .select, .scan-field .input { color: var(--vscode-input-foreground); font-size: 13px; }
+.scan-value .input { width: 160px; }
+.scan-addr .input { width: 90px; }
+.scan-check { display: flex; align-items: center; gap: 4px; padding-bottom: 4px; white-space: nowrap; }
+.scan-status { display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-bottom: 1px solid var(--vscode-widget-border, #ffffff1a); min-height: 28px; }
+.scan-body { flex: 1; min-height: 0; display: flex; }
+.scan-results { flex: 1; overflow: auto; }
+.scan-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.scan-table th { position: sticky; top: 0; background: var(--vscode-editor-background); text-align: left; font-weight: 600; color: var(--vscode-descriptionForeground); padding: 3px 8px; border-bottom: 1px solid var(--vscode-widget-border); }
+.scan-table td { padding: 1px 8px; white-space: nowrap; }
+.scan-table tr:hover { background: var(--vscode-list-hoverBackground); }
+.scan-table tr.selected { background: var(--vscode-list-inactiveSelectionBackground); }
+.scan-table code { font-family: var(--vscode-editor-font-family); }
+.scan-changed code { color: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d); }
+.scan-actions { text-align: right; width: 1%; }
+.scan-pager { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px; }
+.scan-pointers { width: 340px; border-left: 1px solid var(--vscode-widget-border, #ffffff1a); display: flex; flex-direction: column; min-height: 0; }
+.scan-pointers-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--vscode-widget-border, #ffffff1a); }
+.scan-pointers-list { flex: 1; overflow: auto; padding: 6px 10px; font-size: 12px; }
+.scan-pointers-list code { font-family: var(--vscode-editor-font-family); }

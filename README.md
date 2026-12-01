@@ -59,6 +59,12 @@ debugger and its memory regions.
     dump. Changes show as hunks of changed words with both sides' values, the difference (and as floats), and what
     each side disassembles to; filter by address range, open a hunk in Memory, or copy side B's words as raw cheat
     codes.
+  - **Cheat Scanner** (the search button on Cheats, or the command), as Cheat Engine's: First Scan for a value
+    (integers of 1 to 8 bytes, signed or not, in decimal or hex; floats; text; byte patterns) or an unknown one in
+    any memory space and range, then Next Scan (changed, unchanged, increased, decreased, by an amount, or a value)
+    until few are left, with Undo. It runs in the emulator (CDP Search), so memory never leaves it. Results show their
+    value now beside the last scan's; write a value to one or many, open one in Memory, copy them as raw cheat codes,
+    or find pointer chains that lead to one.
   - **Run side bar:** Registers (per CPU and group, changes since the last pause highlighted, double-click to edit),
     Breakpoints (enable, hit counts, remove), and the Memory Map (every space and its regions, opening in Memory).
 - **Console Setup** (gear in the Run side bar or the Game view), built from what the emulator describes:
