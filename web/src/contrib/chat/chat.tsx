@@ -66,6 +66,10 @@ export function activateChat(): void {
       'ps2Emulator.debugServer': { type: 'string', default: '127.0.0.1:28100', order: 2, description: 'Address of Ps2Emulator\'s debug server (ps2 … --debug-server).' },
       'ps2Emulator.bios': { type: 'string', default: '', common: true, order: 3, description: 'The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer: use your own dump.' },
       'ps2Emulator.nvram': { type: 'string', default: '', order: 4, description: 'The NVRAM file beside the BIOS (scphNNNNN.nvm). Empty: Ps2Emulator uses its own.' },
+      'ps2Emulator.memoryCard1': { type: 'string', default: '', common: true, order: 4.1, description: 'The memory card in slot 1 when Studio starts Ps2Emulator (--memcard): a card image (.ps2) or a folder of saves, as PCSX2\'s folder memory cards. Created blank if missing; saved when the emulator stops. Empty: the slot starts empty (a console workspace\'s cards still go in).' },
+      'ps2Emulator.memoryCard2': { type: 'string', default: '', order: 4.2, description: 'The memory card in slot 2 (--memcard2): a card image or a folder of saves, as for slot 1.' },
+      'ps2Emulator.network': { type: 'boolean', default: false, common: true, order: 5, description: 'Plug in the network adapter (DEV9) when Studio starts Ps2Emulator (--network): games go online through its built-in NAT. Takes effect at the next start.' },
+      'ps2Emulator.hdd': { type: 'string', default: '', common: true, order: 6, description: 'A hard disk image (a raw image, as PCSX2\'s DEV9hdd.raw) for the network adapter\'s hard disk (--hdd). Empty: no hard disk. Console Setup > Memory Cards & Storage creates one while the emulator runs.' },
     },
   });
 

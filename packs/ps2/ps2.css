@@ -2,6 +2,7 @@
 
 /* The memory card editor: a header, the space bar, then the save list beside the selected save's preview. */
 .ps2mc { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 20px 24px 16px; gap: 10px; overflow: hidden; }
+.ps2mc-dragging { outline: 2px dashed var(--vscode-focusBorder, #007fd4); outline-offset: -6px; background: var(--vscode-list-dropBackground, #383b3d66); }
 .ps2mc-header { display: flex; align-items: center; gap: 8px; flex: none; }
 .ps2mc-header h1 { margin: 0 4px 0 0; font-size: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .ps2mc-header .spacer { flex: 1; }

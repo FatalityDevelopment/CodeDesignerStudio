@@ -7,7 +7,7 @@
 // (a file's entry). Everything else is the saves' own files, as they are on the card.
 
 import {
-  MemoryCard, MemoryCardError, parseEntry, readPsu, writePsu, type Save, type SaveFile,
+  MemoryCard, MemoryCardError, parseEntry, readPsu, writePsu, type PsuSave, type Save, type SaveFile,
 } from './memcard';
 
 export interface CardSource {
@@ -20,6 +20,8 @@ export interface CardSource {
   exportPsu(save: string): Uint8Array;
   /** Copies a .psu's save onto the card (written through); returns its name. */
   importPsu(psu: Uint8Array, options?: { overwrite?: boolean }): Promise<string>;
+  /** Copies a save read from any save file onto the card (written through); returns its name. */
+  importSave(save: PsuSave, options?: { overwrite?: boolean }): Promise<string>;
   deleteSave(name: string): Promise<void>;
 }
 
@@ -55,8 +57,9 @@ export class ImageCard implements CardSource {
   space() { return this.card.space(); }
   notes() { return this.card.hasEcc ? [] : ['no ECC']; }
   exportPsu(save: string) { return this.card.exportPsu(save); }
-  async importPsu(psu: Uint8Array, options?: { overwrite?: boolean }) {
-    const name = this.card.importPsu(psu, options);
+  importPsu(psu: Uint8Array, options?: { overwrite?: boolean }) { return this.importSave(readPsu(psu), options); }
+  async importSave(save: PsuSave, options?: { overwrite?: boolean }) {
+    const name = this.card.importSave(save, options);
     await this.files.write(this.path, this.card.image);
     return name;
   }
@@ -217,8 +220,11 @@ export class FolderCard implements CardSource {
     });
   }
 
-  async importPsu(psu: Uint8Array, options: { overwrite?: boolean } = {}): Promise<string> {
-    const save = readPsu(psu);
+  importPsu(psu: Uint8Array, options: { overwrite?: boolean } = {}): Promise<string> {
+    return this.importSave(readPsu(psu), options);
+  }
+
+  async importSave(save: PsuSave, options: { overwrite?: boolean } = {}): Promise<string> {
     if (!/^[^\\/:*?"<>|]+$/.test(save.name) || save.name.startsWith(META_PREFIX) || save.name === '.' || save.name === '..') {
       throw new MemoryCardError(`${save.name} cannot be a folder's name.`);
     }

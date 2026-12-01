@@ -119,6 +119,8 @@ export interface FileEditor {
   id: string;
   matches: (path: string) => boolean;
   input: (path: string) => EditorInput;
+  /** Folders of a matching name open in it too (PCSX2's folder memory cards). */
+  folders?: boolean;
 }
 const fileEditors = registry<FileEditor>();
 
@@ -153,6 +155,11 @@ export const registerFileEditor = fileEditors.add;
 /** The editor a file opens in, when a feature registered one for it. */
 export function fileEditorFor(path: string): FileEditor | undefined {
   return fileEditors.items().find(e => e.matches(path));
+}
+
+/** The editor a folder opens in, when one takes folders of its name. */
+export function folderEditorFor(path: string): FileEditor | undefined {
+  return fileEditors.items().find(e => e.folders && e.matches(path));
 }
 
 export function viewContainers(location: ContainerLocation): ViewContainer[] {

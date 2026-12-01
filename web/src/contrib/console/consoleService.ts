@@ -25,7 +25,10 @@ export interface TargetStatus {
 
 export interface LaunchConfig {
   name: string;
-  /** Placeholders: ${emulator:<id>}, ${config:<setting>}, ${pickFile:<title>}, ${workspaceFolder}, and ${portFile} (left for the server). */
+  /**
+   * Placeholders: ${emulator:<id>}, ${config:<setting>}, ${configFlag:<setting>:<flag>} (a whole argument: the flag
+   * when the setting is on), ${pickFile:<title>}, ${workspaceFolder}, and ${portFile} (left for the server).
+   */
   program: string;
   args: string[];
   cwd?: string;
@@ -277,6 +280,9 @@ export async function resolveConfig(config: LaunchConfig): Promise<LaunchConfig 
   if (program === undefined) { return undefined; }
   const args: string[] = [];
   for (const a of config.args) {
+    // ${configFlag:<setting>:<flag>}: the flag when the setting is on (a checkbox such as Ps2Emulator: Network), else nothing.
+    const flag = /^\$\{configFlag:([\w.-]+):([^}]+)\}$/.exec(a);
+    if (flag) { if (getSetting(flag[1])) { args.push(flag[2]); } continue; }
     const r = await resolve(a);
     if (r === undefined) { return undefined; }
     // An argument left empty by an unset setting is dropped, with its flag (a bare "--nvram").

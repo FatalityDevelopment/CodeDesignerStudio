@@ -9,6 +9,7 @@ import { loadJson, saveJson } from '../../base/storage';
 import { executeCommand } from '../../platform/commands';
 import { getSetting } from '../../platform/configuration';
 import { showContextMenu } from '../../platform/contextMenu';
+import { folderEditorFor } from '../../platform/contributions';
 import { confirm } from '../../platform/dialogs';
 import { basename, dirname, fs, isInside, joinPath, relativePath, separatorOf, type FileEntry } from '../../platform/fileSystem';
 import { error } from '../../platform/notifications';
@@ -228,7 +229,12 @@ function InlineInput({ initial, folder, except, depth, icon }: { initial: string
 
 function rowMenu(entry: FileEntry) {
   const isFolder = entry.type === 'directory';
+  const asEditor = isFolder ? folderEditorFor(entry.path) : undefined;
   return [
+    ...(asEditor ? [
+      { label: 'Open', run: () => editors.openEditor(asEditor.input(entry.path), { preview: false }) },
+      null,
+    ] : []),
     ...(isFolder ? [
       { label: 'New File...', run: () => startNewEntry('file', entry.path) },
       { label: 'New Folder...', run: () => startNewEntry('folder', entry.path) },
@@ -283,10 +289,16 @@ export function ExplorerTree() {
           className={`tree-row${selected === entry.path ? ' selected' : ''}${activeResource === entry.path ? ' active-file' : ''}`}
           style={{ paddingLeft: 8 + depth * 8 }} title={entry.path} draggable={false}
           onClick={() => { selectedPath.set(entry.path); open(entry, false); }}
-          onDoubleClick={() => { if (!isFolder) { openFile(entry.path, { pinned: true }); } }}
+          onDoubleClick={() => {
+            // A folder an editor takes (a folder memory card) opens in it; the click before toggled it, so undo that.
+            const asEditor = isFolder ? folderEditorFor(entry.path) : undefined;
+            if (asEditor) { setExpanded(entry.path, !isExpanded(entry.path)); editors.openEditor(asEditor.input(entry.path), { preview: false }); }
+            else if (!isFolder) { openFile(entry.path, { pinned: true }); }
+          }}
           onContextMenu={e => { selectedPath.set(entry.path); showContextMenu(e, rowMenu(entry)); }}>
           <span className="tree-twistie">{isFolder && <Codicon name={open_ ? 'chevron-down' : 'chevron-right'} />}</span>
           {!isFolder && <Codicon name={iconFor(entry.path)} />}
+          {isFolder && folderEditorFor(entry.path) && <Codicon name={folderEditorFor(entry.path)!.input(entry.path).icon ?? 'folder'} />}
           <span className="tree-label">{entry.name}</span>
         </div>,
       );
