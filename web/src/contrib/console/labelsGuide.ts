@@ -71,4 +71,22 @@ Also: \`hexcode\`, \`string\`, \`mem[$off] reg += v\`, \`load\`/\`store\`, \`poi
 \`scope name { }\`, \`hi(:x)\`/\`lo(:x)\`, \`blt/bgt/ble/bge[u] rs, rt, :label\`, \`breakpoint\`, \`watchpoint\`,
 macros (\`macro m(a, b)\` ... \`endmacro\`), \`if\`/\`else\`/\`endif\`, \`while\`, \`repeat N\`, and \`function f(x) { }\`.
 Diagnostics carry Code Designer's codes (CDS0001...).
+
+## Cheat lists
+
+The Cheat Manager keeps a game's cheat lists in \`../cheats/<serial>/<list>.json\` (beside this folder):
+
+\`\`\`json
+{
+  "title": "My cheats",
+  "game": "SCUS-97275",
+  "cheats": [
+    { "name": "Infinite health", "section": "Player", "enabled": true, "source": "2044D660 0000270F", "notes": "" },
+    { "name": "Moon jump", "enabled": false, "source": "freeze half $00347A52 = $03E7" }
+  ]
+}
+\`\`\`
+
+A cheat's \`source\` is raw codes and CDS mixed (one per line). Studio reloads a list when its file changes; Send in
+the Cheat Manager applies the ticked cheats every frame through the emulator's cheat engine, or writes them once.
 `;
