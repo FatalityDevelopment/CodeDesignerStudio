@@ -81,8 +81,10 @@ function TerminalView() {
 }
 
 export async function newTerminal(profileId?: string, cwd?: string, command?: string): Promise<void> {
-  showPanelContainer('terminal');
+  // Made before the panel shows: a panel opening on no terminal starts a default one of its own, which would be
+  // the one shown instead of this.
   const t = await createTerminal(profileId, cwd, command);
+  showPanelContainer('terminal');
   focusTerminal(t.id);
 }
 
