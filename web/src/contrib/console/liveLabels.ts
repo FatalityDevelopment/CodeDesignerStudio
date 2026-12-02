@@ -9,25 +9,29 @@ import { cdp, pauseCount, paused, status } from './consoleService';
 import { fromBase64 } from './cdp';
 import { createLabelSet, type Label, type LabelSetHandle } from './labels';
 import { displayName, formatLive, liveLength, parsePath, resolvePaths, stringOf, typeOf, type LabelEntry, type ReadMany } from './labelModel';
-import { LABEL_SPACE, labelSets } from './labelSets';
+import { LABEL_SPACE, eeSets } from './labelSets';
 
 /** How often members are resolved again while the game runs. */
 const RUNNING_REFRESH_MS = 1000;
 /** Reads one ReadMany carries, at most. */
 const READS_PER_CALL = 4096;
 
-/** Reads `length` bytes at each address, through CDP Memory.ReadMany (peeking, so device registers are not disturbed). */
-export const readMany: ReadMany = async (addresses, length) => {
+/** Reads `length` bytes at each address of `space`, through CDP Memory.ReadMany (peeking, so device registers are
+ *  not disturbed). */
+export const readManyIn = (space: string): ReadMany => async (addresses, length) => {
   const out: Array<Uint8Array | null> = [];
   for (let k = 0; k < addresses.length; k += READS_PER_CALL) {
     const chunk = addresses.slice(k, k + READS_PER_CALL);
     const reply = await cdp<{ results: Array<{ data: string; unreadable: Array<{ offset: number; length: number }> }> }>('Memory', 'ReadMany', {
-      ranges: chunk.map(address => ({ space: LABEL_SPACE, address, length })), peek: true,
+      ranges: chunk.map(address => ({ space, address, length })), peek: true,
     });
     for (const r of reply.results) { out.push(r.unreadable.length ? null : fromBase64(r.data)); }
   }
   return out;
 };
+
+/** Reads in the EE's space, where labels are unless their set says otherwise. */
+export const readMany: ReadMany = readManyIn(LABEL_SPACE);
 
 /** Where each member path resolves now (null: its pointer is null or unreadable). */
 export const resolved = signal<ReadonlyMap<string, number | null>>(new Map());
@@ -82,7 +86,7 @@ export function showsValue(e: LabelEntry): boolean {
 /** The members of every set that are shown (hidden ones and those under hidden parents are left out). */
 const members = computed(() => {
   const out: Array<{ set: string; entry: LabelEntry; parents: Map<string, LabelEntry> }> = [];
-  for (const set of labelSets()) {
+  for (const set of eeSets()) {
     const byAddress = new Map(set.entries.map(e => [e.address, e]));
     const hiddenAbove = (e: LabelEntry): boolean => {
       for (let p = e.parentAddress, depth = 0; p && depth < 16; depth++) {
@@ -104,7 +108,7 @@ let handle: LabelSetHandle | null = null;
 let running = false;
 
 /** Roots that show a live value (members are found through `members`). */
-const valueRoots = computed(() => labelSets().flatMap(s => s.entries.filter(e => !e.parentAddress && !e.hidden && showsValue(e))));
+const valueRoots = computed(() => eeSets().flatMap(s => s.entries.filter(e => !e.parentAddress && !e.hidden && showsValue(e))));
 
 async function refresh(): Promise<void> {
   if (running) { return; }

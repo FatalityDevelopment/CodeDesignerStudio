@@ -19,7 +19,7 @@ import { fromBase64 } from './cdp';
 import { cdp, description, launchConfigurations, resolveConfig, status } from './consoleService';
 import { activeWorkspace, workspaceLaunch } from './consoleWorkspace';
 import { refreshBreakpoints } from './debugModel';
-import { gameLabelsFolder, labelGame, labelSets } from './labelSets';
+import { eeSets, gameLabelsFolder, labelGame, labelSets } from './labelSets';
 
 export const CDS_CHANNEL = 'CDS';
 const MARKER_OWNER = 'cds';
@@ -111,7 +111,7 @@ function registerLanguage(monaco: MonacoApi): void {
       if (before.endsWith(':')) {
         // `:ref`: the script's labels, then the game's (from its label sets).
         const own = labelsIn(model.getValue()).map(name => ({ label: name, kind: Kind.Reference, insertText: name, range, detail: 'label in this script' }));
-        const game = labelSets().flatMap(set => set.entries)
+        const game = eeSets().flatMap(set => set.entries)
           .filter(e => e.name && !e.address.includes(':'))
           .map(e => ({ label: e.name, kind: Kind.Variable, insertText: e.name, range, detail: `${e.type ?? 'Address'} ${e.address}` }));
         return { suggestions: [...own, ...game] };

@@ -21,7 +21,7 @@ import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelsIn, labelText } from './labels';
 import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
 import { BreakpointsView, CallStackTable, ModulesTable, ReferencesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
-import { entriesByAddress, setDataFormat, setUserLabel, signatureOf, userFormats, userLabelAt } from './labelSets';
+import { LABEL_SPACE, entryAt, setDataFormat, setUserLabel, signatureOf, userFormats, userLabelAt } from './labelSets';
 import { liveValueAt } from './liveLabels';
 import { showLabelManager } from './labelManager';
 import { AddressEditor } from './addressEditor';
@@ -528,9 +528,9 @@ function Disassembly() {
             const name = hasTarget ? targetName(line.target!) : undefined;
             const branch = line.flow === 'INSTRUCTION_FLOW_BRANCH' && hasTarget;
             // What labels say about the row: a function's signature, a label's live value, then the hint.
-            const own = entriesByAddress().get(line.address);
+            const own = entryAt(cpu.code_space, labelKey(line.address));
             const signature = own && typeOf(own.entry) === 'Function' ? signatureOf(own.entry) : '';
-            const live = liveValueAt().get(line.address);
+            const live = cpu.code_space === LABEL_SPACE ? liveValueAt().get(line.address) : undefined;
             const comment = [signature, live !== undefined ? `= ${live}` : '', line.hint || (name ? `→ ${name}` : '')].filter(Boolean).join('  ');
             const match = hasMatch(line.address, size);
             const isCurrentMatch = searchAt !== null && searchAt >= line.address && searchAt < line.address + size;

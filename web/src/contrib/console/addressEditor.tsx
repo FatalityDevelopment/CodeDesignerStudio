@@ -13,7 +13,7 @@ import { fromBase64, hex, toBase64, type Cpu, type Instruction } from './cdp';
 import { ReferencesTable } from './debugViews';
 import { searchRange } from './disasmSearch';
 import { labelAddress, labelAt } from './labels';
-import { entriesByAddress, setUserLabel } from './labelSets';
+import { entryAt, setUserLabel } from './labelSets';
 import { refreshRegisters } from './debugModel';
 
 type Tab = 'edit' | 'history' | 'refs';
@@ -51,7 +51,7 @@ export function AddressEditor({ cpu, address, onClose }: { cpu: Cpu; address: nu
   const digits = Math.max(4, Math.ceil(cpu.address_bits / 4));
   const [tab, setTab] = useState<Tab>('edit');
   const key = d ? labelAddress(d, cpu.code_space, address) : address;
-  const own = entriesByAddress().get(address);
+  const own = entryAt(cpu.code_space, key);
   const shownLabel = labelAt(cpu.code_space, key);
   // What is there now.
   const [current, setCurrent] = useState<{ bytes: Uint8Array; text: string } | null>(null);
