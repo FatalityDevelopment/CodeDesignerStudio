@@ -2,6 +2,7 @@
 // step, the Run side bar with what the target is, a status bar item, and the game view. Console-neutral: the
 // target describes itself over the Console Debug Protocol.
 
+import { CODE_PORTER, renderCodePorter, showCodePorter } from './codePorter';
 import { renderSnapshotManager, showSnapshotManager, SNAPSHOT_MANAGER } from './snapshotManager';
 import { codeViewOf } from './regionCode';
 import { ARCHIVE_SETTING, CHEAT_ARCHIVE, renderCheatArchive, showCheatArchive } from './cheatArchive';
@@ -249,6 +250,9 @@ export function activateConsole(): void {
     actions: [
       { command: 'console.scanner', icon: 'search', title: 'Cheat Scanner' },
       { command: 'console.cheatManager', icon: 'sparkle', title: 'Cheat Manager' },
+      { command: 'cheats.convert', icon: 'arrow-swap', title: 'Code Converter' },
+      { command: 'console.codePorter', icon: 'repo-forked', title: 'Code Porter' },
+      { command: 'console.cheatArchive', icon: 'library', title: 'Cheat Archive' },
     ],
   });
 
@@ -260,6 +264,7 @@ export function activateConsole(): void {
   registerEditorType({ typeId: CONTROLLER, render: renderController });
   registerEditorType({ typeId: CHEAT_ARCHIVE, render: renderCheatArchive });
   registerEditorType({ typeId: SNAPSHOT_MANAGER, render: renderSnapshotManager });
+  registerEditorType({ typeId: CODE_PORTER, render: renderCodePorter });
   registerEditorType({ typeId: COMPATIBILITY, render: renderCompatibility });
   registerEditorType({ typeId: MEMORY, render: renderMemory });
   registerEditorType({ typeId: MEMORY_DIFF, render: renderMemoryDiff });
@@ -312,6 +317,7 @@ export function activateConsole(): void {
   registerCommand({ id: 'console.cheatManager', title: 'Cheat Manager', category: 'Run', run: () => showCheatManager() });
   registerCommand({ id: 'console.cheatArchive', title: 'Cheat Archive', category: 'Run', run: () => showCheatArchive() });
   registerCommand({ id: 'console.snapshots', title: 'Snapshot Manager', category: 'Run', run: () => showSnapshotManager() });
+  registerCommand({ id: 'console.codePorter', title: 'Code Porter', category: 'Cheats', run: () => showCodePorter() });
   registerCommand({ id: 'console.compatibility', title: 'Game Compatibility', category: 'Run', run: () => showCompatibility() });
   registerCommand({ id: 'console.controller', title: 'Controller', category: 'Run', run: () => showController() });
   registerCommand({ id: 'console.refreshSymbols', title: 'Refresh Symbols', category: 'Run', enabled: () => hasCapability('symbols'), run: () => refreshSymbols() });

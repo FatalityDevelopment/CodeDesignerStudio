@@ -88,6 +88,22 @@ export async function listSnapshots(serial?: string): Promise<SavedSnapshot[]> {
   return out.sort((a, b) => b.taken - a.taken);
 }
 
+/** Every game's snapshots (the folders beside the game's), newest first, each with its game folder's name. */
+export async function listAllSnapshots(): Promise<SavedSnapshot[]> {
+  const root = dirname(await snapshotsFolder());
+  let games: FileEntry[];
+  try { games = await fs.list(root); } catch { return []; }
+  const all: SavedSnapshot[] = [];
+  for (const game of games.filter(g => g.type === 'directory')) {
+    let entries: FileEntry[];
+    try { entries = await fs.list(game.path); } catch { continue; }
+    await Promise.all(entries.filter(e => e.type === 'directory').map(async e => {
+      try { all.push(parseSnapshot(e.path, new TextDecoder().decode((await fs.read(joinPath(e.path, INFO))).bytes))); } catch { /* not a snapshot */ }
+    }));
+  }
+  return all.sort((a, b) => b.taken - a.taken);
+}
+
 /** The memory spaces a snapshot can hold: memory (not I/O), at most 64 MiB each. */
 export function snapshotSpaces(): MemorySpace[] {
   return (description()?.spaces ?? []).filter(s => s.size > 0 && s.size <= 64 << 20 && s.kind !== 'SPACE_KIND_CPU_BUS' && !/io|register/i.test(s.kind));

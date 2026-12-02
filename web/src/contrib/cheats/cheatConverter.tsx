@@ -4,7 +4,7 @@
 import { useMemo, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { loadJson, saveJson } from '../../base/storage';
-import { registerCommand } from '../../platform/commands';
+import { executeCommand, registerCommand } from '../../platform/commands';
 import { cheatFormats, cheatOptions, convertCheats, detectCheatFormat, type CheatOption, type CheatOptionValues } from '../../platform/cheats';
 import { consoleInfo } from '../../platform/consoles';
 import { registerEditorType } from '../../platform/contributions';
@@ -101,6 +101,7 @@ function Converter() {
           <div className="cheats-pane">
             <div className="cheats-bar">
               <label>From</label>
+              <button className="action" title="Clear" disabled={!text} onClick={() => { setText(''); remember({ text: '' }); }}><Codicon name="clear-all" /></button>
               <select className="select" value={fromId} onChange={e => { setFromId(e.target.value); remember({ from: e.target.value }); }}>
                 <option value={AUTO}>Auto-detect{fromId === AUTO && detected ? `: ${detected.name}` : ''}</option>
                 {formats.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
@@ -123,6 +124,9 @@ function Converter() {
               <button className="button secondary" disabled={!result.output} onClick={() => { void navigator.clipboard.writeText(result.output ?? ''); info('Copied.'); }}>
                 <Codicon name="copy" /> Copy
               </button>
+              <button className="button secondary" disabled={!result.output} title="Open the result in a new editor tab" onClick={() => void executeCommand('workbench.action.files.newUntitledFile', result.output ?? '')}>
+                <Codicon name="go-to-file" /> Open in Editor
+              </button>
             </div>
             <textarea className="input cheats-text" readOnly spellCheck={false} value={result.output ?? ''} />
           </div>
@@ -139,11 +143,11 @@ function Converter() {
 export function activateCheats(): void {
   registerEditorType({ typeId: CONVERTER, render: () => <Converter /> });
   registerCommand({
-    id: 'cheats.convert', title: 'Convert Cheat Codes', category: 'Cheats', icon: 'arrow-swap',
+    id: 'cheats.convert', title: 'Code Converter (Convert Cheat Codes)', category: 'Cheats', icon: 'arrow-swap',
     run: () => {
       // Packs with cheat formats load now, if they have not yet.
       fireActivation('onCheatFormats');
-      editors.openEditor({ typeId: CONVERTER, resource: 'cheats-converter', title: 'Convert Cheat Codes', icon: 'arrow-swap' });
+      editors.openEditor({ typeId: CONVERTER, resource: 'cheats-converter', title: 'Code Converter', icon: 'arrow-swap' });
     },
   });
 }
