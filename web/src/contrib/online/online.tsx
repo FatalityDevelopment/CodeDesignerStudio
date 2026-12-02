@@ -69,6 +69,7 @@ export function activateOnline(): void {
         entryPoint: { type: 'string', title: 'Entry point', description: 'Where the hook jumps; empty: the load address' },
         chunkSize: { type: 'number', title: 'Chunk', default: 512, description: 'Bytes per SERVER_MEMORY_POKE' },
       } }, order: 34, description: 'Binaries pushed into the console at the lobby: [{"name", "file", "loadAddress", "hookAddress", "entryPoint", "chunkSize"}].' },
+      'ps2Online.debugApiPort': { type: 'number', default: 0, order: 40, description: 'The debug API\'s port on 127.0.0.1: lobby clients and their memory, briefing rooms, virtual players, lobby chat and fake game clients, as Code Designer\'s multiplayer server served them. Its bot and lobby scripts (Mods\\SOCOM2\\bots\\socom_bots.py, Mods\\server\\socom_server.py) call 10090. 0: off.' },
     },
   });
 
