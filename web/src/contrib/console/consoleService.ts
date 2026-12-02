@@ -36,6 +36,32 @@ export interface LaunchConfig {
 
 export const OUTPUT_CHANNEL = 'Emulator';
 
+/** Lines not yet matched, per source, at most (the oldest are forgotten). */
+const UNMATCHED_LINES = 500;
+type OutputSource = 'process' | 'console';
+const unmatched: Record<OutputSource, Map<string, number>> = { process: new Map(), console: new Map() };
+/** The console text after its last newline: the start of a line still arriving. */
+let consoleCarry = '';
+
+/**
+ * Adds a line of emulator output once. The game's console text reaches Studio twice when it launched the emulator:
+ * in the process's own output (Ps2Emulator prints it) and as CDP console events. A line the other source has just
+ * given is that same line again and is left out; a line only one source gives (an attached emulator, the emulator's
+ * own messages) shows as it comes.
+ */
+export function appendOutputLine(source: OutputSource, line: string): void {
+  const other = unmatched[source === 'process' ? 'console' : 'process'];
+  const pending = other.get(line);
+  if (pending) {
+    if (pending > 1) { other.set(line, pending - 1); } else { other.delete(line); }
+    return;
+  }
+  const mine = unmatched[source];
+  if (mine.size >= UNMATCHED_LINES) { mine.delete(mine.keys().next().value!); }
+  mine.set(line, (mine.get(line) ?? 0) + 1);
+  appendToChannel(OUTPUT_CHANNEL, line);
+}
+
 export const status = signal<TargetStatus>({ state: 'idle', launched: false });
 /** What the target describes, as it sent it. */
 const described = signal<TargetDescription | null>(null);
@@ -199,7 +225,7 @@ export function followConsole(): void {
   ws.onmessage = e => {
     const message = JSON.parse(String(e.data));
     if (message.type === 'status') { onStatus(message.status); }
-    else if (message.type === 'output') { for (const line of message.lines as string[]) { appendToChannel(OUTPUT_CHANNEL, line); } }
+    else if (message.type === 'output') { for (const line of message.lines as string[]) { appendOutputLine('process', line); } }
     else if (message.type === 'event') { onEvent(message.event); }
   };
   ws.onclose = () => {
@@ -228,7 +254,13 @@ function onEvent(event: { kind?: string; paused?: { reason: string; pcs: Record<
       break;
     case 'console':
       // Console text arrives in pieces; each piece's lines are added (a final newline makes no empty line).
-      appendToChannel(OUTPUT_CHANNEL, event.console!.text.replace(/\r?\n$/, ''));
+      // A piece can end mid-line: the rest of that line waits for its newline.
+      consoleCarry += event.console!.text;
+      {
+        const lines = consoleCarry.split(/\r?\n/);
+        consoleCarry = lines.pop() ?? '';
+        for (const line of lines) { if (line) { appendOutputLine('console', line); } }
+      }
       break;
     case 'description_changed':
       void refreshDescription();
