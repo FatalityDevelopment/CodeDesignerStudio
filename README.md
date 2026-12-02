@@ -86,6 +86,15 @@ debugger and its memory regions.
     the file. Dumps stay open across restarts until closed (Close Memory Dump…).
   - **Run side bar:** Registers (per CPU and group, changes since the last pause highlighted, double-click to edit),
     Breakpoints (enable, hit counts, remove), and the Memory Map (every space and its regions, opening in Memory).
+- **Packet Viewer** (Run → Packet Viewer), as Code Designer's: capture Ps2Emulator's network adapter (its
+  `ps2debug.v1.Network` service, which the server proxies as `Network`) or open a `.pcap`, and read each packet as a
+  table row, a layer tree and its bytes, with what it is for. It knows a PS2 game's way online: DHCP, DNS (the DNAS
+  gateway), DNAS's TLS handshake, and SCEA's Medius servers (MUIS, MAS, MLS, NAT, DME) with their SCERT records,
+  Medius lobby messages, DME object traffic and SOCOM II's game messages; a flow bar counts packets per server.
+  Session Keys reads RC4-encrypted SCERT records (each record's hash confirms the key). The Composer builds any of
+  those messages into a captured frame (fields by name, encrypted with a session key if you like, checksums fixed)
+  and injects it to the PS2 or sends it from the PS2. The server ports follow `network.serverPorts`; the Medius
+  tables are generated from Code Designer's multiplayer server (`web/scripts/gen-medius-tables.mjs`).
 - **Console Setup** (gear in the Run side bar or the Game view), built from what the emulator describes:
   - **Controllers:** each port's device, and every control bound to a key or a gamepad button/stick (click, then
     press). A live test lights up as you press. Bindings are kept per console and port; the defaults fit every pad.
