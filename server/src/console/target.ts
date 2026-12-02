@@ -13,11 +13,17 @@ import protoLoader from '@grpc/proto-loader';
 
 const PROTO_ROOT = fileURLToPath(new URL('../../proto', import.meta.url));
 const FILES = ['common', 'target', 'session', 'debug', 'media', 'devices', 'analysis'].map(f => `consoledbg/v1/${f}.proto`);
+/**
+ * Console-specific services an emulator lists in Describe's `extensions`, served on the CDP port: the name the
+ * proxy knows each by, and its proto. Ps2Emulator's network adapter capture is the only one so far.
+ */
+const EXTENSIONS = { Network: { file: 'ps2debug/v1/network.proto', pkg: ['ps2debug', 'v1'] } } as const;
 
 /** The services a client may call through the proxy. */
 export const SERVICES = [
   'Target', 'Session', 'Execution', 'Breakpoints', 'Memory', 'Registers', 'Code', 'Media', 'Input', 'State',
   'Storage', 'Expansions', 'Settings', 'Cheats', 'Search', 'Snapshots', 'Symbols', 'Modules', 'Threads', 'Trace',
+  ...(Object.keys(EXTENSIONS) as Array<keyof typeof EXTENSIONS>),
 ] as const;
 export type ServiceName = typeof SERVICES[number];
 
@@ -25,11 +31,14 @@ type Client = grpc.Client & Record<string, (...args: unknown[]) => unknown>;
 type Clients = Record<ServiceName, Client>;
 
 function load(bytes: typeof String | typeof Buffer): Record<string, grpc.ServiceClientConstructor> {
-  const definition = protoLoader.loadSync(FILES, {
+  const extensions = Object.values(EXTENSIONS);
+  const definition = protoLoader.loadSync([...FILES, ...extensions.map(e => e.file)], {
     includeDirs: [PROTO_ROOT], keepCase: true, longs: Number, enums: String, defaults: true, oneofs: true, bytes,
   });
-  const root = grpc.loadPackageDefinition(definition) as unknown as { consoledbg: { v1: Record<string, grpc.ServiceClientConstructor> } };
-  return root.consoledbg.v1;
+  const root = grpc.loadPackageDefinition(definition) as unknown as Record<string, Record<string, Record<string, grpc.ServiceClientConstructor>>>;
+  const services = { ...root.consoledbg.v1 };
+  for (const [name, e] of Object.entries(EXTENSIONS)) { services[name] = root[e.pkg[0]][e.pkg[1]][name]; }
+  return services;
 }
 
 // JSON calls get bytes as base64; frames keep them as buffers.

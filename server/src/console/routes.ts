@@ -4,7 +4,8 @@
 //   POST /api/console/launch        {name, program, args, cwd}: start an emulator (args may hold ${portFile})
 //   POST /api/console/attach        {address}: connect to an emulator already running (host:port)
 //   POST /api/console/stop          stop the launched emulator (after it saves its media), or detach
-//   POST /api/console/call          {service, method, request}: one CDP call; bytes are base64 both ways
+//   POST /api/console/call          {service, method, request}: one CDP call (or one on an extension service, as
+//                                   Network); bytes are base64 both ways
 //   POST /api/console/collect       {service, method, request, limit?}: a server stream read to its end, as
 //                                   {items: [...]}
 //   POST /api/console/cds           {program, mode: check|compile, source, dir?, labels?}: CDS compiled by the

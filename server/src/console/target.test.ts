@@ -37,6 +37,12 @@ function fakeEmulator(): Promise<{ server: grpc.Server; port: number }> {
     Describe: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, { system: { id: 'fake', name: 'Fake' }, cpus: [{ id: 'cpu', isa: 'z80' }] }),
     LoadGame: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done({ code: grpc.status.UNIMPLEMENTED, details: 'no games here' }),
   });
+  // Ps2Emulator's network capture, served beside CDP.
+  const net = (grpc.loadPackageDefinition(protoLoader.loadSync(['ps2debug/v1/network.proto'], { includeDirs: [root], keepCase: true, longs: Number, enums: String, defaults: true, oneofs: true })) as any).ps2debug.v1;
+  server.addService(net.Network.service, {
+    Status: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, { attached: true, ip: '192.168.1.10', capturing: false }),
+    TakeCaptured: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, { frames: [{ direction: 'NET_RX', timestamp_us: 5, data: Buffer.from([1, 2, 3]) }] }),
+  });
   server.addService(pkg.Trace.service, {
     Records: (call: grpc.ServerWritableStream<unknown, unknown>) => {
       for (let index = 0; index < 5; index++) { call.write({ index, cpu: 'iop', pc: 0x1000 + index }); }
@@ -60,6 +66,10 @@ test('attaching says hello, calls go through, and errors keep their gRPC status'
     const records = await target.collect('Trace', 'Records', { id: '1' }) as Array<{ index: number; pc: number }>;
     assert.deepEqual(records.map(r => r.pc), [0x1000, 0x1001, 0x1002, 0x1003, 0x1004]);
     assert.equal((await target.collect('Trace', 'Records', { id: '1' }, 2)).length, 2, 'cut at the limit');
+    const net = await target.call('Network', 'Status', {}) as { attached: boolean; ip: string };
+    assert.deepEqual([net.attached, net.ip], [true, '192.168.1.10'], 'extension services go through too');
+    const taken = await target.call('Network', 'TakeCaptured', { max: 10 }) as { frames: Array<{ direction: string; data: string }> };
+    assert.deepEqual(taken.frames.map(f => [f.direction, f.data]), [['NET_RX', 'AQID']]);
     const failed = await target.call('Target', 'LoadGame', { path: 'x' }).then(() => null, e => e);
     assert.equal(statusCode(failed), grpc.status.UNIMPLEMENTED);
     assert.match(describeError(failed), /UNIMPLEMENTED: no games here/);

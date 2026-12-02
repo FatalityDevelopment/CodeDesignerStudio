@@ -7,6 +7,7 @@ import './styles/editors.css';
 import './styles/chat.css';
 import './styles/mcp.css';
 import './styles/console.css';
+import './styles/network.css';
 import { activateContributions } from './contrib';
 import { Workbench } from './workbench/Workbench';
 

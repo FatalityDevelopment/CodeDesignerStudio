@@ -18,6 +18,7 @@ import { activateFiles } from './files/files';
 import { loadMonaco } from './files/textFiles';
 import { activateKeybindingsEditor } from './keybindings/keybindingsEditor';
 import { activateMarkdown } from './markdown/markdownPreview';
+import { activateNetwork } from './network/network';
 import { activateOutput } from './output/outputView';
 import { registerCoreSettings } from './settings/coreSettings';
 import { activateSettingsEditor } from './settings/settingsEditor';
@@ -38,6 +39,7 @@ export function activateContributions(): void {
   activateTerminal();
   activateConsole();
   activateCds();
+  activateNetwork();
   activatePacks();
   activateCheats();
   activateChat();
