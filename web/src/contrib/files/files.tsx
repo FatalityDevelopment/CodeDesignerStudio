@@ -172,7 +172,13 @@ export function activateFiles(): void {
 
   const commands: Array<{ id: string; title: string; category?: string; run: (arg?: unknown) => unknown; keys?: string[]; menu?: [MenuId, string, number, string?]; enabled?: () => boolean }> = [
     { id: 'workbench.action.files.newUntitledFile', title: 'New Text File', category: 'File', keys: ['ctrl+n', 'ctrl+alt+n'], menu: ['file', '1_new', 1],
-      run: async () => { const resource = newUntitledResource(); await loadFile(resource); editors.openEditor({ typeId: FILE_EDITOR, resource, title: resource.slice(9), icon: 'file' }); } },
+      // With text (another feature's "Open in Editor"), the new file starts with it.
+      run: async arg => {
+        const resource = newUntitledResource();
+        const state = await loadFile(resource);
+        if (typeof arg === 'string' && state.status === 'text') { state.file.model.setValue(arg); }
+        editors.openEditor({ typeId: FILE_EDITOR, resource, title: resource.slice(9), icon: 'file' });
+      } },
     { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', keys: ['ctrl+o'], menu: ['file', '2_open', 1],
       run: async () => { const path = await showFileDialog({ title: 'Open File', defaultPath: workspaceFolder() ?? undefined }); if (path) { openFile(path, { pinned: true }); } } },
     { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', menu: ['file', '2_open', 2],

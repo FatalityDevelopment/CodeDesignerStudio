@@ -657,3 +657,25 @@ select.cd-tool { padding: 0 4px; }
 .snap-history-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .snap-address { width: 260px; font-family: var(--vscode-editor-font-family, monospace); }
 .snap-history-table .codicon { vertical-align: middle; margin-right: 2px; }
+
+/* The Code Porter (codePorter.tsx). */
+.porter { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 16px 20px 12px; gap: 10px; overflow: hidden; }
+.porter-header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; flex: none; }
+.porter-header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+.porter-sides { display: flex; align-items: center; gap: 14px; flex: none; flex-wrap: wrap; }
+.porter-side { display: flex; flex-direction: column; gap: 4px; min-width: 260px; flex: 1; }
+.porter-side .select { width: 100%; }
+.porter-side-note { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.porter-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 380px) minmax(0, 1fr); gap: 14px; }
+.porter-codes, .porter-results { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.porter-codes .spacer, .porter-results .spacer { flex: 1; }
+.porter-text { flex: 1; min-height: 0; resize: none; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; }
+.porter-results { overflow: auto; }
+.porter-hint { max-width: 520px; }
+.porter-table td { vertical-align: middle; }
+.porter-table .select { font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; }
+.porter-block td { font-weight: 600; padding-top: 10px; background: var(--vscode-sideBarSectionHeader-background, #ffffff08); }
+.porter-missing td { color: var(--vscode-errorForeground, #f48771); }
+.porter-unsure .cd-table-address { color: var(--vscode-editorWarning-foreground, #cca700); }
+.porter-sure { display: inline-block; min-width: 44px; padding: 0 4px; border-radius: 3px; background: linear-gradient(90deg, rgba(46, 160, 67, 0.45) var(--sure), transparent var(--sure)); }
+.porter-log { flex: 1; margin: 0; overflow: auto; font-size: 12px; white-space: pre-wrap; background: var(--vscode-textCodeBlock-background, #0003); padding: 8px; border-radius: 4px; }
