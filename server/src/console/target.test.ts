@@ -1,16 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import grpc from '@grpc/grpc-js';
 import protoLoader from '@grpc/proto-loader';
-import { decimalMapKeys, describeError, launchArgs, readPort, statusCode, target } from './target.ts';
+import { decimalMapKeys, describeError, launchArgs, readPort, statusCode, target, writeLaunchFiles } from './target.ts';
 
 test('launch arguments get the port file', () => {
   assert.deepEqual(launchArgs(['bios', 'b.bin', '--port-file', '${portFile}', 'x${portFile}y'], 'C:\\t\\p.json'),
     ['bios', 'b.bin', '--port-file', 'C:\\t\\p.json', 'xC:\\t\\p.jsony']);
+});
+
+test('launch files are written and named in the arguments', () => {
+  const paths = writeLaunchFiles({ ps2Online: '{"universeName":"Test"}' }, `cds-test-${process.pid}`);
+  assert.equal(readFileSync(paths.ps2Online, 'utf8'), '{"universeName":"Test"}');
+  assert.deepEqual(launchArgs(['--online-settings', '${file:ps2Online}', '${file:other}'], 'p.json', paths),
+    ['--online-settings', paths.ps2Online, '${file:other}'], 'an unknown file is left as it is');
+  rmSync(paths.ps2Online);
 });
 
 test('the port is read once the port file is complete', () => {
@@ -43,6 +51,18 @@ function fakeEmulator(): Promise<{ server: grpc.Server; port: number }> {
     Status: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, { attached: true, ip: '192.168.1.10', capturing: false }),
     TakeCaptured: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, { frames: [{ direction: 'NET_RX', timestamp_us: 5, data: Buffer.from([1, 2, 3]) }] }),
   });
+  // Ps2Emulator's online servers.
+  const online = (grpc.loadPackageDefinition(protoLoader.loadSync(['ps2debug/v1/online.proto'], { includeDirs: [root], keepCase: true, longs: Number, enums: String, defaults: true, oneofs: true })) as any).ps2debug.v1;
+  server.addService(online.Online.service, {
+    Status: (_call: unknown, done: grpc.sendUnaryData<unknown>) => done(null, {
+      running: true, server_ip: '192.0.2.1', servers: [{ name: 'MLS', port: 10075, state: 'online', connections: 2 }],
+      activity: { players_online: 2 },
+    }),
+    Log: (call: grpc.ServerWritableStream<{ backlog: boolean }, unknown>) => {
+      call.write({ time_ms: 1, level: 'info', server: 'MAS', text: call.request.backlog ? 'from the start' : 'new' });
+      call.end();
+    },
+  });
   server.addService(pkg.Trace.service, {
     Records: (call: grpc.ServerWritableStream<unknown, unknown>) => {
       for (let index = 0; index < 5; index++) { call.write({ index, cpu: 'iop', pc: 0x1000 + index }); }
@@ -70,6 +90,10 @@ test('attaching says hello, calls go through, and errors keep their gRPC status'
     assert.deepEqual([net.attached, net.ip], [true, '192.168.1.10'], 'extension services go through too');
     const taken = await target.call('Network', 'TakeCaptured', { max: 10 }) as { frames: Array<{ direction: string; data: string }> };
     assert.deepEqual(taken.frames.map(f => [f.direction, f.data]), [['NET_RX', 'AQID']]);
+    const online = await target.call('Online', 'Status', {}) as { running: boolean; servers: Array<{ name: string; connections: number }> };
+    assert.deepEqual([online.running, online.servers[0].name, online.servers[0].connections], [true, 'MLS', 2]);
+    const log = await target.collect('Online', 'Log', { backlog: true }) as Array<{ server: string; text: string }>;
+    assert.deepEqual(log.map(l => [l.server, l.text]), [['MAS', 'from the start']]);
     const failed = await target.call('Target', 'LoadGame', { path: 'x' }).then(() => null, e => e);
     assert.equal(statusCode(failed), grpc.status.UNIMPLEMENTED);
     assert.match(describeError(failed), /UNIMPLEMENTED: no games here/);

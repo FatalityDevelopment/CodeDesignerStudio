@@ -3,7 +3,7 @@
 // configurations. Everything is console-neutral: what a console has comes from Describe.
 
 import { computed, effect, signal } from '../../base/signals';
-import { getSetting, isModified } from '../../platform/configuration';
+import { configurationNodes, getSetting, isModified } from '../../platform/configuration';
 import { contributedLaunchConfigurations, fillEmulatorPaths } from '../../platform/consoles';
 import { showFileDialog } from '../../platform/fileDialog';
 import { appendToChannel } from '../../platform/output';
@@ -27,11 +27,32 @@ export interface LaunchConfig {
   name: string;
   /**
    * Placeholders: ${emulator:<id>}, ${config:<setting>}, ${configFlag:<setting>:<flag>} (a whole argument: the flag
-   * when the setting is on), ${pickFile:<title>}, ${workspaceFolder}, and ${portFile} (left for the server).
+   * when the setting is on), ${settingsFile:<section>[:<setting>]} (a whole argument: a file of that settings
+   * section's values, as JSON; with a setting, only while it is on), ${pickFile:<title>}, ${workspaceFolder}, and
+   * ${portFile} (left for the server).
    */
   program: string;
   args: string[];
   cwd?: string;
+  /** Files the server writes for `${file:<name>}` arguments (filled in by resolveConfig). */
+  files?: Record<string, string>;
+}
+
+/**
+ * A settings section's values as the JSON an emulator reads: each `<section>.<name>` setting as `name`. Empty text
+ * and empty lists are left out, so the emulator's own defaults apply.
+ */
+export function sectionSettingsJson(section: string): string {
+  const values: Record<string, unknown> = {};
+  for (const node of configurationNodes()) {
+    for (const key of Object.keys(node.properties)) {
+      if (!key.startsWith(`${section}.`)) { continue; }
+      const value = getSetting<unknown>(key);
+      if (value === '' || value === undefined || value === null || (Array.isArray(value) && !value.length)) { continue; }
+      values[key.slice(section.length + 1)] = value;
+    }
+  }
+  return JSON.stringify(values, null, 2);
 }
 
 export const OUTPUT_CHANNEL = 'Emulator';
@@ -210,6 +231,16 @@ function onStatus(next: TargetStatus): void {
   if (next.state !== 'connected') { described.set(null); paused.set(null); modules.set([]); }
 }
 
+/** A line of the emulator's online servers' log (ps2debug.v1.OnlineLogLine). */
+export interface OnlineLogLine { time_ms: number; level: string; server: string; text: string }
+const onlineListeners = new Set<(line: OnlineLogLine) => void>();
+
+/** Calls `listener` with each line of the online servers' log, from its start on each connection. */
+export function onOnlineLog(listener: (line: OnlineLogLine) => void): () => void {
+  onlineListeners.add(listener);
+  return () => onlineListeners.delete(listener);
+}
+
 /** Follows the connection over the events socket, reconnecting if the server restarts. */
 let followingMaps = false;
 
@@ -227,6 +258,7 @@ export function followConsole(): void {
     if (message.type === 'status') { onStatus(message.status); }
     else if (message.type === 'output') { for (const line of message.lines as string[]) { appendOutputLine('process', line); } }
     else if (message.type === 'event') { onEvent(message.event); }
+    else if (message.type === 'online') { for (const l of [...onlineListeners]) { l(message.line as OnlineLogLine); } }
   };
   ws.onclose = () => {
     socket = null;
@@ -311,10 +343,23 @@ export async function resolveConfig(config: LaunchConfig): Promise<LaunchConfig 
   const program = await resolve(config.program);
   if (program === undefined) { return undefined; }
   const args: string[] = [];
+  const files: Record<string, string> = {};
   for (const a of config.args) {
     // ${configFlag:<setting>:<flag>}: the flag when the setting is on (a checkbox such as Ps2Emulator: Network), else nothing.
     const flag = /^\$\{configFlag:([\w.-]+):([^}]+)\}$/.exec(a);
     if (flag) { if (getSetting(flag[1])) { args.push(flag[2]); } continue; }
+    // ${settingsFile:<section>[:<setting>]}: a file of the section's settings, which the server writes (the online
+    // servers'); with a setting that is off, nothing, and the flag before it goes too.
+    const section = /^\$\{settingsFile:([\w-]+)(?::([\w.-]+))?\}$/.exec(a);
+    if (section) {
+      if (section[2] && !getSetting(section[2])) {
+        if (args.length && args[args.length - 1].startsWith('--')) { args.pop(); }
+        continue;
+      }
+      files[section[1]] = sectionSettingsJson(section[1]);
+      args.push(`\${file:${section[1]}}`);
+      continue;
+    }
     const r = await resolve(a);
     if (r === undefined) { return undefined; }
     // An argument left empty by an unset setting is dropped, with its flag (a bare "--nvram").
@@ -322,7 +367,7 @@ export async function resolveConfig(config: LaunchConfig): Promise<LaunchConfig 
     if (r !== '') { args.push(r); }
   }
   const cwd = config.cwd ? await resolve(config.cwd) : undefined;
-  return { name: config.name, program, args, cwd };
+  return Object.keys(files).length ? { name: config.name, program, args, cwd, files } : { name: config.name, program, args, cwd };
 }
 
 export async function launch(config: LaunchConfig): Promise<TargetStatus> {

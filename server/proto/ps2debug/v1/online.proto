@@ -1,0 +1,62 @@
+// The Online service of Ps2Emulator's own debug protocol (`proto/ps2debug.proto` in ../Ps2Emulator, package
+// ps2debug.v1), copied with just what it needs. Ps2Emulator serves it on the same port as CDP and lists
+// "ps2debug.v1.Online" in Describe's `extensions`. Keep the field numbers as the emulator's.
+syntax = "proto3";
+
+package ps2debug.v1;
+
+import "ps2debug/v1/network.proto";
+
+// The private online servers (DNS, DNAS, patch, MUIS, MAS, MLS, NAT, DME)
+// the emulator runs with --online.
+service Online {
+  // The servers' state; running is false without --online.
+  rpc Status(Empty) returns (OnlineStatus);
+  // The servers' log: with backlog, the lines kept so far, then each new
+  // line as it is written.
+  rpc Log(OnlineLogRequest) returns (stream OnlineLogLine);
+}
+
+message OnlineServer {
+  string name = 1;
+  string description = 2;
+  string protocol = 3;
+  uint32 port = 4;
+  // online, starting, disabled, external or failed.
+  string state = 5;
+  string detail = 6;
+  string address = 7;
+  uint32 connections = 8;
+  uint64 total_connections = 9;
+  uint64 requests = 10;
+  uint64 errors = 11;
+  uint64 bytes_in = 12;
+  uint64 bytes_out = 13;
+  uint64 last_activity_ms = 14;
+}
+
+message OnlineActivity {
+  uint32 accounts = 1;
+  uint32 players_online = 2;
+  uint32 games = 3;
+  uint32 players_in_games = 4;
+  uint32 dnas_logins = 5;
+}
+
+message OnlineStatus {
+  bool running = 1;
+  string server_ip = 2;
+  repeated OnlineServer servers = 3;
+  OnlineActivity activity = 4;
+}
+
+message OnlineLogRequest {
+  bool backlog = 1;
+}
+
+message OnlineLogLine {
+  uint64 time_ms = 1;
+  string level = 2;
+  string server = 3;
+  string text = 4;
+}
