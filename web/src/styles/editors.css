@@ -138,6 +138,15 @@
 .setting-checkbox input { margin: 2px 0 0; accent-color: var(--vscode-button-background); }
 .setting-problem { color: var(--vscode-errorForeground); font-size: 12px; }
 .setting-list { gap: 2px; }
+/* A list of objects: a table, a column per field. */
+.setting-table-wrap { gap: 4px; align-items: flex-start; max-width: 100%; overflow-x: auto; }
+.setting-table { border-collapse: collapse; }
+.setting-table th { text-align: left; font-weight: 600; padding: 2px 6px 4px 0; color: var(--vscode-descriptionForeground); white-space: nowrap; }
+.setting-table td { padding: 1px 6px 1px 0; }
+.setting-table tbody tr:hover { background: var(--vscode-list-hoverBackground); }
+.setting-table-input { width: 140px; }
+.setting-table-input.numeric { width: 78px; font-variant-numeric: tabular-nums; }
+.setting-table-input.list { width: 200px; font-variant-numeric: tabular-nums; }
 .setting-list-row { display: flex; align-items: center; justify-content: space-between; width: 320px; height: 24px; padding: 0 2px 0 6px; box-sizing: border-box; }
 .setting-list-row:hover { background: var(--vscode-list-hoverBackground); }
 

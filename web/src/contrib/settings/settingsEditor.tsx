@@ -16,6 +16,7 @@ import { error } from '../../platform/notifications';
 import { matchesQuery } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { openFile } from '../files/files';
+import { ObjectListControl } from './objectList';
 
 export const SETTINGS_EDITOR = 'workbench.settings';
 
@@ -136,6 +137,9 @@ function Control({ entry }: { entry: Entry }) {
   }
   if (schema.type === 'number' || schema.type === 'integer') { return <TextControl entry={entry} numeric />; }
   if (schema.type === 'string') { return <TextControl entry={entry} numeric={false} />; }
+  if (schema.type === 'array' && schema.items?.type === 'object') {
+    return <ObjectListControl items={value as Array<Record<string, unknown>>} fields={schema.items.properties} onChange={items => void write(key, items)} />;
+  }
   if (schema.type === 'array') { return <ArrayControl entry={entry} />; }
   return <button className="link-button" onClick={() => void openSettingsJson()}>Edit in settings.json</button>;
 }
