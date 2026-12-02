@@ -11,6 +11,7 @@ import { activateConsole } from './console/console';
 import { activateCds } from './console/cdsEditor';
 import { activatePacks } from './packs/packs';
 import { followCapabilities } from './chat/claudeInfo';
+import { activateDebugCommands } from './debugCommands/debugCommands';
 import { activateCustomizations } from './customizations/customizationsEditor';
 import { activateMcp } from './mcp/mcpEditor';
 import { activateExplorer } from './explorer/explorer';
@@ -41,6 +42,7 @@ export function activateContributions(): void {
   activateConsole();
   activateCds();
   activateNetwork();
+  activateDebugCommands();
   activateOnline();
   activatePacks();
   activateCheats();

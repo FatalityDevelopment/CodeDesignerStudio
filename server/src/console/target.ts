@@ -114,6 +114,8 @@ export function writeLaunchFiles(files: Record<string, string> | undefined, stem
 
 class Target {
   status: TargetStatus = { state: 'idle', launched: false };
+  /** The program of the last emulator launched (its CDS compiler serves the bridge's COMPILECDS). */
+  program: string | null = null;
   private json: Clients | null = null;
   private binary: Clients | null = null;
   private process: ChildProcess | null = null;
@@ -151,6 +153,7 @@ class Target {
   /** Starts an emulator and connects once it reports its port. */
   async launch(config: LaunchConfig): Promise<TargetStatus> {
     this.stop();
+    this.program = config.program;
     const generation = ++this.generation;
     const portFile = join(tmpdir(), `cds-cdp-${process.pid}-${Date.now().toString(36)}.json`);
     this.portFile = portFile;

@@ -218,6 +218,7 @@ export function activateConsole(): void {
       { command: 'console.setup', icon: 'settings-gear', title: 'Console Setup' },
       { command: 'console.compatibility', icon: 'checklist', title: 'Game Compatibility' },
       { command: 'console.cheatArchive', icon: 'library', title: 'Cheat Archive' },
+      { command: 'debugCommands.show', icon: 'debug-console', title: 'Debug Commands (Bots and Scripts)' },
     ],
   });
   registerView({

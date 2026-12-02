@@ -18,6 +18,7 @@ import { attachWatcher, handleFiles } from './files.ts';
 import { attachChat, handleChatRoutes } from './chat/routes.ts';
 import { setStudioServer } from './chat/session.ts';
 import { attachConsoleEvents, attachConsoleFrames, handleConsoleRoutes } from './console/routes.ts';
+import { startBridge } from './console/bridge.ts';
 import { handlePackRoutes } from './packs/routes.ts';
 import { handleEmulatorRoutes } from './emulators/routes.ts';
 import { attachWorkbench } from './shell/openRequests.ts';
@@ -103,6 +104,9 @@ server.on('upgrade', (req, socket, head) => {
     }, profiles);
   });
 });
+
+// Scripts written for Code Designer's PCSX2 bridge reach the connected emulator through this one.
+startBridge();
 
 server.listen(port, '127.0.0.1', () => {
   console.log(`Code Designer server on http://127.0.0.1:${port} (shells: ${profiles.map(p => p.name).join(', ') || 'none'})`);
