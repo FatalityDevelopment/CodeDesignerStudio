@@ -18,12 +18,28 @@ export interface SettingSchema {
   enumDescriptions?: string[];
   minimum?: number;
   maximum?: number;
-  /** For arrays: the element type. */
-  items?: { type: 'string' | 'number' };
+  /** For arrays: the element type; objects list their fields, and the Settings editor shows them as a table. */
+  items?: { type: 'string' | 'number' } | { type: 'object'; properties: Record<string, FieldSchema> };
   /** Position within its group; settings without one follow, by key. */
   order?: number;
   /** Shown in Commonly Used. */
   common?: boolean;
+}
+
+/** A field of the objects in a list setting: one column of its table in the Settings editor. */
+export interface FieldSchema {
+  /** `numbers`: a list of numbers, typed comma-separated. */
+  type: 'string' | 'number' | 'boolean' | 'numbers';
+  /** The column's heading; the field's name when absent. */
+  title?: string;
+  /** Show and accept numbers as hex (0x44). */
+  hex?: boolean;
+  /** Hex digits shown at least (8: 0x00100001, so each byte shows). */
+  digits?: number;
+  /** A new row's value. */
+  default?: unknown;
+  /** Shown on the column's heading. */
+  description?: string;
 }
 
 export interface ConfigurationNode {
@@ -67,7 +83,13 @@ export function isValidSetting(schema: SettingSchema, value: unknown): boolean {
         && (schema.minimum === undefined || value >= schema.minimum) && (schema.maximum === undefined || value <= schema.maximum)
         && (!schema.enum || schema.enum.includes(value));
     case 'string': return typeof value === 'string' && (!schema.enum || schema.enum.includes(value));
-    case 'array': return Array.isArray(value) && (!schema.items || value.every(v => typeof v === schema.items!.type));
+    case 'array': {
+      if (!Array.isArray(value)) { return false; }
+      const items = schema.items;
+      if (!items) { return true; }
+      if (items.type === 'object') { return value.every(v => typeof v === 'object' && v !== null && !Array.isArray(v)); }
+      return value.every(v => typeof v === items.type);
+    }
     case 'object': return typeof value === 'object' && value !== null && !Array.isArray(value);
   }
 }
@@ -148,6 +170,15 @@ export async function startSettings(): Promise<void> {
   });
 }
 
+function itemsJsonSchema(items: SettingSchema['items']): object | undefined {
+  if (items?.type !== 'object') { return items; }
+  const properties = Object.fromEntries(Object.entries(items.properties).map(([name, f]) => [name, {
+    type: f.type === 'numbers' ? 'array' : f.type, ...(f.type === 'numbers' ? { items: { type: 'number' } } : {}),
+    description: f.description,
+  }]));
+  return { type: 'object', properties };
+}
+
 /** A JSON schema of every registered setting, for completions and checks in settings.json. */
 export function settingsJsonSchema(): object {
   const properties: Record<string, object> = {};
@@ -155,7 +186,7 @@ export function settingsJsonSchema(): object {
     for (const [key, s] of Object.entries(node.properties)) {
       properties[key] = {
         type: s.type, default: s.default, description: s.description, enum: s.enum, enumDescriptions: s.enumDescriptions,
-        minimum: s.minimum, maximum: s.maximum, items: s.items,
+        minimum: s.minimum, maximum: s.maximum, items: itemsJsonSchema(s.items),
       };
     }
   }
