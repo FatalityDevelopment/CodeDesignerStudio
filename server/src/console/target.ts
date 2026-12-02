@@ -4,7 +4,7 @@
 // Studio drives one target at a time.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,10 @@ const FILES = ['common', 'target', 'session', 'debug', 'media', 'devices', 'anal
  * Console-specific services an emulator lists in Describe's `extensions`, served on the CDP port: the name the
  * proxy knows each by, and its proto. Ps2Emulator's network adapter capture is the only one so far.
  */
-const EXTENSIONS = { Network: { file: 'ps2debug/v1/network.proto', pkg: ['ps2debug', 'v1'] } } as const;
+const EXTENSIONS = {
+  Network: { file: 'ps2debug/v1/network.proto', pkg: ['ps2debug', 'v1'] },
+  Online: { file: 'ps2debug/v1/online.proto', pkg: ['ps2debug', 'v1'] },
+} as const;
 
 /** The services a client may call through the proxy. */
 export const SERVICES = [
@@ -55,9 +58,12 @@ function clients(pkg: Record<string, grpc.ServiceClientConstructor>, address: st
 export interface LaunchConfig {
   name: string;
   program: string;
-  /** Arguments; `${portFile}` becomes the file the emulator writes its port to. */
+  /** Arguments; `${portFile}` becomes the file the emulator writes its port to, and `${file:<name>}` a file holding
+   *  `files[name]` (the online servers' settings). */
   args: string[];
   cwd?: string;
+  /** Contents of the files `${file:<name>}` arguments name. */
+  files?: Record<string, string>;
 }
 
 export type TargetState = 'idle' | 'launching' | 'connected' | 'exited' | 'error';
@@ -90,9 +96,20 @@ export function statusCode(error: unknown): number | undefined {
   return (error as { code?: number })?.code;
 }
 
-/** Replaces `${portFile}` in launch arguments. */
-export function launchArgs(args: string[], portFile: string): string[] {
-  return args.map(a => a.split('${portFile}').join(portFile));
+/** Replaces `${portFile}`, and each `${file:<name>}` with the path in `files`, in launch arguments. */
+export function launchArgs(args: string[], portFile: string, files: Record<string, string> = {}): string[] {
+  return args.map(a => a.split('${portFile}').join(portFile).replace(/\$\{file:([\w.-]+)\}/g, (all, name: string) => files[name] ?? all));
+}
+
+/** Writes each launch file to a temporary file of its own; their paths by name. */
+export function writeLaunchFiles(files: Record<string, string> | undefined, stem: string): Record<string, string> {
+  const paths: Record<string, string> = {};
+  for (const [name, contents] of Object.entries(files ?? {})) {
+    const path = join(tmpdir(), `${stem}-${name.replace(/[^\w.-]/g, '_')}`);
+    writeFileSync(path, contents);
+    paths[name] = path;
+  }
+  return paths;
 }
 
 class Target {
@@ -141,7 +158,8 @@ class Target {
     this.addOutput(`> ${config.program} ${config.args.join(' ')}`);
     let child: ChildProcess;
     try {
-      child = spawn(config.program, launchArgs(config.args, portFile), { cwd: config.cwd || undefined, windowsHide: true });
+      const files = writeLaunchFiles(config.files, `cds-launch-${process.pid}-${Date.now().toString(36)}`);
+      child = spawn(config.program, launchArgs(config.args, portFile, files), { cwd: config.cwd || undefined, windowsHide: true });
     } catch (error) {
       this.setStatus({ state: 'error', name: config.name, error: describeError(error), launched: false });
       return this.status;

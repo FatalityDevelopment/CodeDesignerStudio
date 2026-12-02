@@ -37,7 +37,8 @@ describe('console workspaces', () => {
       'bios', 'C:\\games\\socom\\bios\\scph70012.bin', '--nvram', 'C:\\games\\socom\\bios\\scph70012.nvm',
       // The memory card, network adapter and hard disk settings, filled in by launch().
       '--memcard', '${config:ps2Emulator.memoryCard1}', '--memcard2', '${config:ps2Emulator.memoryCard2}',
-      '${configFlag:ps2Emulator.network:--network}', '--hdd', '${config:ps2Emulator.hdd}',
+      '${configFlag:ps2Emulator.network:--network}', '${configFlag:ps2Emulator.online:--online}',
+      '--online-settings', '${settingsFile:ps2Online:ps2Emulator.online}', '--hdd', '${config:ps2Emulator.hdd}',
       '${configFlag:ps2Emulator.fastBoot:--fast-boot}', '--disc', 'F:\\Games\\SOCOM II.iso', '--debug-server', '0', '--port-file', '${portFile}',
     ]);
     expect(launch.cwd).toBe('C:\\games\\socom');

@@ -1,7 +1,8 @@
 // The console routes: the workbench's side of the CDP connection (target.ts).
 //
 //   GET  /api/console/status        the connection: idle, launching, connected (with Hello), exited, error
-//   POST /api/console/launch        {name, program, args, cwd}: start an emulator (args may hold ${portFile})
+//   POST /api/console/launch        {name, program, args, cwd, files?}: start an emulator (args may hold ${portFile},
+//                                   and ${file:<name>} for a temporary file holding files[name])
 //   POST /api/console/attach        {address}: connect to an emulator already running (host:port)
 //   POST /api/console/stop          stop the launched emulator (after it saves its media), or detach
 //   POST /api/console/call          {service, method, request}: one CDP call (or one on an extension service, as
@@ -12,7 +13,8 @@
 //                                   emulator (cds.ts), its JSON
 //   POST /api/console/disasm        {program, path, offset, length, at}: a dump's words disassembled by the
 //                                   emulator's CLI (disasm.ts), [{address, word, text}]
-//   WS   /api/console/events        {type:'status'|'output'|'event'} as they happen; send {type:'input', port,
+//   WS   /api/console/events        {type:'status'|'output'|'event'|'online'} as they happen ('online': lines of
+//                                   the emulator's online servers' log); send {type:'input', port,
 //                                   controls, pointers?} to set controller input
 //   WS   /api/console/frames?fps=   binary frames: width u32, height u32, frame u32 (little-endian), then RGBA
 
@@ -62,8 +64,10 @@ export async function handleConsoleRoutes(req: IncomingMessage, res: ServerRespo
         const b = await readJson(req);
         const args = Array.isArray(b.args) ? b.args.filter((a): a is string => typeof a === 'string') : [];
         if (typeof b.program !== 'string' || !b.program.trim()) { json(res, 400, { error: 'The launch configuration has no program.' }); return true; }
+        const files = Object.fromEntries(Object.entries(b.files && typeof b.files === 'object' ? b.files : {})
+          .filter((e): e is [string, string] => typeof e[1] === 'string'));
         json(res, 200, await target.launch({
-          name: typeof b.name === 'string' ? b.name : 'Emulator', program: b.program, args, cwd: typeof b.cwd === 'string' ? b.cwd : undefined,
+          name: typeof b.name === 'string' ? b.name : 'Emulator', program: b.program, args, cwd: typeof b.cwd === 'string' ? b.cwd : undefined, files,
         }));
         return true;
       }
@@ -148,14 +152,20 @@ export function attachConsoleEvents(socket: WebSocket): void {
   send(socket, { type: 'status', status: target.status });
   send(socket, { type: 'output', lines: target.output });
   let events: ReturnType<typeof target.stream> = null;
+  let online: ReturnType<typeof target.stream> = null;
   const follow = () => {
     events?.cancel();
-    events = null;
+    online?.cancel();
+    events = online = null;
     if (target.status.state !== 'connected') { return; }
     events = target.stream('Session', 'Events', {});
     events?.on('data', event => send(socket, { type: 'event', event }));
     // A cancelled or broken stream ends here; a reconnect opens a new one.
     events?.on('error', () => {});
+    // The online servers' log, from its start (an emulator without --online, or without the service, refuses it).
+    online = target.stream('Online', 'Log', { backlog: true });
+    online?.on('data', line => send(socket, { type: 'online', line }));
+    online?.on('error', () => {});
   };
   follow();
   const offStatus = target.onStatus(status => { send(socket, { type: 'status', status }); follow(); });
@@ -168,7 +178,7 @@ export function attachConsoleEvents(socket: WebSocket): void {
         .catch(error => send(socket, { type: 'inputError', error: describeError(error) }));
     }
   });
-  socket.on('close', () => { offStatus(); offOutput(); events?.cancel(); });
+  socket.on('close', () => { offStatus(); offOutput(); events?.cancel(); online?.cancel(); });
 }
 
 /** Frame header: width, height, frame number (u32 each, little-endian). */
