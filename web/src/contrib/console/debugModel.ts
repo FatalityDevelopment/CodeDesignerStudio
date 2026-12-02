@@ -16,7 +16,8 @@ export async function refreshBreakpoints(): Promise<void> {
 }
 
 function report(what: string, err: unknown): void {
-  const message = err instanceof CdpError && err.unimplemented ? 'the emulator does not support this' : (err as Error).message;
+  // The emulator's own reason when it gives one ("IOP watchpoints work on the iop-ram and iop spaces").
+  const message = err instanceof CdpError && err.unimplemented && !(err as Error).message ? 'the emulator does not support this' : (err as Error).message;
   showError(`${what}: ${message}`);
 }
 

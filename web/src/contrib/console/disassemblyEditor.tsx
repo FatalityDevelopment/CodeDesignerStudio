@@ -171,6 +171,11 @@ function Disassembly() {
     setSelected(request.address);
   }, [request?.serial]);
 
+  // A breakpoint or watch of another CPU stopped it (the IOP's): show that CPU, at its PC.
+  useEffect(() => {
+    if (follow && p?.cpu && p.cpu !== cpu?.id && /BREAKPOINT|WATCHPOINT/.test(p.reason) && p.pcs[p.cpu] !== undefined) { setCpuId(p.cpu); }
+  }, [pauses]);
+
   // Following: the PC a third of the way down after each pause.
   useEffect(() => {
     if (follow && pc !== undefined) { void load(pc, Math.floor(rows / 3)); setSelected(null); }
