@@ -37,6 +37,10 @@ scripts all read them, and Studio reloads a set as soon as its file changes. Edi
   Arrays take \`elementStride\` and \`elementCount\`; linked lists \`nodeNextOffset\` and \`nodeSize\`.
 - \`valueType\`: the value's type: u8, u16, u32, u64, s8, s16, s32, s64, float, double, pointer or string.
 - \`comment\`, \`hidden\` (true: not shown in the listing), \`dynamic\`.
+- \`space\` (on the set, beside \`setName\`): the memory its addresses are in. Left out for the EE's; \`"iop-ram"\`
+  for IOP code and data (IOP RAM addresses, 0 to 0x1FFFFF), shown in the IOP's disassembly. Code Designer's
+  module sets named \`IOP: <module>\` are IOP RAM's without it. Live members, values and scripts' \`:refs\`
+  use EE sets only.
 - Function labels show as \`FNC_<name>\`, with \`argRegs\`/\`returnRegs\` in their signature.
 
 ### Mapping a structure

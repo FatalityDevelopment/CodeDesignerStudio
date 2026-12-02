@@ -37,7 +37,21 @@ export interface LabelSetData {
   gameId?: string;
   isBuiltIn: boolean;
   isSystem: boolean;
+  /** The memory space its addresses are in (a Describe space id); Studio's addition, left out for the EE's. */
+  space?: string;
   entries: LabelEntry[];
+}
+
+/** The space labels are in unless a set says otherwise: the EE's. */
+export const EE_SPACE = 'ee';
+/** IOP RAM, where the IOP's code and its modules' labels are. */
+export const IOP_SPACE = 'iop-ram';
+/** Code Designer names its IOP module sets "IOP: cdvdman"; their addresses are IOP RAM's. */
+const IOP_SET = /^IOP:\s/;
+
+/** The space a set's addresses are in: its own, IOP RAM for Code Designer's IOP sets, else the EE's. */
+export function setSpace(set: Pick<LabelSetData, 'setName' | 'space'>): string {
+  return set.space || (IOP_SET.test(set.setName) ? IOP_SPACE : EE_SPACE);
 }
 
 /** The type an entry has (Address when the file leaves it out). */
@@ -90,8 +104,9 @@ function tidy(e: LabelEntry): LabelEntry {
 /** A set as Code Designer writes it: two-space JSON, entries in address order. */
 export function serializeLabelSet(set: LabelSetData): string {
   const entries = [...set.entries].sort((a, b) => a.address.localeCompare(b.address)).map(tidy);
-  const data: LabelSetData = { setName: set.setName, gameId: set.gameId, isBuiltIn: set.isBuiltIn, isSystem: set.isSystem, entries };
+  const data: LabelSetData = { setName: set.setName, gameId: set.gameId, isBuiltIn: set.isBuiltIn, isSystem: set.isSystem, space: set.space, entries };
   if (!set.gameId) { delete data.gameId; }
+  if (!set.space || set.space === EE_SPACE) { delete data.space; }
   return `${JSON.stringify(data, null, 2)}\n`;
 }
 
@@ -110,6 +125,7 @@ export function parseLabelSet(text: string, fallbackName: string): LabelSetData 
     gameId: typeof data.gameId === 'string' ? data.gameId : undefined,
     isBuiltIn: data.isBuiltIn === true,
     isSystem: data.isSystem === true,
+    ...(typeof data.space === 'string' && data.space ? { space: data.space } : {}),
     entries,
   };
 }

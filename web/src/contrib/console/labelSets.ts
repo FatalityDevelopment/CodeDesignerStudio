@@ -18,14 +18,15 @@ import { DATA_KINDS, formatLength, type DataFormat, type DataKind } from './data
 import { createLabelSet, type Label, type LabelSetHandle } from './labels';
 import { LABELS_README } from './labelsGuide';
 import {
-  displayName, hexAddress, parseLabelSet, serializeLabelSet, typeOf, type LabelEntry, type LabelSetData,
+  displayName, hexAddress, parseLabelSet, serializeLabelSet, setSpace, typeOf, type LabelEntry, type LabelSetData,
 } from './labelModel';
 
 /** The folder beside the console workspace labels are kept in. */
 export const LABELS_FOLDER = 'labels';
 /** The set labels go in when none has been chosen. */
 export const DEFAULT_SET = 'user';
-/** Every label set's addresses are the EE's (Code Designer's are). */
+/** The space labels you add are in, and every set's unless it says otherwise (Code Designer's IOP sets are IOP
+ *  RAM's: labelModel's setSpace). */
 export const LABEL_SPACE = 'ee';
 
 interface GameLabels { game: string; sets: LabelSetData[]; formats: DataFormat[] }
@@ -39,18 +40,29 @@ export const userFormats = computed(() => current().formats);
 /** The game the sets are for (its serial, or "unknown"). */
 export const labelGame = computed(() => current().game);
 
-/** Every set's root entries by address (the first set, by name, wins where two name one address). */
-export const entriesByAddress = computed(() => {
-  const map = new Map<number, { entry: LabelEntry; set: string }>();
+/** Every set's root entries by space and address (the first set, by name, wins where two name one address). */
+const entriesBySpace = computed(() => {
+  const spaces = new Map<string, Map<number, { entry: LabelEntry; set: string }>>();
   for (const set of current().sets) {
+    const space = setSpace(set);
+    let map = spaces.get(space);
+    if (!map) { map = new Map(); spaces.set(space, map); }
     for (const entry of set.entries) {
       if (entry.parentAddress || entry.address.includes(':')) { continue; }
       const address = Number.parseInt(entry.address.replace(/^0x/i, ''), 16);
       if (!Number.isNaN(address) && !map.has(address)) { map.set(address, { entry, set: set.setName }); }
     }
   }
-  return map;
+  return spaces;
 });
+
+/** The set entry at an address of a space (as the label index keys it: IOP RAM's addresses without their mirrors). */
+export function entryAt(space: string, address: number): { entry: LabelEntry; set: string } | undefined {
+  return entriesBySpace().get(space)?.get(address);
+}
+
+/** The sets whose addresses are the EE's: the ones live members, values and scripts' `:refs` use. */
+export const eeSets = computed(() => current().sets.filter(s => setSpace(s) === LABEL_SPACE));
 
 /** What the listing says about a function from its label: "(a0=playerPtr, a1=flags) → v0=result". */
 export function signatureOf(e: Pick<LabelEntry, 'argRegs' | 'returnRegs'>): string {
@@ -200,10 +212,10 @@ function mutate(fn: (sets: LabelSetData[]) => LabelSetData[], changed: string[])
   return persist(changed, false);
 }
 
-/** The set Add Label writes to, made when it does not exist yet. */
+/** The set Add Label writes to (one of your EE sets), made when it does not exist yet. */
 function activeSet(sets: LabelSetData[]): LabelSetData {
-  return sets.find(s => s.setName === activeSetName() && !s.isSystem && !s.isBuiltIn)
-    ?? sets.find(s => s.setName === DEFAULT_SET)
+  return sets.find(s => s.setName === activeSetName() && !s.isSystem && !s.isBuiltIn && setSpace(s) === LABEL_SPACE)
+    ?? sets.find(s => s.setName === DEFAULT_SET && setSpace(s) === LABEL_SPACE)
     ?? { setName: DEFAULT_SET, gameId: current().game, isBuiltIn: false, isSystem: false, entries: [] };
 }
 
@@ -296,6 +308,7 @@ export async function setDataFormat(space: string, address: number, kind: DataKi
 /** A set's root labels as the label index takes them. */
 export function indexLabels(set: LabelSetData): Label[] {
   const byAddress = new Map(set.entries.map(e => [e.address, e]));
+  const space = setSpace(set);
   const labels: Label[] = [];
   for (const e of set.entries) {
     if (e.hidden || e.parentAddress || e.address.includes(':')) { continue; }
@@ -303,7 +316,7 @@ export function indexLabels(set: LabelSetData): Label[] {
     if (Number.isNaN(address)) { continue; }
     const type = typeOf(e);
     labels.push({
-      space: LABEL_SPACE, address, name: displayName(e, byAddress), detail: e.comment || `${set.setName}`,
+      space, address, name: displayName(e, byAddress), detail: e.comment || `${set.setName}`,
       kind: type === 'Function' ? 'function' : type === 'Address' ? 'label' : 'data',
     });
   }

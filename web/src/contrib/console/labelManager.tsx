@@ -15,14 +15,14 @@ import * as editors from '../../workbench/editorService';
 import { pauseCount, paused, status } from './consoleService';
 import { showDisassembly } from './disassemblyEditor';
 import {
-  LABEL_TYPES, VALUE_TYPES, childAddress, hexAddress, parsePath, resolvePaths, serializeLabelSet, typeOf,
+  LABEL_TYPES, VALUE_TYPES, childAddress, hexAddress, parsePath, resolvePaths, serializeLabelSet, setSpace, typeOf, EE_SPACE, IOP_SPACE,
   type LabelEntry, type LabelSetData, type LabelType,
 } from './labelModel';
 import {
   DEFAULT_SET, activeSetName, chooseSet, createSet, deleteEntry, deleteSet, importSet, labelGame, labelSets, putEntry,
   renameSet,
 } from './labelSets';
-import { readLiveValues, readMany } from './liveLabels';
+import { readLiveValues, readManyIn } from './liveLabels';
 
 export const LABEL_MANAGER = 'console.labelManager';
 
@@ -131,6 +131,8 @@ function LabelManager() {
   const isPaused = !!paused();
   const set = sets.find(s => s.setName === active) ?? sets[0];
   const locked = !!set && (set.isSystem || set.isBuiltIn);
+  // The space the set's addresses are in (the EE's, or IOP RAM for Code Designer's IOP module sets).
+  const space = set ? setSpace(set) : EE_SPACE;
   const [filter, setFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<'' | LabelType>('');
   const [sort, setSort] = useState<{ column: SortColumn; descending: boolean }>({ column: 'address', descending: false });
@@ -175,24 +177,24 @@ function LabelManager() {
     const read = async () => {
       try {
         const memberPaths = shown.filter(r => r.entry.parentAddress).map(r => r.entry.address);
-        const resolved = memberPaths.length ? await resolvePaths(memberPaths, readMany) : new Map<string, number | null>();
+        const resolved = memberPaths.length ? await resolvePaths(memberPaths, readManyIn(space)) : new Map<string, number | null>();
         const at = (e: LabelEntry) => (e.parentAddress ? resolved.get(e.address) ?? null : parsePath(e.address)?.root ?? null);
         const readable = shown.map(r => ({ entry: r.entry, at: at(r.entry) })).filter((e): e is { entry: LabelEntry; at: number } => e.at !== null && typeOf(e.entry) !== 'Function');
-        const got = await readLiveValues(readable);
+        const got = await readLiveValues(readable, readManyIn(space));
         if (!stop) { setValues(got); setWhere(new Map(shown.map(r => [r.entry.address, at(r.entry)]))); }
       } catch { /* the target went away */ }
     };
     void read();
     const timer = live ? setInterval(read, LIVE_MS) : undefined;
     return () => { stop = true; if (timer) { clearInterval(timer); } };
-  }, [connected, shownKey, live, pauses]);
+  }, [connected, shownKey, live, pauses, space]);
 
   const toggleSort = (column: SortColumn) => setSort(s => ({ column, descending: s.column === column ? !s.descending : false }));
   const sortMark = (column: SortColumn) => (sort.column === column ? (sort.descending ? ' ▼' : ' ▲') : '');
   const goTo = (e: LabelEntry) => {
     const at = e.parentAddress ? where.get(e.address) : parsePath(e.address)?.root;
     if (at === null || at === undefined) { info(`${e.name} has no address now: a pointer on its path is null.`); return; }
-    showDisassembly('ee', at);
+    showDisassembly(space === IOP_SPACE ? 'iop' : 'ee', at);
   };
 
   const save = async () => {
@@ -254,7 +256,7 @@ function LabelManager() {
       <div className="cd-toolbar">
         <select className="cd-tool" value={set?.setName ?? ''} onChange={e => chooseSet(e.target.value)} aria-label="Label set" title="The set labels are added to">
           {!sets.length && <option value="">{DEFAULT_SET} (new)</option>}
-          {sets.map(s => <option key={s.setName} value={s.setName}>{s.isSystem || s.isBuiltIn ? '🔒 ' : ''}{s.setName} ({s.entries.length})</option>)}
+          {sets.map(s => <option key={s.setName} value={s.setName}>{s.isSystem || s.isBuiltIn ? '🔒 ' : ''}{s.setName} ({s.entries.length}){setSpace(s) === IOP_SPACE ? ' · IOP' : ''}</option>)}
         </select>
         <button className="cd-tool" title="Make a new label set for this game" onClick={() => void newSet()}><Codicon name="new-file" /><span>New Set</span></button>
         <button className="cd-tool" title="Rename this set" disabled={!set || locked} onClick={() => void rename()}><Codicon name="edit" /></button>
