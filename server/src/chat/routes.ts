@@ -11,6 +11,7 @@
 //   GET  /api/claude/customizations          agents, skills, commands, CLAUDE.md;  POST …/create
 //   GET  /api/claude/hooks                   hooks in the settings files;  POST …/add, …/remove
 //   GET  /api/mcp/servers                    Claude Code's MCP servers;  POST /api/mcp/check, …/add, …/remove
+//   GET  /api/mcp/builtin                    the servers Code Designer adds to every chat itself (studio)
 //   POST /api/chat/attachment                a pasted image, saved for Claude to read
 //   GET  /api/chat/original?id=&turn=&path=  a file's content before a turn changed it (for the diff)
 //   POST /api/chat/usage?id=                 {options}: what fills the chat's context, and session usage
@@ -34,7 +35,7 @@ import type { WebSocket } from 'ws';
 import { anthropicKeySummary, isPlausibleAnthropicKey, setAnthropicKey } from './accounts.ts';
 import { claudeLoginWindow, claudeLogout, claudeStatus } from './claudeCli.ts';
 import { addClaudeAccount, configDirFor, listClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from './claudeAccounts.ts';
-import { chatSession, deleteChat, isChatId, listChats, parseOptions } from './session.ts';
+import { chatSession, deleteChat, isChatId, listChats, parseOptions, studioMcpServer } from './session.ts';
 import { claudeCapabilities } from './capabilities.ts';
 import { createCustomization, listCustomizations } from './customizations.ts';
 import { addHook, listHooks, removeHook, validateHook, HOOK_EVENTS, type HookScope } from './hooks.ts';
@@ -163,10 +164,18 @@ export async function handleChatRoutes(req: IncomingMessage, res: ServerResponse
       case 'GET /api/mcp/servers':
         json(res, 200, (await listMcpServers(url.searchParams.get('cwd') || null)).map(redact));
         return true;
+      case 'GET /api/mcp/builtin': {
+        const studio = studioMcpServer();
+        json(res, 200, { studio: studio ? { command: studio.command, args: studio.args } : null });
+        return true;
+      }
       case 'POST /api/mcp/check': {
         const b = await readJson(req);
         let server: McpServerConfig | undefined;
-        if (b.server && typeof b.server === 'object') {
+        const studio = studioMcpServer();
+        if (b.builtin === 'studio' && studio) {
+          server = { name: 'studio', scope: 'user', type: 'stdio', command: studio.command, args: studio.args };
+        } else if (b.server && typeof b.server === 'object') {
           // A server the app defines itself (Ps2Emulator), not in Claude Code's configuration.
           const s = b.server as McpServerConfig;
           server = { ...s, scope: 'user', name: String(s.name ?? 'server') };
