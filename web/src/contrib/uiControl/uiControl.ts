@@ -17,6 +17,8 @@ import { showDisassembly } from '../console/disassemblyEditor';
 import { showMemory } from '../console/memoryEditor';
 import { openMemoryDump } from '../console/memoryDump';
 import { click, hover, press, scroll, select, type } from './actions';
+import { announce, pointAt, toolCaption } from './aiPointer';
+import { DEVICE_TOOLS, runDeviceTool } from './deviceTools';
 import { describe, elementOf, regionRoots, snapshot, type Region } from './snapshot';
 
 type Args = Record<string, unknown>;
@@ -136,17 +138,44 @@ export async function runTool(tool: string, args: Args): Promise<string> {
   switch (tool) {
     case 'ui_state': return state();
     case 'ui_snapshot': return snapshot((text(args.region) ?? 'all') as Region, num(args.max_chars) ?? 20000);
-    case 'ui_click': click(ref(args)!, { right: !!args.right, double: !!args.double }); break;
-    case 'ui_hover': hover(ref(args)!); break;
-    case 'ui_type': type(ref(args, false), String(args.text ?? ''), { clear: !!args.clear, submit: !!args.submit }); break;
-    case 'ui_key': press(String(args.keys ?? ''), ref(args, false) ?? document.activeElement ?? document.body, num(args.repeat) ?? 1); break;
+    case 'ui_click': {
+      const el = ref(args)!;
+      await pointAt(el, `${args.right ? 'Right-clicking' : args.double ? 'Double-clicking' : 'Clicking'} ${describe(el)}`);
+      click(el, { right: !!args.right, double: !!args.double });
+      break;
+    }
+    case 'ui_hover': {
+      const el = ref(args)!;
+      await pointAt(el, `Pointing at ${describe(el)}`);
+      hover(el);
+      break;
+    }
+    case 'ui_type': {
+      const el = ref(args, false);
+      const typed = String(args.text ?? '');
+      const what = `Typing "${typed.length > 40 ? `${typed.slice(0, 40)}…` : typed}"${args.submit ? ' and pressing Enter' : ''}`;
+      if (el) { await pointAt(el, `${what} into ${describe(el)}`); } else { announce(what); }
+      type(el, typed, { clear: !!args.clear, submit: !!args.submit });
+      break;
+    }
+    case 'ui_key': {
+      const el = ref(args, false);
+      const keys = String(args.keys ?? '');
+      const what = `Pressing ${keys}${(num(args.repeat) ?? 1) > 1 ? ` ×${num(args.repeat)}` : ''}`;
+      if (el) { await pointAt(el, what); } else { announce(what); }
+      press(keys, el ?? document.activeElement ?? document.body, num(args.repeat) ?? 1);
+      break;
+    }
     case 'ui_scroll': {
       const target = ref(args, false) ?? regionRoots('editor')[0] ?? document.body;
+      await pointAt(target, `Scrolling ${(num(args.dy) ?? 0) < 0 || (num(args.dx) ?? 0) < 0 ? 'back' : 'on'} in ${describe(target)}`);
       scroll(target, num(args.dx) ?? 0, num(args.dy) ?? 0);
       break;
     }
     case 'ui_select': {
-      const picked = select(ref(args)!, String(args.value ?? ''));
+      const el = ref(args)!;
+      await pointAt(el, `Choosing "${String(args.value ?? '')}" in ${describe(el)}`);
+      const picked = select(el, String(args.value ?? ''));
       await settle();
       return `Chose "${picked}". ${after(before)}`;
     }
@@ -156,13 +185,17 @@ export async function runTool(tool: string, args: Args): Promise<string> {
       const command = allCommands().find(c => c.id === id);
       if (!command) { throw new Error(`No command ${id}: look with ui_commands.`); }
       if (!isEnabled(command)) { throw new Error(`${command.title} cannot run now.`); }
+      announce(`Running ${command.category ? `${command.category}: ` : ''}${command.title}`);
       // Commands may wait on the user (a quick pick); answer once it has started, not when it ends.
       const running = executeCommand(id, ...(Array.isArray(args.args) ? args.args : []));
       await Promise.race([running, settle(300)]);
       await settle();
       return `Ran ${command.title}. ${after(before)}`;
     }
-    case 'ui_open': return open(args);
+    case 'ui_open': {
+      announce(`Opening ${text(args.path) ?? `${text(args.view) ?? ''} at ${String(args.address ?? '')}`}`);
+      return open(args);
+    }
     case 'ui_close': {
       if (args.all) { await editorService.closeAllEditors(); } else { await editorService.closeActiveEditor(); }
       await settle();
@@ -172,7 +205,12 @@ export async function runTool(tool: string, args: Args): Promise<string> {
       await new Promise(r => setTimeout(r, Math.max(0, Math.min(num(args.ms) ?? 500, 10_000))));
       return state();
     }
-    default: throw new Error(`No UI tool ${tool}.`);
+    default:
+      if (DEVICE_TOOLS.has(tool)) {
+        announce(toolCaption(tool, args));
+        return runDeviceTool(tool, args);
+      }
+      throw new Error(`No UI tool ${tool}.`);
   }
   await settle();
   return `Done. ${after(before)}`;

@@ -13,7 +13,7 @@ test('the studio MCP server introduces itself and lists its UI tools', async () 
   assert.equal(await handle({ method: 'notifications/initialized' }), undefined);
   const list = await handle({ id: 2, method: 'tools/list' }) as any;
   const names = list.result.tools.map((t: { name: string }) => t.name);
-  for (const name of ['ui_state', 'ui_snapshot', 'ui_click', 'ui_type', 'ui_key', 'ui_run_command', 'ui_open']) { assert.ok(names.includes(name), name); }
+  for (const name of ['ui_state', 'ui_snapshot', 'ui_click', 'ui_type', 'ui_key', 'ui_run_command', 'ui_open', 'device_list', 'device_storage', 'media_list', 'media_extract', 'media_import']) { assert.ok(names.includes(name), name); }
   for (const t of TOOLS) { assert.equal(t.inputSchema.type, 'object', t.name); }
   const unknown = await handle({ id: 3, method: 'tools/call', params: { name: 'rm_rf' } }) as any;
   assert.equal(unknown.error.code, -32602);

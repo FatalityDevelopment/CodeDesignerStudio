@@ -40,15 +40,18 @@ export interface LaunchConfig {
 
 /**
  * A settings section's values as the JSON an emulator reads: each `<section>.<name>` setting as `name`. Empty text
- * and empty lists are left out, so the emulator's own defaults apply.
+ * and empty lists are left out, so the emulator's own defaults apply, unless the setting's default is not empty:
+ * then the user emptied it on purpose ("Empty: no patch check"), and the emulator gets the empty value.
  */
 export function sectionSettingsJson(section: string): string {
   const values: Record<string, unknown> = {};
+  const isEmpty = (v: unknown) => v === '' || v === undefined || v === null || (Array.isArray(v) && !v.length);
   for (const node of configurationNodes()) {
-    for (const key of Object.keys(node.properties)) {
+    for (const [key, schema] of Object.entries(node.properties)) {
       if (!key.startsWith(`${section}.`)) { continue; }
       const value = getSetting<unknown>(key);
-      if (value === '' || value === undefined || value === null || (Array.isArray(value) && !value.length)) { continue; }
+      if (value === undefined || value === null) { continue; }
+      if (isEmpty(value) && isEmpty(schema.default)) { continue; }
       values[key.slice(section.length + 1)] = value;
     }
   }

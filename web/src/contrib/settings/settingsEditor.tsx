@@ -12,6 +12,7 @@ import {
 import { registerEditorType, registerMenuItem } from '../../platform/contributions';
 import { showContextMenu } from '../../platform/contextMenu';
 import { registerKeybinding } from '../../platform/keybindings';
+import { showFileDialog } from '../../platform/fileDialog';
 import { error } from '../../platform/notifications';
 import { matchesQuery } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
@@ -63,6 +64,14 @@ function TextControl({ entry, numeric }: { entry: Entry; numeric: boolean }) {
     if (parsed.problem || JSON.stringify(parsed.value) === JSON.stringify(current)) { return; }
     void write(entry.key, parsed.value);
   };
+  const browse = async () => {
+    const folders = entry.schema.path === 'folder';
+    const picked = await showFileDialog({
+      title: `${settingTitle(entry.key).name} (${folders ? 'a folder' : 'a file'})`, folders,
+      defaultPath: value.trim() || undefined, key: `setting:${entry.key}`,
+    });
+    if (picked) { setValue(picked); void write(entry.key, picked); }
+  };
   // Half a second after typing stops.
   useEffect(() => {
     const timer = setTimeout(commit, 500);
@@ -71,11 +80,14 @@ function TextControl({ entry, numeric }: { entry: Entry; numeric: boolean }) {
   }, [value]);
   return (
     <div className="setting-control">
-      <input className={`input setting-input${numeric ? ' numeric' : ''}${parsed.problem ? ' invalid' : ''}`} value={value} spellCheck={false}
-        aria-label={entry.key}
-        onChange={e => setValue(e.target.value)}
-        onBlur={commit}
-        onKeyDown={e => { if (e.key === 'Enter') { commit(); } }} />
+      <div className="setting-input-row">
+        <input className={`input setting-input${numeric ? ' numeric' : ''}${parsed.problem ? ' invalid' : ''}`} value={value} spellCheck={false}
+          aria-label={entry.key}
+          onChange={e => setValue(e.target.value)}
+          onBlur={commit}
+          onKeyDown={e => { if (e.key === 'Enter') { commit(); } }} />
+        {entry.schema.path && <button className="button secondary" onClick={() => void browse()}>Browse…</button>}
+      </div>
       {parsed.problem && <div className="setting-problem">{parsed.problem}</div>}
     </div>
   );

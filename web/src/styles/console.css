@@ -681,28 +681,52 @@ select.cd-tool { padding: 0 4px; }
 .porter-log { flex: 1; margin: 0; overflow: auto; font-size: 12px; white-space: pre-wrap; background: var(--vscode-textCodeBlock-background, #0003); padding: 8px; border-radius: 4px; }
 
 /* Debug page (contrib/debugCommands) */
-.dc-page { position: absolute; inset: 0; overflow: auto; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 12px; }
-.dc-page h1 { margin: 0; font-size: 20px; font-weight: 600; }
-.dc-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.dc-folder { opacity: 0.7; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
+.dc-page { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.dc-setup { padding: 16px 24px; gap: 10px; }
+.dc-setup h1 { margin: 0; font-size: 20px; font-weight: 600; }
+.dc-setup p { margin: 0; }
+.dc-setup-actions { display: flex; gap: 8px; }
+.dc-header { display: flex; align-items: center; gap: 12px; padding: 11px 24px 10px; border-bottom: 1px solid var(--vscode-panel-border); flex-shrink: 0; }
+.dc-search { flex: 1; max-width: 640px; }
 .dc-toolbar { margin-left: auto; display: flex; align-items: center; gap: 6px; }
-.dc-toolbar .input { width: 240px; }
-.dc-problem { color: var(--vscode-errorForeground); }
+.dc-problem { color: var(--vscode-errorForeground); padding: 6px 24px 0; }
+.dc-body { flex: 1; min-height: 0; display: flex; padding-left: 16px; }
+.dc-toc { width: 220px; }
+.dc-toc-item { display: flex; align-items: center; gap: 8px; width: 100%; }
+.dc-toc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-toc-count { font-size: 11px; opacity: 0.7; font-weight: normal; }
+.dc-toc-folder { margin-top: auto; padding: 10px 8px; font-size: 11px; color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-list { flex: 1; overflow: auto; padding: 0 24px 40px 12px; user-select: text; }
 .dc-empty { opacity: 0.8; }
-.dc-group h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.85; margin: 8px 0 6px; }
-.dc-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 8px; }
-.dc-card { border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 4px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--vscode-editorWidget-background); }
+.dc-group h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin: 16px 0 8px; }
+.dc-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 10px; }
+.dc-card { border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 4px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--vscode-editorWidget-background); }
 .dc-card-head { display: flex; align-items: center; gap: 6px; }
 .dc-card-name { font-weight: 600; flex: 1; }
-.dc-card-actions { display: flex; gap: 2px; opacity: 0.75; }
+.dc-card-actions { display: flex; gap: 2px; opacity: 0.6; }
 .dc-card:hover .dc-card-actions { opacity: 1; }
-.dc-card-desc { font-size: 12px; opacity: 0.8; }
-.dc-card-run { display: flex; align-items: center; gap: 8px; }
-.dc-card-run code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 3px 6px; border-radius: 3px; background: var(--vscode-textCodeBlock-background); }
-.dc-editor { border: 1px solid var(--vscode-focusBorder); border-radius: 4px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.dc-card-desc { font-size: 12px; opacity: 0.85; line-height: 1.45; }
+.dc-card-run { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: auto; }
+.dc-card-cwd { margin-right: auto; font-size: 11px; color: var(--vscode-descriptionForeground); display: flex; align-items: center; gap: 4px; }
+/* Command lines as code: a dark block, wrapping, coloured as VS Code's Dark+ colours a shell line. */
+.dc-code {
+  display: block; font-size: 12px; line-height: 1.5; padding: 6px 10px; border-radius: 4px; white-space: pre-wrap; word-break: break-all;
+  background: var(--vscode-textCodeBlock-background, #1e1e1e); border: 1px solid var(--vscode-widget-border, #ffffff14);
+  border-left: 3px solid var(--vscode-focusBorder, #007fd4); color: #d4d4d4; user-select: text;
+}
+.dc-tok-program { color: #dcdcaa; font-weight: 600; }
+.dc-tok-path { color: #4ec9b0; }
+.dc-tok-subcommand { color: #c586c0; }
+.dc-tok-flag { color: #569cd6; }
+.dc-tok-param { color: #9cdcfe; }
+.dc-tok-string { color: #ce9178; }
+.dc-tok-number { color: #b5cea8; }
+.dc-tok-variable { color: #9cdcfe; font-style: italic; }
+.dc-tok-operator { color: #808080; }
+.dc-tok-empty { opacity: 0.6; font-style: italic; }
+.dc-editor { border: 1px solid var(--vscode-focusBorder); border-radius: 4px; padding: 10px 12px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 8px; }
 .dc-editor h2 { margin: 0; font-size: 14px; }
 .dc-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
 .dc-field { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .dc-field.wide { grid-column: 1 / -1; }
-.dc-preview { font-size: 12px; padding: 4px 6px; background: var(--vscode-textCodeBlock-background); border-radius: 3px; }
 .dc-editor-actions { display: flex; gap: 6px; }
