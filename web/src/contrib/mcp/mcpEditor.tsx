@@ -25,6 +25,10 @@ interface Server {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
+  /** A server Code Designer starts itself, checked by name rather than by its command line. */
+  builtin?: 'studio';
+  /** What a built-in server is for. */
+  description?: string;
 }
 
 interface Health {
@@ -65,14 +69,36 @@ export function parsePairs(text: string, separator: '=' | ':'): Record<string, s
   return out;
 }
 
-function builtInServers(): Server[] {
+/**
+ * The servers Code Designer gives every chat itself: studio (the workbench: what is on screen, clicking and typing,
+ * commands, editors, the emulator's devices and media; started by the Studio server) and ps2emulator (the
+ * emulator's debugger, when Ps2Emulator: Path is set).
+ */
+async function builtInServers(): Promise<Server[]> {
+  const out: Server[] = [];
+  try {
+    const { studio } = await (await fetch('/api/mcp/builtin')).json() as { studio: { command: string; args: string[] } | null };
+    if (studio) {
+      out.push({
+        name: 'studio', scope: 'app', type: 'stdio', command: studio.command, args: studio.args, builtin: 'studio',
+        description: "Code Designer itself: the AI reads the screen, clicks, types, runs commands and opens editors, and works with the emulator's memory cards, hard disk and accessories.",
+      });
+    }
+  } catch { /* the server is down: the checks say so */ }
   const ps2 = getSetting<string>('ps2Emulator.path');
-  if (!ps2 || !getSetting<boolean>('chat.ps2EmulatorTools')) { return []; }
-  return [{ name: 'ps2emulator', scope: 'app', type: 'stdio', command: ps2, args: ['mcp', '--attach', debugServerAddress()] }];
+  if (ps2 && getSetting<boolean>('chat.ps2EmulatorTools')) {
+    out.push({
+      name: 'ps2emulator', scope: 'app', type: 'stdio', command: ps2, args: ['mcp', '--attach', debugServerAddress()],
+      description: "The emulator's debugger: pause and step, memory, registers, disassembly, breakpoints, the controller, screenshots.",
+    });
+  }
+  return out;
 }
 
 async function check(server: Server): Promise<Health> {
-  const body = server.scope === 'app'
+  const body = server.builtin
+    ? { builtin: server.builtin }
+    : server.scope === 'app'
     ? { server: { name: server.name, type: server.type, command: server.command, args: server.args } }
     : { name: server.name, scope: server.scope, cwd: workspaceFolder() };
   try {
@@ -106,6 +132,7 @@ function ServerRow({ server, health, onCheck, onRemove }: { server: Server; heal
             {h?.serverName && <span className="muted"> {h.serverName}{h.serverVersion ? ` ${h.serverVersion}` : ''}</span>}
             {h?.status === 'connected' && <span className="muted"> · {h.tools.length} tool{h.tools.length === 1 ? '' : 's'} · {h.ms} ms</span>}
           </div>
+          {server.description && <div className="mcp-server-description">{server.description}</div>}
           <div className="mcp-server-target" title={target}>{target}</div>
           {h?.error && <div className="mcp-server-error">{h.error}</div>}
           {server.env && Object.keys(server.env).length > 0 && <div className="muted mcp-server-env">env: {Object.keys(server.env).join(', ')}</div>}
@@ -207,7 +234,7 @@ function McpEditor() {
   const load = async () => {
     let configured: Server[] = [];
     try { configured = await (await fetch(`/api/mcp/servers?${new URLSearchParams({ cwd: folder ?? '' })}`)).json(); } catch { /* server down */ }
-    const all = [...builtInServers(), ...configured];
+    const all = [...await builtInServers(), ...configured];
     setServers(all);
     all.forEach(checkOne);
   };

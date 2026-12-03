@@ -513,6 +513,11 @@ export function setStudioServer(server: McpServer | null): void {
   studioServer = server;
 }
 
+/** The studio MCP server every chat gets, or null before the server knows its port. */
+export function studioMcpServer(): McpServer | null {
+  return studioServer;
+}
+
 /** Parses and checks the options a panel sends with a message. */
 export function parseOptions(raw: unknown): ChatOptions {
   const o = (raw ?? {}) as Partial<ChatOptions>;
