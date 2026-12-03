@@ -357,3 +357,19 @@ body[class*='sash-dragging'] iframe, body[class*='sash-dragging'] .xterm { point
 .table tbody tr:hover { background: var(--vscode-list-hoverBackground); }
 .muted { color: var(--vscode-descriptionForeground); }
 .keybinding + .keybinding { margin-left: 10px; }
+
+/* Show AI actions (contrib/uiControl/aiPointer.ts): the AI's pointer, the ring around what it acts on, its caption. */
+.ai-actions { position: fixed; inset: 0; z-index: 3000; pointer-events: none; opacity: 0; transition: opacity 0.4s; }
+.ai-actions.visible { opacity: 1; }
+.ai-cursor { position: absolute; left: 0; top: 0; display: flex; align-items: flex-start; gap: 2px; transition: transform 0.3s cubic-bezier(0.3, 0.7, 0.2, 1); will-change: transform; }
+.ai-cursor svg path { fill: #d97757; stroke: #fff; stroke-width: 1.4; stroke-linejoin: round; }
+.ai-cursor span { margin-top: 14px; padding: 1px 6px; border-radius: 8px; background: #d97757; color: #fff; font-size: 11px; font-weight: 600; box-shadow: 0 1px 4px #0006; }
+.ai-ring { position: absolute; left: 0; top: 0; border: 2px solid #d97757; border-radius: 4px; box-shadow: 0 0 0 3px #d9775733, 0 0 12px #d9775766; opacity: 0; transition: opacity 0.2s, transform 0.3s cubic-bezier(0.3, 0.7, 0.2, 1), width 0.3s, height 0.3s; }
+.ai-ring.shown { opacity: 1; }
+.ai-caption {
+  position: absolute; left: 0; top: 0; padding: 4px 9px; border-radius: 4px; font-size: 12px; line-height: 1.4;
+  background: var(--vscode-editorWidget-background, #252526); color: var(--vscode-foreground, #ccc);
+  border: 1px solid #d97757; box-shadow: 0 2px 10px #0008; opacity: 0; transition: opacity 0.2s, transform 0.3s cubic-bezier(0.3, 0.7, 0.2, 1);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ai-caption.shown { opacity: 1; }
