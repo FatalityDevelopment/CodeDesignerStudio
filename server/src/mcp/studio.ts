@@ -97,6 +97,59 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ all: bool('Close every editor.') }),
   },
   {
+    name: 'device_list',
+    description: 'What is connected to the emulator Studio runs: the game, every storage slot (memory cards, the hard disk) with what is in it (path, format, size) and the formats it takes, the expansion slots (the network adapter, the hard disk bay...) with what is fitted, and the controller ports. Start here for anything about memory cards, the hard disk or accessories.',
+    inputSchema: obj({}),
+  },
+  {
+    name: 'device_storage',
+    description: 'Changes a storage slot as Console Setup does: insert a card or disk (a file, or a folder for a folder memory card), eject it, create a new one (and insert it), or flush (write what the emulator holds to its file now). Slots that swap only while stopped need the game restarted. The user sees Console Setup\'s storage tab.',
+    inputSchema: obj({
+      action: str('What to do.', { enum: ['insert', 'eject', 'create', 'flush'] }),
+      slot: str('The slot id from device_list (e.g. memcard-1, memcard-2, hdd).'),
+      path: str('insert / create: the file, or a folder for a folder card.'),
+      format: str('create: a format id from device_list (default: the slot\'s first file format; "folder" makes a folder card).'),
+      size: num('create: bytes, for media made in several sizes (hard disks); default the first listed.'),
+      insert: bool('create: insert it as well (default true).'),
+    }, ['action', 'slot']),
+  },
+  {
+    name: 'device_expansion',
+    description: 'Fits an option in an expansion slot (device_list lists the slots and their options), e.g. the network adapter with or without its hard disk. Some take effect after a reset.',
+    inputSchema: obj({ slot: str('The expansion slot id.'), option: str('The option id.') }, ['slot', 'option']),
+  },
+  {
+    name: 'media_list',
+    description: 'Lists what is on a memory card or hard disk image: a card\'s saves (with their titles and sizes) or one save\'s files; a disk\'s partitions, or a partition\'s files and folders (#header holds its attribute-area files: system.cnf, icon.sys...). A card or disk in a running emulator is flushed first, so this shows what the game sees now. The user sees its editor.',
+    inputSchema: obj({
+      path: str('A memory card (.ps2 image or folder card), a hard disk image, or slot:<id> for what is in an emulator slot (slot:memcard-1).'),
+      inner: str('A path inside it, / between parts: a save (BASCUS-97275SOCOMII), or partition/folder (__common/Your Saves). Empty: the top.'),
+    }, ['path']),
+  },
+  {
+    name: 'media_extract',
+    description: 'Copies something off a memory card or hard disk image: one file, or a whole card save as a .psu. Small text files are answered in place when to is left out.',
+    inputSchema: obj({
+      path: str('The card or disk, as for media_list.'),
+      inner: str('What to copy: save, save/file, or partition/path/file.'),
+      to: str('A file to write, or a folder to put it in.'),
+    }, ['path', 'inner']),
+  },
+  {
+    name: 'media_import',
+    description: 'Puts a save on a memory card (.psu, .max, .cbs, .psv, .xps/.sps, or a folder\'s files). Not while the card is in a running emulator: eject it first with device_storage, then insert it again.',
+    inputSchema: obj({
+      path: str('The memory card (.ps2 image or folder card).'),
+      from: str('The save file to put on it.'),
+      overwrite: bool('Replace a save of the same name.'),
+    }, ['path', 'from']),
+  },
+  {
+    name: 'media_delete',
+    description: 'Deletes a save from a memory card (not while it is in a running emulator: eject it first).',
+    inputSchema: obj({ path: str('The memory card.'), save: str('The save\'s folder name, as media_list shows it.') }, ['path', 'save']),
+  },
+  {
     name: 'ui_wait',
     description: 'Waits for the UI (an emulator call, a scan, a load) before looking again: ms milliseconds, at most 10000.',
     inputSchema: obj({ ms: num('Milliseconds to wait.') }, ['ms']),
@@ -105,7 +158,10 @@ export const TOOLS: Tool[] = [
 
 const INSTRUCTIONS = 'These tools operate Code Designer Studio, the workbench the user is looking at, as the user would: '
   + 'look with ui_state and ui_snapshot, then click, type, press keys, run commands and open editors. The user sees '
-  + 'everything you do. Prefer ui_open and ui_run_command when they reach the goal directly; use refs for the rest.';
+  + 'everything you do: your pointer moves to what you act on and a caption says what you are doing. Prefer ui_open '
+  + 'and ui_run_command when they reach the goal directly; use refs for the rest. For what is connected to the '
+  + 'emulator (memory cards, the hard disk, accessories) use device_list and device_storage; for what is on a card '
+  + 'or disk image use media_list, media_extract, media_import and media_delete.';
 
 async function call(tool: string, args: unknown): Promise<{ text: string; isError: boolean }> {
   try {

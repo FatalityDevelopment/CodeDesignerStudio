@@ -26,6 +26,7 @@ import {
   activationEvents, configurationFromManifest, consoleFromManifest, globMatches, matchesActivation, type InstalledPack,
 } from './manifest';
 import { confirm } from '../../platform/dialogs';
+import { registerMediaBrowser } from '../../platform/mediaBrowsers';
 import { showFileDialog } from '../../platform/fileDialog';
 import { basename, fs, joinPath } from '../../platform/fileSystem';
 
@@ -143,8 +144,19 @@ function sync(): void {
   });
 }
 
+/** Packs whose script is being imported and started, so a second caller waits for the same start. */
+const starting = new Map<string, Promise<void>>();
+
 /** Imports and activates a pack's script (once). */
-export async function activate(id: string): Promise<void> {
+export function activate(id: string): Promise<void> {
+  const pending = starting.get(id);
+  if (pending) { return pending; }
+  const start = startPack(id).finally(() => starting.delete(id));
+  starting.set(id, start);
+  return start;
+}
+
+async function startPack(id: string): Promise<void> {
   const a = applied.get(id);
   if (!a?.pack.manifest.main || activated()[id]) { return; }
   activated.update(s => ({ ...s, [id]: 'activating' }));
@@ -176,6 +188,13 @@ export function fireActivation(event: string): void {
   }
 }
 
+/** Activates the packs an event wakes and waits until they have started (or failed to). */
+export async function activateFor(event: string): Promise<void> {
+  fired.add(event);
+  const waking = [...applied].filter(([, a]) => matchesActivation(activationEvents(a.pack.manifest), event)).map(([id]) => activate(id));
+  await Promise.all(waking);
+}
+
 /**
  * What a pack's script gets: the workbench's registries (everything it registers is taken back when the pack is
  * disabled or uninstalled), the connection to the emulator, and React to draw with.
@@ -195,6 +214,8 @@ function packApi(a: Applied) {
     editors: { registerType: track(registerEditorType), registerFileEditor: track(registerFileEditor), open: editors.openEditor },
     statusBar: { register: track(registerStatusItem) },
     cheats: { registerFormat: track(registerCheatFormat) },
+    /** Readers of the console's save media (memory cards, hard disk images) for the AI's media tools. */
+    media: { registerBrowser: track(registerMediaBrowser) },
     settings: { get: getSetting, update: updateSetting },
     notifications: { info: notifications.info, warn: notifications.warn, error: notifications.error },
     input: { quickPick: showQuickPick, inputBox: showInputBox, confirm, file: showFileDialog },
