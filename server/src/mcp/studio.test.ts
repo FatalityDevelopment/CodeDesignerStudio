@@ -52,3 +52,12 @@ test('UI calls run in the tab focused last and come back', async () => {
   for (const s of [older, newer, silent]) { s.emit('close'); }
   await assert.rejects(callWorkbench('ui_state', {}), /No Code Designer Studio window/);
 });
+
+test('the studio server is known once set, for the MCP Servers page', async () => {
+  const { setStudioServer, studioMcpServer } = await import('../chat/session.ts');
+  setStudioServer(null);
+  assert.equal(studioMcpServer(), null);
+  setStudioServer({ command: 'node', args: ['studio.ts', '--port', '5181'] });
+  assert.deepEqual(studioMcpServer(), { command: 'node', args: ['studio.ts', '--port', '5181'] });
+  setStudioServer(null);
+});

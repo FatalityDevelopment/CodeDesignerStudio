@@ -13,6 +13,7 @@
 .mcp-server-text { flex: 1; min-width: 0; }
 .mcp-server-name { font-weight: 600; }
 .mcp-server-target { font: 12px var(--vscode-editor-font-family); color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.mcp-server-description { font-size: 12px; margin: 2px 0; }
 .mcp-server-error { color: var(--vscode-errorForeground); font-size: 12px; margin-top: 2px; user-select: text; white-space: pre-wrap; }
 .mcp-server-env { font-size: 12px; }
 .mcp-status { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; margin-top: 3px; min-width: 96px; }
