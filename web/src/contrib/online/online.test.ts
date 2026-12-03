@@ -11,6 +11,7 @@ registerConfiguration({
     'testOnline.dnasRegion': { type: 'string', default: 'us-gw', description: '' },
     'testOnline.autoCreateAccounts': { type: 'boolean', default: true, description: '' },
     'testOnline.announcements': { type: 'array', default: [], description: '' },
+    'testOnline.universePatchVersion': { type: 'string', default: 'r0004', description: '' },
   },
 });
 
@@ -22,7 +23,12 @@ const config = {
 describe('the online servers\' settings', () => {
   it('become a file of the section, without empty values', () => {
     userSettings.set({ 'testOnline.universeName': 'My Server', 'testOnline.autoCreateAccounts': false });
-    expect(JSON.parse(sectionSettingsJson('testOnline'))).toEqual({ universeName: 'My Server', dnasRegion: 'us-gw', autoCreateAccounts: false });
+    expect(JSON.parse(sectionSettingsJson('testOnline'))).toEqual({ universeName: 'My Server', dnasRegion: 'us-gw', autoCreateAccounts: false, universePatchVersion: 'r0004' });
+  });
+
+  it('keep a value emptied on purpose when its default is not empty ("Empty: no patch check")', () => {
+    userSettings.set({ 'testOnline.universePatchVersion': '' });
+    expect(JSON.parse(sectionSettingsJson('testOnline')).universePatchVersion).toBe('');
   });
 
   it('go to the emulator only while Online is on', async () => {

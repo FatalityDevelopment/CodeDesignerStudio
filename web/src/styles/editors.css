@@ -130,6 +130,7 @@
 .setting-row:hover .setting-gear { visibility: visible; }
 .setting-description { color: var(--vscode-descriptionForeground); margin-bottom: 8px; line-height: 1.4; max-width: 800px; }
 .setting-control { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.setting-input-row { display: flex; align-items: center; gap: 6px; }
 .setting-input { width: 320px; max-width: 100%; height: 24px; box-sizing: border-box; }
 .setting-input.numeric { width: 160px; }
 .setting-select { min-width: 160px; height: 26px; }
