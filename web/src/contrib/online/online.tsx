@@ -20,17 +20,17 @@ export function formatLine(line: OnlineLogLine): string {
   return `${time} [${line.level}] [${line.server}] ${line.text}`;
 }
 
-const text = (description: string, order: number, defaultValue = '') =>
-  ({ type: 'string' as const, default: defaultValue, order, description });
+const text = (description: string, order: number, defaultValue = '', path?: 'folder' | 'file') =>
+  ({ type: 'string' as const, default: defaultValue, order, description, path });
 
 export function activateOnline(): void {
   registerConfiguration({
     id: 'ps2Online', title: 'PS2 Online', order: 16, properties: {
-      'ps2Online.dnasCertificates': text('The folder with the DNAS gateway\'s TLS certificates: cert-us.pem / cert-eu.pem / cert-jp.pem, each with its -key.pem, and ca-cert.pem (Code Designer\'s multiplayer server keeps them in CodeDesigner.Ps2.Multiplayer\\Certificates). Without them DNAS does not start.', 1),
-      'ps2Online.dnasPackets': text('The captured DNAS packets each game\'s signed ticket is taken from, laid out as <region>/packets/<lookup>_<operation> (Code Designer\'s CodeDesigner.Ps2.Multiplayer\\Data). A game whose ticket is not cached or captured fails DNAS.', 2),
+      'ps2Online.dnasCertificates': text('The folder with the DNAS gateway\'s TLS certificates: cert-us.pem / cert-eu.pem / cert-jp.pem, each with its -key.pem, and ca-cert.pem (Code Designer\'s multiplayer server keeps them in CodeDesigner.Ps2.Multiplayer\\Certificates). Without them DNAS does not start.', 1, '', 'folder'),
+      'ps2Online.dnasPackets': text('The captured DNAS packets each game\'s signed ticket is taken from, laid out as <region>/packets/<lookup>_<operation> (Code Designer\'s CodeDesigner.Ps2.Multiplayer\\Data). A game whose ticket is not cached or captured fails DNAS.', 2, '', 'folder'),
       'ps2Online.dnasRegion': { type: 'string', default: 'us-gw', enum: ['us-gw', 'eu-gw', 'gai-gw'], order: 3, description: 'Which certificate DNAS presents (us-gw: cert-us, eu-gw: cert-eu, gai-gw: cert-jp), and the packet region searched first for a ticket.' },
       'ps2Online.externalDnasServer': text('Send DNAS to another server (an IP address or host name) instead of running it here. Empty: DNAS runs inside the emulator.', 4),
-      'ps2Online.dataDirectory': text('Where accounts, clans, stats and DNAS tickets are kept (server-data.json, bans.json, dnas/RSA). Code Designer\'s multiplayer server kept its own next to its program (bin\\Debug\\net8.0\\Data): copy its server-data.json in and its accounts carry over. Empty: %LOCALAPPDATA%\\Ps2Emulator\\online.', 5),
+      'ps2Online.dataDirectory': text('Where accounts, clans, stats and DNAS tickets are kept (server-data.json, bans.json, dnas/RSA). Code Designer\'s multiplayer server kept its own next to its program (bin\\Debug\\net8.0\\Data): copy its server-data.json in and its accounts carry over. Empty: %LOCALAPPDATA%\\Ps2Emulator\\online.', 5, '', 'folder'),
       'ps2Online.logLevel': { type: 'string', default: 'info', enum: ['debug', 'info', 'warning', 'error'], order: 6, description: 'How much the PS2 Online output channel shows: debug adds every message\'s bytes.' },
       'ps2Online.universeName': text('The universe\'s name on the game\'s universe screen. Empty: Ps2Emulator.', 10),
       'ps2Online.universeDescription': text('The universe\'s description beside its name.', 11),
@@ -57,9 +57,9 @@ export function activateOnline(): void {
       'ps2Online.communityRetailReplies': { type: 'boolean', default: false, order: 25, description: 'Answer the community connection\'s VersionServer, SetGameListFilter and PlayerInfo as the retail server did (rooms always get them).' },
       'ps2Online.dmePlayerNotifications': { type: 'boolean', default: false, order: 26, description: 'Tell a game\'s players when others join or leave (SERVER_CONNECT_NOTIFY). Not yet confirmed on hardware.' },
       'ps2Online.universePatchVersion': text('The patch level announced to consoles; one at another level downloads APACHE00.ZDB. Empty: no patch check.', 30, 'r0004'),
-      'ps2Online.patchFile': text('The APACHE00.ZDB unpatched consoles download. Empty: <data folder>\\patch\\APACHE00.ZDB.', 31),
+      'ps2Online.patchFile': text('The APACHE00.ZDB unpatched consoles download. Empty: <data folder>\\patch\\APACHE00.ZDB.', 31, '', 'file'),
       'ps2Online.universePatchUrl': text('The http:// folder URL consoles download APACHE00.ZDB from (it ends in /). The default is the emulator\'s own patch server behind its network gateway (192.0.2.1); empty means the same.', 32, EMULATOR_PATCH_URL),
-      'ps2Online.lobbyPokeStreamFile': text('A captured SERVER_MEMORY_POKE stream (the retail online-code download) replayed to each console that reaches the lobby.', 33),
+      'ps2Online.lobbyPokeStreamFile': text('A captured SERVER_MEMORY_POKE stream (the retail online-code download) replayed to each console that reaches the lobby.', 33, '', 'file'),
       'ps2Online.injections': { type: 'array', default: [], items: { type: 'object', properties: {
         enabled: { type: 'boolean', title: 'On', default: true },
         name: { type: 'string', title: 'Name' },

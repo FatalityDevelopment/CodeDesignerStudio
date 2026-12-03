@@ -24,6 +24,8 @@ export interface SettingSchema {
   order?: number;
   /** Shown in Commonly Used. */
   common?: boolean;
+  /** A string setting holding a path: the Settings editor adds a Browse… button for a folder or a file. */
+  path?: 'folder' | 'file';
 }
 
 /** A field of the objects in a list setting: one column of its table in the Settings editor. */
