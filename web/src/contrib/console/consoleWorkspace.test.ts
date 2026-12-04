@@ -39,7 +39,9 @@ describe('console workspaces', () => {
       '--memcard', '${config:ps2Emulator.memoryCard1}', '--memcard2', '${config:ps2Emulator.memoryCard2}',
       '${configFlag:ps2Emulator.network:--network}', '${configFlag:ps2Emulator.online:--online}',
       '--online-settings', '${settingsFile:ps2Online:ps2Emulator.online}', '--hdd', '${config:ps2Emulator.hdd}',
-      '${configFlag:ps2Emulator.fastBoot:--fast-boot}', '--disc', 'F:\\Games\\SOCOM II.iso', '--debug-server', '0', '--port-file', '${portFile}',
+      '${configFlag:ps2Emulator.fastBoot:--fast-boot}', '--disc', 'F:\\Games\\SOCOM II.iso',
+      // The GS renderer (auto, gpu or cpu) and the GPU (dropped with its flag while empty: automatic).
+      '--renderer', '${config:ps2Emulator.renderer}', '--gpu', '${config:ps2Emulator.gpu}', '--debug-server', '0', '--port-file', '${portFile}',
     ]);
     expect(launch.cwd).toBe('C:\\games\\socom');
     // No NVRAM: the argument is left empty, and launch() drops it with its flag.
