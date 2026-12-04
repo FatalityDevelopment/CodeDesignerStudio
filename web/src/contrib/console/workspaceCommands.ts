@@ -87,7 +87,7 @@ export async function startWorkspace(path: string): Promise<TargetStatus | undef
   const { workspace, problems } = await readWorkspace(path);
   if (!workspace) { showError(`${path}: ${problems.join(' ')}`); return undefined; }
   setActiveWorkspace(path, workspace);
-  if (!(await ensureEmulator(workspace))) { return undefined; }
+  if (!(await ensureEmulator(workspace.console, workspace.emulator.id))) { return undefined; }
   const next = await launch(workspaceLaunch(path, workspace));
   if (next.state !== 'connected') { return next; }
   // The description (its storage slots) is fetched when the connection comes up; wait for it here.
@@ -101,18 +101,17 @@ export async function startWorkspace(path: string): Promise<TargetStatus | undef
 }
 
 /**
- * A workspace's console needs its pack, and its emulator needs to be on this machine: offers to enable, install or
- * point at it. False when the user left it unresolved.
+ * A console needs its pack, and its emulator needs to be on this machine: offers to enable, install or point at it.
+ * False when the user left it unresolved.
  */
-async function ensureEmulator(workspace: ConsoleWorkspace): Promise<boolean> {
-  const info_ = consoleInfo(workspace.console);
+export async function ensureEmulator(consoleId: string, id: string | undefined): Promise<boolean> {
+  const info_ = consoleInfo(consoleId);
   if (!info_) {
     const choice = await showQuickPick([{ label: 'Show Consoles', data: 'show' }],
-      `No enabled pack is for "${workspace.console}". Enable or install its pack, then start again.`);
+      `No enabled pack is for "${consoleId}". Enable or install its pack, then start again.`);
     if (choice) { await executeCommand('workbench.view.consoles'); }
     return false;
   }
-  const id = workspace.emulator.id;
   if (!id || emulatorPath(id)) { return true; }
   const spec = info_.emulators.find(e => e.id === id);
   if (!spec) { return true; }

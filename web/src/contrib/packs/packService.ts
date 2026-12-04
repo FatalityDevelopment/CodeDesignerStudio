@@ -111,7 +111,7 @@ function apply(pack: InstalledPack, order: number): void {
   const declarations: Disposable[] = [registerConsole(consoleFromManifest(m, file => packUrl(pack.id, file), file => joinPath(pack.dir, file)))];
   const config = configurationFromManifest(m, 30 + order);
   if (config) { declarations.push(registerConfiguration(config)); }
-  if (m.contributes?.launchConfigurations?.length) { declarations.push(registerLaunchConfigurations(m.contributes.launchConfigurations)); }
+  if (m.contributes?.launchConfigurations?.length) { declarations.push(registerLaunchConfigurations(m.contributes.launchConfigurations.map(l => ({ ...l, console: m.console.id })))); }
   for (const f of m.contributes?.fileEditors ?? []) {
     declarations.push(registerFileEditor({
       id: `${pack.id}:${f.editor}`,
