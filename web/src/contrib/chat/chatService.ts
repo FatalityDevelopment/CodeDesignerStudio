@@ -6,7 +6,8 @@ import { chosenAccount } from '../accounts/claudeAccounts';
 import { signal } from '../../base/signals';
 import { loadJson, saveJson } from '../../base/storage';
 import { getSetting } from '../../platform/configuration';
-import { debugServerAddress } from '../console/consoleService';
+import { connectedEmulator } from '../console/consoleService';
+import { emulatorMcpServers } from '../../platform/consoles';
 import { workspaceFolder } from '../files/workspace';
 
 /** As server/src/chat/transcript.ts defines them. */
@@ -154,12 +155,19 @@ export function newChat(): void {
   openChat(newChatId());
 }
 
+/** The MCP servers the user keeps out of the chat (by name). */
+export function disabledMcpServers(): string[] {
+  return getSetting<string[]>('chat.disabledMcpServers') ?? [];
+}
+
 /** The options Claude Code is started with, from the settings. */
 export function chatOptions() {
-  const ps2 = getSetting<string>('ps2Emulator.path');
+  // Servers switched off on the MCP Servers page: Code Designer's own are not started, and every one's tools are
+  // kept out of the chat (mcp__<server> covers all of a server's tools).
+  const off = disabledMcpServers();
   const mcpServers: Record<string, { command: string; args: string[] }> = {};
-  if (ps2 && getSetting<boolean>('chat.ps2EmulatorTools')) {
-    mcpServers.ps2emulator = { command: ps2, args: ['mcp', '--attach', debugServerAddress()] };
+  for (const server of emulatorMcpServers(connectedEmulator())) {
+    if (!off.includes(server.name)) { mcpServers[server.name] = { command: server.command, args: server.args }; }
   }
   return {
     cwd: workspaceFolder(),
@@ -168,7 +176,7 @@ export function chatOptions() {
     effort: getSetting<string>('chat.claude.effort'),
     permissionMode: getSetting<string>('chat.claude.permissionMode'),
     agent: getSetting<string>('chat.claude.agent') || null,
-    disallowedTools: getSetting<string[]>('chat.disabledTools'),
+    disallowedTools: [...(getSetting<string[]>('chat.disabledTools') ?? []), ...off.map(name => `mcp__${name}`)],
     claudePath: getSetting<string>('chat.claude.path') || null,
     mcpServers,
   };

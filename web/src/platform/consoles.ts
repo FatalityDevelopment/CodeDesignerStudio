@@ -26,6 +26,29 @@ export interface EmulatorSpec {
   programs?: string[];
   /** Arguments a new workspace starts it with. Placeholders as in ConsoleWorkspace.emulator. */
   args: string[];
+  /** Its MCP server: the emulator's debugger tools, which the chat gets while its path is set. */
+  mcp?: EmulatorMcp;
+}
+
+/** How an emulator serves its debugger to the chat over MCP: its program run with `args`. */
+export interface EmulatorMcp {
+  /** Arguments; ${debugServer} is the address of its debug server. */
+  args: string[];
+  /** The address when Studio is not connected to this emulator (${config:<setting>} allowed). */
+  debugServer: string;
+  /** The name its Hello gives, which tells that Studio is connected to it (and so where it listens). */
+  hello: string;
+  /** What the tools do, for the MCP Servers page. */
+  description?: string;
+}
+
+/** An emulator's MCP server, ready to start. */
+export interface EmulatorMcpServer {
+  /** The emulator's id, which names the server (its tools are mcp__<id>__<tool>). */
+  name: string;
+  command: string;
+  args: string[];
+  description?: string;
 }
 
 /** A controller's picture, with where each control is on it (in percent of the picture). */
@@ -130,6 +153,33 @@ export async function setEmulatorPath(id: string, path: string | undefined): Pro
   const paths = { ...(getSetting<Record<string, string>>('console.emulatorPaths') ?? {}) };
   if (path) { paths[id] = path; } else { delete paths[id]; }
   await updateSetting('console.emulatorPaths', Object.keys(paths).length ? paths : undefined);
+}
+
+/**
+ * The MCP servers of the emulators that are set up, for the chat. Each attaches to the emulator Studio is
+ * connected to when that is this emulator (`connected`: its address and its Hello's emulator name), else to the
+ * address its pack names.
+ */
+export function emulatorMcpServers(connected: { address?: string; emulator?: string } | null): EmulatorMcpServer[] {
+  const servers: EmulatorMcpServer[] = [];
+  const seen = new Set<string>();
+  for (const info of consoleList()) {
+    for (const e of info.emulators) {
+      const command = emulatorPath(e.id);
+      if (!e.mcp || !command || seen.has(e.id)) { continue; }
+      seen.add(e.id);
+      const address = connected?.address && connected.emulator === e.mcp.hello
+        ? connected.address
+        : e.mcp.debugServer.replace(/\$\{config:([\w.-]+)\}/g, (_, key: string) => String(getSetting(key) ?? ''));
+      servers.push({
+        name: e.id,
+        command,
+        args: e.mcp.args.map(a => a.replace(/\$\{debugServer\}/g, address)),
+        description: e.mcp.description,
+      });
+    }
+  }
+  return servers;
 }
 
 /** Fills ${emulator:<id>} with that emulator's path. */

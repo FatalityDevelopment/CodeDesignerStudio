@@ -529,7 +529,9 @@ export function parseOptions(raw: unknown): ChatOptions {
       mcpServers[name] = { command: server.command, args: server.args };
     }
   }
-  if (studioServer) { mcpServers.studio = studioServer; }
+  const disallowedTools = Array.isArray(o.disallowedTools) ? o.disallowedTools.filter((t): t is string => typeof t === 'string' && /^[\w.:*()-]{1,128}$/.test(t)) : [];
+  // The studio server unless the user switched it off (its tools disallowed as a whole).
+  if (studioServer && !disallowedTools.includes('mcp__studio')) { mcpServers.studio = studioServer; }
   return {
     cwd: typeof o.cwd === 'string' ? o.cwd : null,
     auth: o.auth === 'apiKey' ? 'apiKey' : 'subscription',
@@ -537,7 +539,7 @@ export function parseOptions(raw: unknown): ChatOptions {
     effort: text(o.effort, 'default'),
     permissionMode: (['ask', 'acceptEdits', 'auto', 'plan'] as const).includes(o.permissionMode as never) ? o.permissionMode! : 'ask',
     agent: typeof o.agent === 'string' && /^[\w-]{1,64}$/.test(o.agent) ? o.agent : null,
-    disallowedTools: Array.isArray(o.disallowedTools) ? o.disallowedTools.filter((t): t is string => typeof t === 'string' && /^[\w.:*()-]{1,128}$/.test(t)) : [],
+    disallowedTools,
     claudePath: typeof o.claudePath === 'string' && o.claudePath ? o.claudePath : null,
     mcpServers,
     claudeAccount: typeof o.claudeAccount === 'string' && /^[a-f0-9]{8}$/.test(o.claudeAccount) ? o.claudeAccount : null,
