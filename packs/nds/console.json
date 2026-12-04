@@ -3,7 +3,7 @@
   "name": "Nintendo DS",
   "version": "0.1.0",
   "publisher": "Code Designer",
-  "description": "Nintendo DS: the ARM9 and ARM7, both screens and touch. Through PX86-NintendoDS, its own emulator.",
+  "description": "Nintendo DS: the ARM9 and ARM7, both screens and touch. Through NdsEmulator or PX86-NintendoDS.",
   "console": {
     "id": "nds",
     "name": "Nintendo DS",
@@ -13,6 +13,22 @@
     "firmware": []
   },
   "emulators": [
+    {
+      "id": "ndsemulator",
+      "name": "NdsEmulator",
+      "description": "The Rust DS emulator; its interpreter is the reference.",
+      "programs": [
+        "nds.exe"
+      ],
+      "args": [
+        "run",
+        "${game}",
+        "--debug-server",
+        "0",
+        "--port-file",
+        "${portFile}"
+      ]
+    },
     {
       "id": "px86-nds",
       "name": "PX86 Nintendo DS",

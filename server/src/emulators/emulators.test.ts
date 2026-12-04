@@ -37,7 +37,7 @@ test('later catalogs replace earlier entries, and broken ones are reported', asy
 test('the shipped catalog is valid', async () => {
   const { emulators, problems } = await readCatalog(BUILTIN_CATALOG);
   assert.deepEqual(problems, []);
-  assert.deepEqual(emulators.map(e => e.id), ['ps2emulator', 'px86', 'px86-nds']);
+  assert.deepEqual(emulators.map(e => e.id), ['ps2emulator', 'px86', 'ndsemulator', 'px86-nds']);
 });
 
 test('the Windows zip is picked from a release', () => {
