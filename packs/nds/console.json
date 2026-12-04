@@ -27,7 +27,13 @@
         "0",
         "--port-file",
         "${portFile}"
-      ]
+      ],
+      "mcp": {
+        "args": ["mcp", "--attach", "${debugServer}"],
+        "debugServer": "127.0.0.1:28200",
+        "hello": "NdsEmulator",
+        "description": "NdsEmulator's debugger, for both CPUs: pause and step, memory, registers, disassembly, breakpoints and watchpoints, searches, the buttons and touch screen, screenshots."
+      }
     },
     {
       "id": "px86-nds",

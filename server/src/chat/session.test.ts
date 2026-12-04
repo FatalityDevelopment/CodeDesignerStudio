@@ -58,3 +58,16 @@ test('a chat names an added Claude account by its id, and nothing else', () => {
   assert.equal(parseOptions({ claudeAccount: '../../etc' }).claudeAccount, null);
   assert.equal(parseOptions({}).claudeAccount, null);
 });
+
+test('the studio server joins every chat unless it is switched off', async () => {
+  const { setStudioServer } = await import('./session.ts');
+  setStudioServer({ command: 'node', args: ['studio.ts'] });
+  try {
+    assert.ok(parseOptions({}).mcpServers.studio);
+    const off = parseOptions({ disallowedTools: ['mcp__studio', 'mcp__ps2emulator'] });
+    assert.equal(off.mcpServers.studio, undefined);
+    assert.deepEqual(off.disallowedTools, ['mcp__studio', 'mcp__ps2emulator']);
+  } finally {
+    setStudioServer(null);
+  }
+});

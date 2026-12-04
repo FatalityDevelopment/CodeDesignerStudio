@@ -57,7 +57,10 @@ export function activateChat(): void {
         type: 'array', items: { type: 'string' }, default: [], order: 5.5,
         description: "Tools Claude may not use in new chats (set by the chat's tools picker): built-in tool names such as Bash or WebFetch, or MCP tools as mcp__server__tool.",
       },
-      'chat.ps2EmulatorTools': { type: 'boolean', default: true, order: 6, description: 'Give the chat Ps2Emulator\'s debugger tools (ps2 mcp) when Ps2Emulator: Path is set, so Claude can pause, read memory, disassemble and set breakpoints.' },
+      'chat.disabledMcpServers': {
+        type: 'array', items: { type: 'string' }, default: [], order: 6,
+        description: "MCP servers kept out of the chat, by name (set by the MCP Servers page's In chat switches): their tools are not sent, which saves tokens. Code Designer's own (studio, ps2emulator, ndsemulator) are not started at all.",
+      },
     },
   });
   registerConfiguration({

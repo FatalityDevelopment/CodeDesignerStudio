@@ -5,8 +5,10 @@
 import { useEffect, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
 import { registerCommand } from '../../platform/commands';
-import { getSetting } from '../../platform/configuration';
-import { debugServerAddress } from '../console/consoleService';
+import { getSetting, updateSetting } from '../../platform/configuration';
+import { disabledMcpServers } from '../chat/chatService';
+import { connectedEmulator } from '../console/consoleService';
+import { emulatorMcpServers } from '../../platform/consoles';
 import { registerEditorType } from '../../platform/contributions';
 import { confirm } from '../../platform/dialogs';
 import { showFileDialog } from '../../platform/fileDialog';
@@ -71,8 +73,8 @@ export function parsePairs(text: string, separator: '=' | ':'): Record<string, s
 
 /**
  * The servers Code Designer gives every chat itself: studio (the workbench: what is on screen, clicking and typing,
- * commands, editors, the emulator's devices and media; started by the Studio server) and ps2emulator (the
- * emulator's debugger, when Ps2Emulator: Path is set).
+ * commands, editors, the emulator's devices and media; started by the Studio server) and each set-up emulator's
+ * debugger (ps2emulator, ndsemulator: the MCP server its pack declares).
  */
 async function builtInServers(): Promise<Server[]> {
   const out: Server[] = [];
@@ -85,11 +87,10 @@ async function builtInServers(): Promise<Server[]> {
       });
     }
   } catch { /* the server is down: the checks say so */ }
-  const ps2 = getSetting<string>('ps2Emulator.path');
-  if (ps2 && getSetting<boolean>('chat.ps2EmulatorTools')) {
+  for (const server of emulatorMcpServers(connectedEmulator())) {
     out.push({
-      name: 'ps2emulator', scope: 'app', type: 'stdio', command: ps2, args: ['mcp', '--attach', debugServerAddress()],
-      description: "The emulator's debugger: pause and step, memory, registers, disassembly, breakpoints, the controller, screenshots.",
+      name: server.name, scope: 'app', type: 'stdio', command: server.command, args: server.args,
+      description: server.description ?? "The emulator's debugger: pause and step, memory, registers, disassembly, breakpoints, the controller, screenshots.",
     });
   }
   return out;
@@ -116,12 +117,19 @@ function StatusDot({ health }: { health: Health | 'checking' | undefined }) {
   return <span className={`mcp-status ${health.status}`}><span className="mcp-dot" /> {label}</span>;
 }
 
+/** Switches a server in or out of new chats (chat.disabledMcpServers). */
+async function setInChat(name: string, on: boolean): Promise<void> {
+  const off = disabledMcpServers().filter(n => n !== name);
+  await updateSetting('chat.disabledMcpServers', on ? (off.length ? off : undefined) : [...off, name]);
+}
+
 function ServerRow({ server, health, onCheck, onRemove }: { server: Server; health: Health | 'checking' | undefined; onCheck: () => void; onRemove?: () => void }) {
   const [open, setOpen] = useState(false);
+  const [inChat, setInChatState] = useState(!disabledMcpServers().includes(server.name));
   const target = server.type === 'stdio' ? [server.command, ...(server.args ?? [])].join(' ') : server.url;
   const h = health !== 'checking' ? health : undefined;
   return (
-    <div className="mcp-server">
+    <div className={`mcp-server${inChat ? '' : ' off'}`}>
       <div className="mcp-server-main">
         <button className="action" onClick={() => setOpen(!open)} title={open ? 'Hide tools' : 'Show tools'} disabled={!h?.tools.length}>
           <Codicon name={open ? 'chevron-down' : 'chevron-right'} />
@@ -137,6 +145,9 @@ function ServerRow({ server, health, onCheck, onRemove }: { server: Server; heal
           {h?.error && <div className="mcp-server-error">{h.error}</div>}
           {server.env && Object.keys(server.env).length > 0 && <div className="muted mcp-server-env">env: {Object.keys(server.env).join(', ')}</div>}
         </div>
+        <label className="mcp-in-chat" title={inChat ? 'Its tools go to new chats. Clear to keep them out and save tokens.' : 'Kept out of new chats. Check to give them its tools.'}>
+          <input type="checkbox" checked={inChat} onChange={e => { const on = e.target.checked; setInChatState(on); void setInChat(server.name, on); }} /> In chat
+        </label>
         <StatusDot health={health} />
         <button className="action" title="Check Again" onClick={onCheck}><Codicon name="refresh" /></button>
         {onRemove && <button className="action" title="Remove" onClick={onRemove}><Codicon name="trash" /></button>}
@@ -249,7 +260,7 @@ function McpEditor() {
           <button className="button secondary" onClick={() => servers.forEach(checkOne)}><Codicon name="refresh" /> Check All</button>
           <button className="button" onClick={() => setAdding(true)}><Codicon name="add" /> Add Server</button>
         </div>
-        <p className="accounts-intro">Tools the chat can use. Servers here are Claude Code's, so the claude command uses them too.</p>
+        <p className="accounts-intro">Tools the chat can use, as each server reports them. Servers under User and This folder are Claude Code's, so the claude command uses them too.</p>
         {adding && <AddForm onAdded={() => { setAdding(false); void load(); }} onCancel={() => setAdding(false)} />}
         {SCOPES.map(scope => {
           const list = servers.filter(s => s.scope === scope.id);
@@ -270,9 +281,7 @@ function McpEditor() {
             </section>
           );
         })}
-        {!getSetting<string>('ps2Emulator.path') && (
-          <p className="muted">Set Ps2Emulator: Path in Settings to give the chat Ps2Emulator's debugger tools.</p>
-        )}
+        <p className="muted">An emulator's debugger tools appear here once its path is set (Console Setup, or New Console Workspace). Clear In chat on any server to keep its tools out of new chats.</p>
       </div>
     </div>
   );

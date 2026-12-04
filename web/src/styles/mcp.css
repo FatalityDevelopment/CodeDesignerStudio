@@ -58,3 +58,7 @@
 .chat-slash li:hover { background: var(--vscode-list-hoverBackground); }
 .chat-slash code { font-family: var(--vscode-editor-font-family); color: var(--vscode-textLink-foreground); white-space: nowrap; }
 .chat-slash .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.mcp-server.off .mcp-server-text { opacity: 0.55; }
+.mcp-in-chat { display: flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--vscode-descriptionForeground); cursor: pointer; }
+.mcp-in-chat input { margin: 0; accent-color: var(--vscode-checkbox-background, var(--vscode-focusBorder)); }

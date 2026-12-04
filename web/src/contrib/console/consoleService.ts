@@ -409,6 +409,12 @@ export function debugServerAddress(): string {
   return s.state === 'connected' && s.address ? s.address : getSetting<string>('ps2Emulator.debugServer');
 }
 
+/** The emulator Studio is connected to: where it listens and the name its Hello gave (null when not connected). */
+export function connectedEmulator(): { address?: string; emulator?: string } | null {
+  const s = status();
+  return s.state === 'connected' ? { address: s.address, emulator: s.hello?.emulator_name } : null;
+}
+
 export async function attach(address: string): Promise<TargetStatus> {
   const next = await post('/api/console/attach', { address });
   onStatus(next);

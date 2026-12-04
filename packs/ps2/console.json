@@ -64,7 +64,13 @@
         "0",
         "--port-file",
         "${portFile}"
-      ]
+      ],
+      "mcp": {
+        "args": ["mcp", "--attach", "${debugServer}"],
+        "debugServer": "${config:ps2Emulator.debugServer}",
+        "hello": "Ps2Emulator",
+        "description": "The emulator's debugger: pause and step, memory, registers, disassembly, breakpoints, the controller, screenshots."
+      }
     },
     {
       "id": "px86",
