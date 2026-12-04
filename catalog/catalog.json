@@ -18,6 +18,14 @@
       "program": "PX86.exe"
     },
     {
+      "id": "ndsemulator",
+      "name": "NdsEmulator",
+      "description": "The Rust Nintendo DS emulator.",
+      "consoles": ["nds"],
+      "source": { "type": "github", "repo": "FatalityDevelopment/NdsEmulator", "asset": "*windows*.zip", "private": true },
+      "program": "nds.exe"
+    },
+    {
       "id": "px86-nds",
       "name": "PX86 Nintendo DS",
       "description": "The PX86 Nintendo DS emulator.",
