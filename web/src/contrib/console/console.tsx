@@ -12,6 +12,7 @@ import { GameCover } from './gameCover';
 import { Codicon } from '../../base/Codicon';
 import { executeCommand, registerCommand } from '../../platform/commands';
 import { registerConfiguration } from '../../platform/configuration';
+import { consoleInfo } from '../../platform/consoles';
 import { registerEditorType, registerFileEditor, registerStatusItem, registerView, registerViewContainer } from '../../platform/contributions';
 import { registerKeybinding } from '../../platform/keybindings';
 import { error as showError, info } from '../../platform/notifications';
@@ -23,7 +24,7 @@ import { updateLayout } from '../../workbench/layout';
 import { followSymbols, refreshSymbols } from './symbols';
 import { followLabelSets } from './labelSets';
 import { followLiveLabels } from './liveLabels';
-import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
+import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, launchProgram, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
 import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
 import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
@@ -39,7 +40,7 @@ import { closeMemoryDump, dumps, openMemoryDump, restoreMemoryDumps } from './me
 import { renderScanner, SCANNER, showScanner } from './scannerEditor';
 import { renderSetup, SETUP, showSetup, type SetupTab } from './setupEditor';
 import { activeWorkspace, restoreActiveWorkspace, workspaceConsole } from './consoleWorkspace';
-import { createWorkspace, saveWorkspaceSetup, startWorkspace } from './workspaceCommands';
+import { createWorkspace, ensureEmulator, saveWorkspaceSetup, startWorkspace } from './workspaceCommands';
 import { renderWorkspace, WORKSPACE_EDITOR, workspaceInput } from './workspaceEditor';
 import { breakpoints, refreshBreakpoints } from './debugModel';
 import { hex } from './cdp';
@@ -292,8 +293,11 @@ export function activateConsole(): void {
     run: async () => {
       const configs = launchConfigurations();
       if (!configs.length) { info('Add a launch configuration in Settings (Emulators: Launch Configurations).'); return; }
-      const picked = configs.length === 1 ? configs[0] : (await showQuickPick(configs.map(c => ({ label: c.name, description: c.program, data: c })), 'Start which emulator?'))?.data as typeof configs[0] | undefined;
+      const picked = configs.length === 1 ? configs[0] : (await showQuickPick(configs.map(c => ({ label: c.name, description: launchProgram(c) || 'not set up yet', detail: c.console ? consoleInfo(c.console)?.name : undefined, data: c })), 'Start which emulator?'))?.data as typeof configs[0] | undefined;
       if (!picked) { return; }
+      // A pack's configuration whose program is one of its emulators: set that emulator up first if it is not.
+      const emulator = /^\$\{emulator:([\w-]+)\}$/.exec(picked.program)?.[1];
+      if (picked.console && emulator && !(await ensureEmulator(picked.console, emulator))) { return; }
       updateLayout({ sideBarVisible: true, sideBarContainer: 'run' });
       await guarded('Start', async () => {
         const next = await launch(picked);

@@ -117,7 +117,7 @@ function settingsReady(): Promise<void> {
 async function emulatorProgram(): Promise<string | undefined> {
   await settingsReady();
   const active = activeWorkspace();
-  const config = active ? workspaceLaunch(active.path, active.workspace) : launchConfigurations()[0];
+  const config = active ? workspaceLaunch(active.path, active.workspace) : launchConfigurations('ps2')[0];
   if (config) {
     const resolved = await resolveConfig({ ...config, args: [], cwd: undefined }).catch(() => undefined);
     if (resolved?.program) { return resolved.program; }

@@ -34,6 +34,8 @@ export interface LaunchConfig {
   program: string;
   args: string[];
   cwd?: string;
+  /** The console it runs (a pack's configurations carry their pack's). */
+  console?: string;
   /** Files the server writes for `${file:<name>}` arguments (filled in by resolveConfig). */
   files?: Record<string, string>;
 }
@@ -318,9 +320,27 @@ export const portInput = signal<Record<string, Record<string, number>>>({});
  */
 export function sendInput(port: string, controls: Record<string, number>, source: InputSource = 'devices'): void {
   (source === 'devices' ? deviceInput : virtualInput).set(port, controls);
+  pushInput(port);
+}
+
+/** A pointer control's state (a touch screen's pen): where, in the screen's pixels, and whether it is down. */
+export interface PointerState { screen: string; x: number; y: number; pressed: boolean }
+
+const pointerInput = new Map<string, Record<string, PointerState>>();
+
+/** Sets or (null) lifts a pointer control of a port, sent with its buttons (a state without it lifts the pen). */
+export function sendPointer(port: string, control: string, pointer: PointerState | null): void {
+  const pointers = { ...pointerInput.get(port) };
+  if (pointer) { pointers[control] = pointer; } else { delete pointers[control]; }
+  pointerInput.set(port, pointers);
+  pushInput(port);
+}
+
+function pushInput(port: string): void {
   const merged = { ...deviceInput.get(port), ...virtualInput.get(port) };
   portInput.update(all => ({ ...all, [port]: merged }));
-  if (socket?.readyState === WebSocket.OPEN) { socket.send(JSON.stringify({ type: 'input', port, controls: merged })); }
+  const pointers = pointerInput.get(port) ?? {};
+  if (socket?.readyState === WebSocket.OPEN) { socket.send(JSON.stringify({ type: 'input', port, controls: merged, pointers })); }
 }
 
 /**
@@ -399,11 +419,20 @@ export async function stop(): Promise<void> {
   onStatus(await post('/api/console/stop'));
 }
 
-/** The user's launch configurations, or (until they write their own) the ones the console packs bring. */
-export function launchConfigurations(): LaunchConfig[] {
+/**
+ * The user's launch configurations, or (until they write their own) the ones the console packs bring. With a
+ * console, only those for it (and the ones that name no console).
+ */
+export function launchConfigurations(consoleId?: string): LaunchConfig[] {
   const list = isModified('console.launchConfigurations') ? getSetting<unknown>('console.launchConfigurations') : contributedLaunchConfigurations();
   return Array.isArray(list)
     ? list.filter((c): c is LaunchConfig => !!c && typeof c === 'object' && typeof (c as LaunchConfig).name === 'string' && typeof (c as LaunchConfig).program === 'string')
+      .filter(c => !consoleId || !c.console || c.console === consoleId)
       .map(c => ({ ...c, args: Array.isArray(c.args) ? c.args.filter((a): a is string => typeof a === 'string') : [] }))
     : [];
+}
+
+/** A launch configuration's program as far as it is known without asking: emulator paths and settings filled in. */
+export function launchProgram(config: LaunchConfig): string {
+  return fillEmulatorPaths(config.program).replace(/\$\{config:([\w.-]+)\}/g, (_, key: string) => String(getSetting(key) ?? ''));
 }

@@ -28,7 +28,7 @@ const CHECK_DELAY_MS = 400;
 /** The emulator that compiles: the open workspace's, else the first launch configuration's. */
 async function compilerProgram(): Promise<string | undefined> {
   const active = activeWorkspace();
-  const config = active ? workspaceLaunch(active.path, active.workspace) : launchConfigurations()[0];
+  const config = active ? workspaceLaunch(active.path, active.workspace) : launchConfigurations('ps2')[0];
   if (!config) { return undefined; }
   const resolved = await resolveConfig({ ...config, args: [], cwd: undefined });
   return resolved?.program || undefined;

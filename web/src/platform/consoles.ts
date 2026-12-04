@@ -71,6 +71,8 @@ export interface ContributedLaunch {
   program: string;
   args: string[];
   cwd?: string;
+  /** The console of the pack that brings it (set when the pack registers it). */
+  console?: string;
 }
 
 const consoleList = signal<ConsoleInfo[]>([]);

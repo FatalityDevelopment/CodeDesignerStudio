@@ -45,6 +45,58 @@
       ]
     }
   ],
+  "contributes": {
+    "controllers": [
+      {
+        "device": "*",
+        "image": "art/nds-controls.svg",
+        "width": 400,
+        "height": 220,
+        "buttons": {
+          "l": [15.5, 8.6],
+          "r": [84.5, 8.6],
+          "up": [15.5, 36.4],
+          "down": [15.5, 59.1],
+          "left": [10.25, 47.7],
+          "right": [20.75, 47.7],
+          "x": [84.5, 32.7],
+          "b": [84.5, 53.6],
+          "y": [78.75, 43.2],
+          "a": [90.25, 43.2],
+          "start": [86.5, 69.1],
+          "select": [86.5, 80.9]
+        },
+        "shapes": {
+          "l": { "x": 20, "y": 6, "w": 84, "h": 26 },
+          "r": { "x": 296, "y": 6, "w": 84, "h": 26 },
+          "up": { "x": 53, "y": 64, "w": 18, "h": 34 },
+          "down": { "x": 53, "y": 112, "w": 18, "h": 34 },
+          "left": { "x": 21, "y": 96, "w": 34, "h": 18 },
+          "right": { "x": 69, "y": 96, "w": 34, "h": 18 },
+          "x": { "cx": 338, "cy": 72, "r": 14 },
+          "b": { "cx": 338, "cy": 118, "r": 14 },
+          "y": { "cx": 315, "cy": 95, "r": 14 },
+          "a": { "cx": 361, "cy": 95, "r": 14 },
+          "start": { "cx": 346, "cy": 152, "r": 10 },
+          "select": { "cx": 346, "cy": 178, "r": 10 }
+        }
+      }
+    ],
+    "launchConfigurations": [
+      {
+        "name": "NdsEmulator: game cartridge",
+        "program": "${emulator:ndsemulator}",
+        "args": [
+          "run",
+          "${pickFile:Choose a DS game (.nds)}",
+          "--debug-server",
+          "0",
+          "--port-file",
+          "${portFile}"
+        ]
+      }
+    ]
+  },
   "activationEvents": [
     "onConsole:nds",
     "onWorkspace:nds"

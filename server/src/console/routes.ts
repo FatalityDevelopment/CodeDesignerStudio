@@ -16,7 +16,8 @@
 //   WS   /api/console/events        {type:'status'|'output'|'event'|'online'} as they happen ('online': lines of
 //                                   the emulator's online servers' log); send {type:'input', port,
 //                                   controls, pointers?} to set controller input
-//   WS   /api/console/frames?fps=   binary frames: width u32, height u32, frame u32 (little-endian), then RGBA
+//   WS   /api/console/frames?fps=   binary frames: width, height, frame, screen id length (u32 LE), the
+//                                   screen id, then RGBA
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
@@ -181,25 +182,37 @@ export function attachConsoleEvents(socket: WebSocket): void {
   socket.on('close', () => { offStatus(); offOutput(); events?.cancel(); online?.cancel(); });
 }
 
-/** Frame header: width, height, frame number (u32 each, little-endian). */
-export const FRAME_HEADER = 12;
+/** Frame header: width, height, frame number and the screen id's length (u32 each, little-endian). */
+export const FRAME_HEADER = 16;
 
-/** The game's frames as binary messages, latest first: a slow socket skips frames rather than queue them. */
+/** A frame as a binary message: the header, the screen id (UTF-8; empty for all screens composed), then RGBA. */
+export function frameMessage(frame: { width: number; height: number; frame: number; screen?: string; data: Buffer }): Buffer {
+  const screen = Buffer.from(frame.screen ?? '', 'utf8');
+  const header = Buffer.alloc(FRAME_HEADER);
+  header.writeUInt32LE(frame.width, 0);
+  header.writeUInt32LE(frame.height, 4);
+  header.writeUInt32LE(frame.frame >>> 0, 8);
+  header.writeUInt32LE(screen.length, 12);
+  return Buffer.concat([header, screen, frame.data]);
+}
+
+/**
+ * The game's frames as binary messages, latest first: a slow socket skips frames rather than queue them. Consoles
+ * with several screens (the DS) send each screen as its own frame, so one frame of each may wait to be sent.
+ */
 export function attachConsoleFrames(socket: WebSocket, fps: number): void {
   let frames: ReturnType<typeof target.stream> = null;
   const follow = () => {
     frames?.cancel();
     frames = null;
     if (target.status.state !== 'connected') { return; }
+    const screens = new Set<string>();
     frames = target.stream('Media', 'Frames', { format: 'IMAGE_FORMAT_RGBA8', max_fps: fps }, true);
-    frames?.on('data', (frame: { width: number; height: number; frame: number; data: Buffer }) => {
-      // Skip a frame while the socket still has a previous one to send.
-      if (socket.readyState !== socket.OPEN || socket.bufferedAmount > frame.data.length) { return; }
-      const header = Buffer.alloc(FRAME_HEADER);
-      header.writeUInt32LE(frame.width, 0);
-      header.writeUInt32LE(frame.height, 4);
-      header.writeUInt32LE(frame.frame >>> 0, 8);
-      socket.send(Buffer.concat([header, frame.data]));
+    frames?.on('data', (frame: { width: number; height: number; frame: number; screen?: string; data: Buffer }) => {
+      screens.add(frame.screen ?? '');
+      // Skip a frame while the socket still has a frame of every screen to send.
+      if (socket.readyState !== socket.OPEN || socket.bufferedAmount > frame.data.length * screens.size) { return; }
+      socket.send(frameMessage(frame));
     });
     frames?.on('error', error => {
       if (statusCode(error) !== 1) { send(socket, { type: 'error', error: describeError(error) }); }
