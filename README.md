@@ -175,6 +175,14 @@ debugger and its memory regions.
   file's name, its serial or its title), else from PX86's game database by serial (the server's `/api/art/gamedb`
   asks its API, `PX86_GAMEDB_URL` to point it elsewhere), else from the pack's cover source; downloaded covers are
   fetched once and kept.
+- **Code Designer Script** (`.cds` files, the Cheat Manager and code entry): scripts compile with the emulator of
+  their console (`<program> cds check|compile - --json`, through `/api/console/cds`), so the editor's diagnostics
+  and Apply match what the emulator builds. Two dialects, each with its own highlighting and completion: the PS2's
+  (R5900, Ps2Emulator's `ps2 cds`) and the DS's (ARM and Thumb, `cpu arm9|arm7`, `freeze`/`cond`/`timer` cheats,
+  NdsEmulator's `nds cds`, from Code Designer NDS). A script's own lines pick its dialect (`thumb`, `cpu arm7`,
+  `$v0`), else the open workspace's or the connected console. Apply checks the asserts (`== != < >`), sends the
+  codes to the emulator's cheat engine (`ps2-raw`, or Action Replay DS codes as `nds-ar`) and sets breakpoints and
+  watchpoints on the script's CPU. On the DS a cheat may be a script or plain codes in any of the pack's formats.
 - **Convert Cheat Codes** (command palette): paste a code list, and it is converted between the console's formats,
   keeping titles and descriptions; Auto-detect recognises the format, Swap converts back, and formats that need it
   ask for options (AR MAX game id and region, GameShark key, Action Replay seed). The PS2 pack converts device to

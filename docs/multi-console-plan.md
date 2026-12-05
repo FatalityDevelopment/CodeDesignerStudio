@@ -167,7 +167,7 @@ Packs register their extension with Windows on install and remove it on uninstal
 
 - **Debugger:** disassembly, registers, breakpoints, stack, console and memory views, all driven by Describe. Launch configurations generalise today's `ps2Emulator.*` settings.
 - **Cheat engine tools:** scanner, pointer search, snapshots and diff, cheat list. Formats come from packs; generic raw cheats are applied by the emulator.
-- **Scripting:** TypeScript, with typings generated from Describe (`target.memory.read('ee-ram', …)`, `onFrame`, `onBreakpoint`), run in a sandboxed worker. CDS stays in the PS2 pack.
+- **Scripting:** TypeScript, with typings generated from Describe (`target.memory.read('ee-ram', …)`, `onFrame`, `onBreakpoint`), run in a sandboxed worker. CDS dialects are compiled by their emulators (Ps2Emulator's `ps2 cds`, NdsEmulator's `nds cds`).
 - **AI:** one console MCP in Studio's server, with tools generated from Describe plus pack tools. It replaces per-console MCP forks like CodeDesignerNDS's 48 tools; Ps2Emulator's own `ps2 mcp` keeps working.
 - **PC later:** a process-attach adapter (x86-64; memory spaces are the process's modules).
 

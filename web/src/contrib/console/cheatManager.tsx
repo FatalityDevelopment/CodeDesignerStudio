@@ -15,7 +15,9 @@ import { showInputBox } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { editorOptions } from '../files/codeEditor';
 import { loadMonaco } from '../files/textFiles';
-import { CDS_LANGUAGE, type CdsResult } from './cdsLanguage';
+import { CDS_DIALECTS } from './cdsDialects';
+import { consoleOfScript } from './cdsEditor';
+import type { CdsResult } from './cdsLanguage';
 import {
   activeList, addCheats, cheatGame, cheatLists, compileCheat, createList, deleteList, engineHolds, listCodes, putList, sendOnce,
   sendToEngine,
@@ -47,7 +49,7 @@ function SourceEditor({ id, value, onChange }: { id: string; value: string; onCh
     let model: Monaco.editor.ITextModel | null = null;
     void loadMonaco().then(monaco => {
       if (disposed || !host.current) { return; }
-      model = monaco.editor.createModel(value, CDS_LANGUAGE, monaco.Uri.parse(`cheat:/${encodeURIComponent(id)}.cds`));
+      model = monaco.editor.createModel(value, CDS_DIALECTS[consoleOfScript(value)].language, monaco.Uri.parse(`cheat:/${encodeURIComponent(id)}.cds`));
       editor = monaco.editor.create(host.current, {
         ...editorOptions(), model, theme: 'dark-modern', automaticLayout: true, fixedOverflowWidgets: true,
         minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false,
