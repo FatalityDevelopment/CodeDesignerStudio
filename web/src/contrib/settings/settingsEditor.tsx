@@ -7,7 +7,7 @@ import { Codicon } from '../../base/Codicon';
 import { registerCommand } from '../../platform/commands';
 import {
   configurationNodes, getSetting, isModified, isValidSetting, settingsError, updateSetting, userSettings,
-  userSettingsPath, type SettingSchema,
+  userSettingsPath, type ConfigurationNode, type SettingSchema,
 } from '../../platform/configuration';
 import { registerEditorType, registerMenuItem } from '../../platform/contributions';
 import { showContextMenu } from '../../platform/contextMenu';
@@ -40,14 +40,76 @@ function allEntries(): Entry[] {
     .map(([key, schema]) => ({ key, schema, group: node.id, groupTitle: node.title })));
 }
 
+/** A row's title: the schema's own name, else VS Code's from the key. */
+function entryTitle(entry: Entry): { category: string; name: string } {
+  const t = settingTitle(entry.key);
+  return entry.schema.title ? { category: entry.groupTitle, name: entry.schema.title } : t;
+}
+
+const objectOf = (setting: string, values: Record<string, unknown>) => {
+  const o = values[setting];
+  return o && typeof o === 'object' && !Array.isArray(o) ? o as Record<string, unknown> : {};
+};
+
+/** A row's value: its setting's, or for an entry of an object setting, that entry's (the default when unset). */
+function valueOf(entry: Entry): unknown {
+  const s = entry.schema.storedIn;
+  if (!s) { return getSetting<unknown>(entry.key); }
+  return objectOf(s.setting, { [s.setting]: getSetting<unknown>(s.setting) })[s.key] ?? entry.schema.default;
+}
+
+/** What settings.json has for a row (undefined when it is not set there). */
+function rawOf(entry: Entry): unknown {
+  const s = entry.schema.storedIn;
+  return s ? objectOf(s.setting, userSettings())[s.key] : userSettings()[entry.key];
+}
+
+function entryModified(entry: Entry): boolean {
+  return entry.schema.storedIn ? rawOf(entry) !== undefined : isModified(entry.key);
+}
+
 async function write(key: string, value: unknown): Promise<void> {
   try { await updateSetting(key, value); }
   catch (err) { error(`Could not write settings.json: ${err instanceof Error ? err.message : String(err)}`); }
 }
 
+/** Writes a row: its setting, or its key of the object setting (removed when emptied, and the object when empty). */
+async function writeEntry(entry: Entry, value: unknown): Promise<void> {
+  const s = entry.schema.storedIn;
+  if (!s) { await write(entry.key, value); return; }
+  const object = { ...objectOf(s.setting, userSettings()) };
+  if (value === undefined || value === '' || value === entry.schema.default) { delete object[s.key]; } else { object[s.key] = value; }
+  await write(s.setting, Object.keys(object).length ? object : undefined);
+}
+
+/** The table of contents as a tree: sections under their parent (one that is registered), in order. */
+export function sectionTree(nodes: ConfigurationNode[]): Array<{ node: ConfigurationNode; depth: number }> {
+  const ids = new Set(nodes.map(n => n.id));
+  const children = (parent: string | undefined) => nodes.filter(n => (n.parent && ids.has(n.parent) ? n.parent : undefined) === parent);
+  const out: Array<{ node: ConfigurationNode; depth: number }> = [];
+  const walk = (parent: string | undefined, depth: number, seen: Set<string>) => {
+    for (const node of children(parent)) {
+      if (seen.has(node.id)) { continue; }
+      out.push({ node, depth });
+      walk(node.id, depth + 1, new Set([...seen, node.id]));
+    }
+  };
+  walk(undefined, 0, new Set());
+  return out;
+}
+
+/** A section's id and every section under it. */
+function sectionAndBelow(tree: ReturnType<typeof sectionTree>, id: string): string[] {
+  const at = tree.findIndex(t => t.node.id === id);
+  if (at < 0) { return [id]; }
+  const ids = [id];
+  for (let i = at + 1; i < tree.length && tree[i].depth > tree[at].depth; i++) { ids.push(tree[i].node.id); }
+  return ids;
+}
+
 /** Text and number fields write after typing stops (as VS Code), or at once on Enter / leaving the field. */
 function TextControl({ entry, numeric }: { entry: Entry; numeric: boolean }) {
-  const current = getSetting<unknown>(entry.key);
+  const current = valueOf(entry);
   const [value, setValue] = useState(String(current ?? ''));
   useEffect(() => { setValue(String(current ?? '')); }, [current]);
   const parse = (text: string): { value?: unknown; problem?: string } => {
@@ -62,15 +124,15 @@ function TextControl({ entry, numeric }: { entry: Entry; numeric: boolean }) {
   const parsed = parse(value);
   const commit = () => {
     if (parsed.problem || JSON.stringify(parsed.value) === JSON.stringify(current)) { return; }
-    void write(entry.key, parsed.value);
+    void writeEntry(entry, parsed.value);
   };
   const browse = async () => {
     const folders = entry.schema.path === 'folder';
     const picked = await showFileDialog({
-      title: `${settingTitle(entry.key).name} (${folders ? 'a folder' : 'a file'})`, folders,
+      title: `${entryTitle(entry).name} (${folders ? 'a folder' : 'a file'})`, folders,
       defaultPath: value.trim() || undefined, key: `setting:${entry.key}`,
     });
-    if (picked) { setValue(picked); void write(entry.key, picked); }
+    if (picked) { setValue(picked); void writeEntry(entry, picked); }
   };
   // Half a second after typing stops.
   useEffect(() => {
@@ -94,7 +156,7 @@ function TextControl({ entry, numeric }: { entry: Entry; numeric: boolean }) {
 }
 
 function ArrayControl({ entry }: { entry: Entry }) {
-  const items = getSetting<Array<string | number>>(entry.key);
+  const items = (valueOf(entry) ?? []) as Array<string | number>;
   const [adding, setAdding] = useState<string | null>(null);
   const numeric = entry.schema.items?.type === 'number';
   const add = () => {
@@ -102,14 +164,14 @@ function ArrayControl({ entry }: { entry: Entry }) {
     const item = numeric ? Number(adding) : adding.trim();
     if (numeric && Number.isNaN(item)) { return; }
     setAdding(null);
-    void write(entry.key, [...items, item]);
+    void writeEntry(entry, [...items, item]);
   };
   return (
     <div className="setting-control setting-list">
       {items.map((item, i) => (
         <div key={`${item}-${i}`} className="setting-list-row">
           <span>{String(item)}</span>
-          <button className="action" title="Remove Item" onClick={() => void write(entry.key, items.filter((_, j) => j !== i))}><Codicon name="close" /></button>
+          <button className="action" title="Remove Item" onClick={() => void writeEntry(entry, items.filter((_, j) => j !== i))}><Codicon name="close" /></button>
         </div>
       ))}
       {adding !== null
@@ -123,11 +185,11 @@ function ArrayControl({ entry }: { entry: Entry }) {
 
 function Control({ entry }: { entry: Entry }) {
   const { schema, key } = entry;
-  const value = getSetting<unknown>(key);
+  const value = valueOf(entry);
   if (schema.type === 'boolean') {
     return (
       <label className="setting-checkbox">
-        <input type="checkbox" checked={value === true} onChange={e => void write(key, e.target.checked)} />
+        <input type="checkbox" checked={value === true} onChange={e => void writeEntry(entry, e.target.checked)} />
         <span>{schema.description}</span>
       </label>
     );
@@ -139,7 +201,7 @@ function Control({ entry }: { entry: Entry }) {
         <select className="select setting-select" value={String(value)} aria-label={key}
           onChange={e => {
             const picked = schema.enum!.find(v => String(v) === e.target.value);
-            void write(key, picked);
+            void writeEntry(entry, picked);
           }}>
           {schema.enum.map(v => <option key={String(v)} value={String(v)}>{JSON.stringify(v).replace(/^"|"$/g, '')}</option>)}
         </select>
@@ -150,16 +212,16 @@ function Control({ entry }: { entry: Entry }) {
   if (schema.type === 'number' || schema.type === 'integer') { return <TextControl entry={entry} numeric />; }
   if (schema.type === 'string') { return <TextControl entry={entry} numeric={false} />; }
   if (schema.type === 'array' && schema.items?.type === 'object') {
-    return <ObjectListControl items={value as Array<Record<string, unknown>>} fields={schema.items.properties} onChange={items => void write(key, items)} />;
+    return <ObjectListControl items={value as Array<Record<string, unknown>>} fields={schema.items.properties} onChange={items => void writeEntry(entry, items)} />;
   }
   if (schema.type === 'array') { return <ArrayControl entry={entry} />; }
   return <button className="link-button" onClick={() => void openSettingsJson()}>Edit in settings.json</button>;
 }
 
 function SettingRow({ entry }: { entry: Entry }) {
-  const { category, name } = settingTitle(entry.key);
-  const modified = isModified(entry.key);
-  const raw = userSettings()[entry.key];
+  const { category, name } = entryTitle(entry);
+  const modified = entryModified(entry);
+  const raw = rawOf(entry);
   const invalid = raw !== undefined && !isValidSetting(entry.schema, raw);
   return (
     <div className={`setting-row${modified ? ' modified' : ''}`} data-key={entry.key}>
@@ -169,10 +231,12 @@ function SettingRow({ entry }: { entry: Entry }) {
         {modified && <span className="setting-modified-label">Modified</span>}
         <button className="action setting-gear" title="More Actions..."
           onClick={e => showContextMenu(e, [
-            { label: 'Reset Setting', disabled: !modified, run: () => void write(entry.key, undefined) },
+            { label: 'Reset Setting', disabled: !modified, run: () => void writeEntry(entry, undefined) },
             null,
-            { label: 'Copy Setting ID', run: () => void navigator.clipboard?.writeText(entry.key) },
-            { label: 'Copy Setting as JSON', run: () => void navigator.clipboard?.writeText(`"${entry.key}": ${JSON.stringify(getSetting(entry.key))}`) },
+            { label: 'Copy Setting ID', run: () => void navigator.clipboard?.writeText(entry.schema.storedIn?.setting ?? entry.key) },
+            { label: 'Copy Setting as JSON', run: () => void navigator.clipboard?.writeText(entry.schema.storedIn
+              ? `"${entry.schema.storedIn.setting}": ${JSON.stringify({ [entry.schema.storedIn.key]: valueOf(entry) })}`
+              : `"${entry.key}": ${JSON.stringify(getSetting(entry.key))}`) },
           ])}>
           <Codicon name="gear" />
         </button>
@@ -190,20 +254,28 @@ function SettingsEditor() {
   const list = useRef<HTMLDivElement>(null);
   const entries = allEntries();
   const nodes = configurationNodes();
+  const tree = useMemo(() => sectionTree(nodes), [nodes]);
   const parseProblem = settingsError();
 
   const shown = useMemo(() => {
     const modifiedOnly = /@modified\b/.test(query);
     const text = query.replace(/@modified\b/, '').trim();
+    const groups = section === 'common' ? [] : sectionAndBelow(tree, section);
+    // One row per setting when searching (PX86's path is in every console it runs); a section shows its own.
+    const seen = new Set<string>();
     return entries.filter(e => {
-      if (modifiedOnly && !isModified(e.key)) { return false; }
-      if (text) {
-        const t = settingTitle(e.key);
-        return matchesQuery(`${e.key} ${t.category} ${t.name} ${e.schema.description} ${(e.schema.enum ?? []).join(' ')}`, text);
+      if (modifiedOnly && !entryModified(e)) { return false; }
+      if (text || modifiedOnly) {
+        const id = e.schema.storedIn ? `${e.schema.storedIn.setting}/${e.schema.storedIn.key}` : e.key;
+        if (seen.has(id)) { return false; }
+        const t = entryTitle(e);
+        const hit = !text || matchesQuery(`${e.key} ${e.groupTitle} ${t.category} ${t.name} ${e.schema.description} ${(e.schema.enum ?? []).join(' ')}`, text);
+        if (hit) { seen.add(id); }
+        return hit;
       }
-      return section === 'common' ? !!e.schema.common : e.group === section;
-    });
-  }, [entries, query, section]);
+      return section === 'common' ? !!e.schema.common : groups.includes(e.group);
+    }).sort((a, b) => (groups.length ? groups.indexOf(a.group) - groups.indexOf(b.group) : 0));
+  }, [entries, query, section, tree]);
 
   useEffect(() => { list.current?.scrollTo({ top: 0 }); }, [section, query]);
 
@@ -232,17 +304,35 @@ function SettingsEditor() {
       <div className="settings-body">
         <nav className="settings-toc" aria-label="Settings sections">
           <button className={`settings-toc-item${!query && section === 'common' ? ' active' : ''}`} onClick={() => { setQuery(''); setSection('common'); }}>Commonly Used</button>
-          {nodes.map(n => (
-            <button key={n.id} className={`settings-toc-item${!query && section === n.id ? ' active' : ''}`} onClick={() => { setQuery(''); setSection(n.id); }}>{n.title}</button>
+          {tree.map(({ node: n, depth }) => (
+            <button key={n.id} className={`settings-toc-item${!query && section === n.id ? ' active' : ''}`} title={n.title} style={depth ? { paddingLeft: `${8 + depth * 12}px` } : undefined}
+              onClick={() => { setQuery(''); setSection(n.id); }}>{n.title}</button>
           ))}
         </nav>
         <div className="settings-list" ref={list}>
           {!query && <h2 className="settings-group-title">{section === 'common' ? 'Commonly Used' : nodes.find(n => n.id === section)?.title}</h2>}
-          {shown.map(e => <SettingRow key={e.key} entry={e} />)}
+          {!query && section !== 'common' && nodes.find(n => n.id === section)?.description && (
+            <p className="settings-group-description">{nodes.find(n => n.id === section)!.description}</p>
+          )}
+          {shown.map((e, i) => (
+            <SectionRow key={`${e.group}:${e.key}`} entry={e} heading={!query && section !== 'common' && e.group !== section && shown[i - 1]?.group !== e.group
+              ? nodes.find(n => n.id === e.group) : undefined} />
+          ))}
           {!shown.length && <p className="view-empty">No Settings Found</p>}
         </div>
       </div>
     </div>
+  );
+}
+
+/** A row, after its section's heading where a section under the one shown begins. */
+function SectionRow({ entry, heading }: { entry: Entry; heading?: ConfigurationNode }) {
+  return (
+    <>
+      {heading && <h3 className="settings-subgroup-title">{heading.title}</h3>}
+      {heading?.description && <p className="settings-group-description">{heading.description}</p>}
+      <SettingRow entry={entry} />
+    </>
   );
 }
 

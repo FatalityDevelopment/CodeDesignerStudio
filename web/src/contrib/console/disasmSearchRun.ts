@@ -4,7 +4,7 @@
 // capability code.search), passing the addresses of labels whose names match so branches to them count; an emulator
 // without it has the range disassembled here, a block at a time, skipping blocks that are all zero.
 
-import { cdp } from './consoleService';
+import { cdp, readMemoryBulk } from './consoleService';
 import { fromBase64, type Instruction } from './cdp';
 import { findPattern, findRefs, labelEnd, lineText, parseBytePattern, stringPattern, textMatcher, type SearchMode } from './disasmSearch';
 
@@ -55,9 +55,29 @@ async function pool(tasks: Array<() => Promise<void>>, cancelled: () => boolean)
   await Promise.all(Array.from({ length: Math.min(PARALLEL, tasks.length) }, worker));
 }
 
-/** Reads the range into one buffer; unreadable bytes stay zero. */
+/** Bytes per bulk read: progress shows between them, and cancelling stops after the one in flight. */
+const BULK = 32 << 20;
+
+/**
+ * Reads the range into one buffer; unreadable bytes stay zero. An emulator's memory comes raw from the server in
+ * large pieces (readMemoryBulk); a memory dump's, or a server without bulk reads, a chunk at a time.
+ */
 async function readRange(space: string, start: number, length: number, progress: (done: number) => void, cancelled: () => boolean): Promise<Uint8Array> {
   const data = new Uint8Array(length);
+  for (let offset = 0; offset < length && !cancelled(); offset += BULK) {
+    const size = Math.min(BULK, length - offset);
+    const bytes = await readMemoryBulk(space, start + offset, size);
+    if (!bytes) {
+      if (offset === 0) { return readChunked(space, start, length, progress, cancelled, data); }
+      throw new Error('Reading memory stopped partway.');
+    }
+    data.set(bytes.subarray(0, size), offset);
+    progress((offset + size) / length);
+  }
+  return data;
+}
+
+async function readChunked(space: string, start: number, length: number, progress: (done: number) => void, cancelled: () => boolean, data: Uint8Array): Promise<Uint8Array> {
   let read = 0;
   const tasks = Array.from({ length: Math.ceil(length / CHUNK) }, (_, i) => async () => {
     const offset = i * CHUNK;

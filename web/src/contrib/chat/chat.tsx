@@ -14,6 +14,7 @@ import { activeCode } from '../files/files';
 import { loadMonaco } from '../files/textFiles';
 import { ChatView } from './chatView';
 import { activateUsage } from './usageEditor';
+import { packSettingsSection } from '../packs/manifest';
 
 function when(ms: number): string {
   const minutes = Math.round((Date.now() - ms) / 60_000);
@@ -64,7 +65,7 @@ export function activateChat(): void {
     },
   });
   registerConfiguration({
-    id: 'ps2Emulator', title: 'Ps2Emulator', order: 15, properties: {
+    id: 'ps2Emulator', title: 'Ps2Emulator', order: 15, parent: packSettingsSection('ps2'), properties: {
       'ps2Emulator.path': { type: 'string', default: '', common: true, order: 1, description: 'Path to Ps2Emulator (ps2.exe).' },
       'ps2Emulator.debugServer': { type: 'string', default: '127.0.0.1:28100', order: 2, description: 'Address of Ps2Emulator\'s debug server (ps2 … --debug-server).' },
       'ps2Emulator.bios': { type: 'string', default: '', common: true, order: 3, description: 'The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer: use your own dump.' },

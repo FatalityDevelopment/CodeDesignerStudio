@@ -149,6 +149,22 @@ export async function cdpRemote<T = any>(service: string, method: string, reques
   return body as T;
 }
 
+/**
+ * A large range of an emulator's memory in one request, as raw bytes (unreadable bytes are zero): the server reads it
+ * in parallel chunks and sends it unencoded, far faster than Memory.Read a megabyte at a time over JSON. Null for a
+ * memory dump's space (Studio reads those itself) or when the server has no bulk read; callers then read in chunks.
+ */
+export async function readMemoryBulk(space: string, address: number, length: number): Promise<Uint8Array | null> {
+  if (virtualTarget().spaces.some(s => s.id === space)) { return null; }
+  const res = await fetch('/api/console/read', { method: 'POST', body: JSON.stringify({ space, address, length }) });
+  if (res.status === 404) { return null; }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ error: `Reading memory failed (${res.status})` }));
+    throw new CdpError(body.error ?? 'Reading memory failed', body.code);
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 /** A CDP server stream read to its end (Trace.Records), at most `limit` messages. */
 export async function cdpCollect<T = any>(service: string, method: string, request: unknown = {}, limit?: number): Promise<T[]> {
   const res = await fetch('/api/console/collect', { method: 'POST', body: JSON.stringify({ service, method, request, limit }) });

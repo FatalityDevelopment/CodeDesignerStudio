@@ -11,9 +11,9 @@ import { showContextMenu } from '../../platform/contextMenu';
 import { error as showError, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
 import { CdpError, cdp, description, pauseCount, paused, status } from './consoleService';
-import { addressDigits, addWatchpoint, asciiOf, parseAddress, typeNibble } from './debugModel';
+import { addressDigits, addWatchpoint, asciiOf, parseAddress, regionAt, typeNibble } from './debugModel';
 import { showDisassembly } from './disassemblyEditor';
-import { fromBase64, hex, toBase64, type MemorySpace, type Region } from './cdp';
+import { fromBase64, hex, toBase64, type MemorySpace } from './cdp';
 import { decodeFields, fieldText, registerAt, registerBytes, valueOf, type RegisterHit } from './hardwareMap';
 
 export const MEMORY = 'console.memory';
@@ -30,12 +30,7 @@ export function showMemory(space?: string, address?: number): void {
 }
 
 /** The innermost described region containing an address. */
-export function regionAt(regions: Region[], address: number): Region | undefined {
-  for (const r of regions) {
-    if (address >= r.start && address < r.start + r.length) { return regionAt(r.children, address) ?? r; }
-  }
-  return undefined;
-}
+export { regionAt };
 
 interface Page { address: number; data: Uint8Array; unreadable: Array<[number, number]> }
 

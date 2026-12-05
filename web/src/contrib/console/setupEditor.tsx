@@ -1,6 +1,6 @@
-// Console Setup: the controller, storage, accessory and settings screens, for whatever console is attached.
-// Each tab is drawn from the target's description (Describe: input ports and devices, storage slots, expansion
-// slots, the settings schema), so it fits every console and every emulator.
+// Console Setup: the controller, storage and accessory screens, for whatever console is attached. Each tab is drawn
+// from the target's description (Describe: input ports and devices, storage slots, expansion slots), so it fits every
+// console and every emulator. How a console's emulator starts is set in Settings, under the console's section.
 
 import { useEffect, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
@@ -21,11 +21,11 @@ import type { ExpansionSlot, InputDevice, InputPort, StorageSlot } from './cdp';
 import { activeWorkspace } from './consoleWorkspace';
 
 export const SETUP = 'console.setup';
-export type SetupTab = 'controllers' | 'storage' | 'accessories' | 'settings';
+export type SetupTab = 'controllers' | 'storage' | 'accessories';
 const setupTab = signal<SetupTab>('controllers');
 
 export function showSetup(tab?: SetupTab): void {
-  if (tab) { setupTab.set(tab); }
+  if (tab && TABS.some(t => t.id === tab)) { setupTab.set(tab); }
   editors.openEditor({ typeId: SETUP, resource: 'console-setup', title: 'Console Setup', icon: 'settings-gear' });
 }
 
@@ -339,93 +339,12 @@ function AccessoriesTab() {
   );
 }
 
-// ------------------------------------------------------------------ settings
-
-interface SchemaProperty {
-  type?: string;
-  enum?: unknown[];
-  'x-cdp-labels'?: string[];
-  'x-cdp-group'?: string;
-  'x-cdp-restart'?: boolean;
-  description?: string;
-  title?: string;
-  minimum?: number;
-  maximum?: number;
-  default?: unknown;
-}
-
-function SettingsTab() {
-  const [schema, setSchema] = useState<{ properties?: Record<string, SchemaProperty> } | null>(null);
-  const [values, setValues] = useState<Record<string, unknown>>({});
-  const [problem, setProblem] = useState<string | null>(null);
-  const load = async () => {
-    try {
-      const reply = await cdp<{ schema_json: string; values_json: Record<string, string> }>('Settings', 'Get', {});
-      setSchema(JSON.parse(reply.schema_json || '{}'));
-      setValues(Object.fromEntries(Object.entries(reply.values_json).map(([k, v]) => [k, JSON.parse(v)])));
-    } catch (err) {
-      setProblem(err instanceof CdpError && err.unimplemented ? null : (err as Error).message);
-      setSchema({});
-    }
-  };
-  useEffect(() => { void load(); }, []);
-  if (!schema) { return <div className="editor-loading" />; }
-  const props = Object.entries(schema.properties ?? {});
-  if (!props.length) {
-    return <p className="setup-empty">{problem ?? 'This emulator has no settings to change from Studio. Its launch configuration sets how it starts.'}</p>;
-  }
-  const set = async (key: string, value: unknown) => {
-    setValues(v => ({ ...v, [key]: value }));
-    const reply = await cdp<{ needs_restart: string[]; errors: Record<string, string> }>('Settings', 'Set', { values_json: { [key]: JSON.stringify(value) } })
-      .catch(err => { showError((err as Error).message); return null; });
-    if (reply?.errors[key]) { showError(`${key}: ${reply.errors[key]}`); void load(); }
-    else if (reply?.needs_restart.includes(key)) { info('This takes effect when the game restarts.'); }
-  };
-  const groups = new Map<string, Array<[string, SchemaProperty]>>();
-  for (const entry of props) {
-    const g = entry[1]['x-cdp-group'] ?? 'General';
-    if (!groups.has(g)) { groups.set(g, []); }
-    groups.get(g)!.push(entry);
-  }
-  return (
-    <div className="setup-cards">
-      {[...groups].map(([group, entries]) => (
-        <section key={group} className="account-card">
-          <header><h2>{group}</h2></header>
-          {entries.map(([key, p]) => {
-            const value = values[key] ?? p.default;
-            return (
-              <div key={key} className="setup-setting">
-                <div className="setup-setting-label">{p.title ?? key}{p['x-cdp-restart'] && <span className="muted"> · restart</span>}</div>
-                {p.description && <div className="muted setup-setting-description">{p.description}</div>}
-                {p.type === 'boolean' ? (
-                  <input type="checkbox" checked={!!value} onChange={e => void set(key, e.target.checked)} />
-                ) : p.enum ? (
-                  <select className="select" value={String(value)} onChange={e => void set(key, p.enum!.find(x => String(x) === e.target.value))}>
-                    {p.enum.map((x, i) => <option key={String(x)} value={String(x)}>{p['x-cdp-labels']?.[i] ?? String(x)}</option>)}
-                  </select>
-                ) : p.type === 'number' || p.type === 'integer' ? (
-                  <input className="input" type="number" min={p.minimum} max={p.maximum} defaultValue={value as number}
-                    onBlur={e => void set(key, Number(e.target.value))} />
-                ) : (
-                  <input className="input" defaultValue={String(value ?? '')} onBlur={e => void set(key, e.target.value)} />
-                )}
-              </div>
-            );
-          })}
-        </section>
-      ))}
-    </div>
-  );
-}
-
 // ------------------------------------------------------------------ the editor
 
 const TABS: Array<{ id: SetupTab; title: string; icon: string }> = [
   { id: 'controllers', title: 'Controllers', icon: 'game' },
   { id: 'storage', title: 'Memory Cards & Storage', icon: 'save' },
   { id: 'accessories', title: 'Accessories', icon: 'extensions' },
-  { id: 'settings', title: 'Settings', icon: 'settings' },
 ];
 
 function Setup() {
@@ -450,7 +369,6 @@ function Setup() {
         {tab === 'controllers' && <Controllers />}
         {tab === 'storage' && <StorageTab />}
         {tab === 'accessories' && <AccessoriesTab />}
-        {tab === 'settings' && <SettingsTab />}
       </div>
     </div>
   );

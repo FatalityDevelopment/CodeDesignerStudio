@@ -114,11 +114,14 @@
 .settings-toc { width: 180px; flex-shrink: 0; padding-top: 12px; overflow: auto; display: flex; flex-direction: column; }
 .settings-toc-item {
   text-align: left; border: 0; background: none; height: 22px; padding: 0 8px; cursor: pointer; color: var(--vscode-descriptionForeground);
+  flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .settings-toc-item:hover { color: var(--vscode-foreground); }
 .settings-toc-item.active { color: var(--vscode-foreground); font-weight: 600; }
 .settings-list { flex: 1; overflow: auto; padding: 0 24px 40px 12px; user-select: text; }
 .settings-group-title { font-size: 26px; font-weight: 600; margin: 14px 0 6px; }
+.settings-subgroup-title { font-size: 20px; font-weight: 600; margin: 22px 0 4px; }
+.settings-group-description { margin: 0 0 8px; color: var(--vscode-descriptionForeground); }
 .setting-row { position: relative; padding: 12px 14px 18px; border-left: 2px solid transparent; }
 .setting-row:hover { background: #ffffff08; }
 .setting-row.modified { border-left-color: var(--vscode-focusBorder); }

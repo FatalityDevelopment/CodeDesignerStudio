@@ -9,12 +9,12 @@
 import { showAddressHistory } from './snapshotManager';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
-import { signal } from '../../base/signals';
+import { effect, signal } from '../../base/signals';
 import { showContextMenu } from '../../platform/contextMenu';
 import { error as showError, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
 import { CdpError, cdp, description, hasCapability, paused, pauseCount, status } from './consoleService';
-import { addWatchpoint, asciiOf, breakpoints, parseAddress, refreshBreakpoints, refreshRegisters, removeBreakpoint, toggleBreakpoint } from './debugModel';
+import { addWatchpoint, asciiOf, breakpoints, codeAddressProblem, parseAddress, refreshBreakpoints, refreshRegisters, removeBreakpoint, toggleBreakpoint } from './debugModel';
 import { SEARCH_MODES, searchRange, type SearchMode } from './disasmSearch';
 import { runSearch, type SearchState } from './disasmSearchRun';
 import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
@@ -37,12 +37,37 @@ const STRIP = 16;
 const STRIP_ROWS = 3;
 
 /** Where the Disassembly editor should show next (set by other views: "Show in Disassembly"). */
-export const disassemblyRequest = signal<{ cpu: string; address: number; serial: number } | null>(null);
+export const disassemblyRequest = signal<{ cpu: string; address: number; serial: number; follow?: boolean } | null>(null);
 let serial = 0;
 
 export function showDisassembly(cpu?: string, address?: number): void {
   editors.openEditor({ typeId: DISASSEMBLY, resource: 'console-disassembly', title: 'Disassembly', icon: 'symbol-misc' });
   if (cpu !== undefined && address !== undefined) { disassemblyRequest.set({ cpu, address, serial: ++serial }); }
+}
+
+/** VS Code's setting: when the debugger stops, the editor showing where comes forward. */
+export const FOCUS_ON_BREAK_SETTING = 'debug.focusEditorOnBreak';
+
+/** Pauses that bring Disassembly forward at the stopped CPU's PC (a pause you asked for or a step does not). */
+const REVEAL_REASONS = /BREAKPOINT|WATCHPOINT|EXCEPTION|RUN_TO/;
+
+/**
+ * Brings Disassembly forward at the program counter whenever a breakpoint, watchpoint, exception or Run to Here
+ * stops the target, following it from there (as VS Code opens the source line a breakpoint stopped on).
+ */
+export function revealOnBreak(enabled: () => boolean): void {
+  let seen = pauseCount();
+  effect(() => {
+    const n = pauseCount();
+    const p = paused();
+    if (n === seen || !p) { return; }
+    seen = n;
+    if (!REVEAL_REASONS.test(p.reason) || !enabled()) { return; }
+    const cpu = p.cpu && p.pcs[p.cpu] !== undefined ? p.cpu : Object.keys(p.pcs)[0];
+    if (cpu === undefined || p.pcs[cpu] === undefined) { return; }
+    editors.openEditor({ typeId: DISASSEMBLY, resource: 'console-disassembly', title: 'Disassembly', icon: 'symbol-misc' });
+    disassemblyRequest.set({ cpu, address: p.pcs[cpu], serial: ++serial, follow: true });
+  });
 }
 
 type HintLevel = 'full' | 'addresses' | 'off';
@@ -162,10 +187,22 @@ function Disassembly() {
   // A request from elsewhere ("Show in Disassembly").
   useEffect(() => {
     if (!request) { return; }
+    if (request.follow) {
+      // A breakpoint stopped it: follow the PC of the CPU that stopped (the follow effect loads it).
+      requested.current = false;
+      setSelected(null);
+      setFollow(true);
+      if (request.cpu !== cpu?.id) { setCpuId(request.cpu); }
+      else if (follow) { void load(request.address, Math.floor(rows / 3)); }
+      return;
+    }
     requested.current = true;
     setFollow(false);
     // The CPU shown: go there as a branch target does (Back returns). Another: switching loads at `top`.
     if (request.cpu === cpu?.id && top !== null) { go(request.address); return; }
+    const other = d?.cpus.find(c => c.id === request.cpu);
+    const refused = other && codeAddressProblem(other, d?.spaces.find(x => x.id === other.code_space), request.address);
+    if (refused) { info(refused); return; }
     setCpuId(request.cpu);
     setTop(request.address);
     setSelected(request.address);
@@ -236,7 +273,15 @@ function Disassembly() {
     else { void load(lines[0].address, -count); }
   };
 
+  // Why the shown CPU should not go to an address (nothing is sent to the emulator then), or null.
+  const refuse = (address: number): string | null => {
+    if (!cpu) { return 'No CPU is shown.'; }
+    return codeAddressProblem(cpu, d?.spaces.find(x => x.id === cpu.code_space), address);
+  };
+
   const go = (address: number) => {
+    const problem_ = refuse(address);
+    if (problem_) { info(problem_); return; }
     if (top !== null) { history.current.push(top); }
     setFollow(false);
     setSelected(address);
@@ -255,6 +300,8 @@ function Disassembly() {
 
   const setPc = async (address: number) => {
     if (!cpu) { return; }
+    const refused = refuse(address);
+    if (refused) { info(refused); return; }
     const register = cpu.register_groups.flatMap(g => g.registers).find(r => r.id === pcRegister(cpu));
     const bytes = register && registerBytes(address.toString(16), register.bits);
     if (!register?.writable || !bytes) { showError('This CPU\'s program counter cannot be set.'); return; }
