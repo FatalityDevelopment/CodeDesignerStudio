@@ -12,8 +12,8 @@ See README.md for the layout and how a feature registers itself.
   trailers, commit messages or PR descriptions. Set `git config user.name Tyler`, `git config user.email
   tholubeshen@gmail.com` and `git config commit.gpgsign false` before committing, and check with
   `git log -1 --format='%an <%ae> / %cn <%ce>'`.
-- Run the checks before every commit (`web`: typecheck, test, build; `server`: typecheck, test). Every commit
-  builds and passes on its own.
+- Run the checks before every commit (`web`: typecheck, test, build; `server`: typecheck, test; `desktop`: cargo
+  fmt, clippy `-D warnings`, test). Every commit builds and passes on its own.
 - **The workbench owns no feature.** Features live in `web/src/contrib/<feature>/` and only use the registries in
   `platform/`; parts never import a feature.
 - Look like VS Code: its command ids, default keybindings, codicons and `--vscode-*` theme tokens. Panels moved
