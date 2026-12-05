@@ -32,7 +32,7 @@ describe('CDS in the editor', () => {
 
   it('plans an apply: asserts, one cheat of every code, points and messages', () => {
     const plan = applyPlan(RESULT);
-    expect(plan.asserts).toEqual([{ address: 0x100000, equal: true, value: 0, line: 1 }]);
+    expect(plan.asserts).toEqual([{ address: 0x100000, op: '==', value: 0, line: 1 }]);
     expect(plan.cheat).toBe('20100000 24020005\n20100010 00000007');
     expect(plan.breakpoints).toEqual([{ address: 0x100004, line: 5 }]);
     expect(plan.watchpoints).toEqual([{ address: 0x300000, size: 2, kind: 'ACCESS', line: 6 }]);

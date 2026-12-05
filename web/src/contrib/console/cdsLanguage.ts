@@ -1,6 +1,7 @@
 // Code Designer Script (CDS), the PS2 patch language, as an editor language: its grammar for highlighting, the
-// words completion offers, and what the emulator's compiler (`ps2 cds … --json`) reports turned into editor
-// markers, output text and the steps of applying a script to the running game.
+// words completion offers, and what the emulator's compiler (`ps2 cds … --json`, or the DS's `nds cds`, see
+// cdsDialects.ts) reports turned into editor markers, output text and the steps of applying a script to the running
+// game.
 
 import type * as Monaco from 'monaco-editor';
 
@@ -84,7 +85,7 @@ export const LANGUAGE_CONFIGURATION: Monaco.languages.LanguageConfiguration = {
   autoClosingPairs: [{ open: '"', close: '"' }, { open: '(', close: ')' }, { open: '[', close: ']' }],
 };
 
-/** What `ps2 cds … --json` reports. Codes and values are 8-digit hex. */
+/** What `ps2 cds … --json` (or `nds cds`) reports. Codes and values are 8-digit hex. */
 export interface CdsDiagnostic {
   severity: 'error' | 'warning';
   code: string | null;
@@ -93,17 +94,24 @@ export interface CdsDiagnostic {
   message: string;
 }
 
+/** An assert's comparison: memory against the value, unsigned. */
+export type AssertOp = '==' | '!=' | '<' | '>';
+
 export type CdsSidecar =
-  | { kind: 'assert'; address: string; equal: boolean; value: string; line: number }
+  /** `op` is the DS compiler's; the PS2's says `equal` only. */
+  | { kind: 'assert'; address: string; equal: boolean; op?: AssertOp; value: string; line: number }
   | { kind: 'breakpoint'; address: string; line: number }
   | { kind: 'watchpoint'; address: string; size: number; access: 'read' | 'write' | 'readwrite'; line: number }
   | { kind: 'log'; message: string; line: number };
 
 export interface CdsResult {
   errors: boolean;
+  /** The CPU the script is for (the DS's `cpu arm9|arm7`); the PS2's compiler does not say (the EE). */
+  cpu?: string;
   diagnostics: CdsDiagnostic[];
   codes?: Array<{ code: string; value: string; line: number }>;
-  words?: Array<{ address: string; word: string }>;
+  /** `size` (1, 2 or 4 bytes) from the DS's compiler; the PS2's are words. */
+  words?: Array<{ address: string; word: string; size?: number }>;
   sidecars?: CdsSidecar[];
 }
 
@@ -160,7 +168,7 @@ export function resultText(name: string, r: CdsResult): string {
 
 function sidecarText(s: CdsSidecar): string {
   switch (s.kind) {
-    case 'assert': return `assert mem[${s.address}] ${s.equal ? '==' : '!='} ${s.value}`;
+    case 'assert': return `assert mem[${s.address}] ${assertOp(s)} ${s.value}`;
     case 'breakpoint': return `breakpoint ${s.address}`;
     case 'watchpoint': return `watchpoint ${s.access} ${s.address}, ${s.size} bytes`;
     case 'log': return `log "${s.message}"`;
@@ -170,7 +178,7 @@ function sidecarText(s: CdsSidecar): string {
 /** Applying a script: asserts to check first, then the codes as one cheat (applied every frame, as Code
  *  Designer's cheat engine would), then breakpoints and watchpoints, and messages to show. */
 export interface ApplyPlan {
-  asserts: Array<{ address: number; equal: boolean; value: number; line: number }>;
+  asserts: Array<{ address: number; op: AssertOp; value: number; line: number }>;
   cheat: string;
   breakpoints: Array<{ address: number; line: number }>;
   watchpoints: Array<{ address: number; size: number; kind: 'READ' | 'WRITE' | 'ACCESS'; line: number }>;
@@ -184,7 +192,7 @@ export function applyPlan(r: CdsResult): ApplyPlan {
   const n = (hex: string) => parseInt(hex, 16) >>> 0;
   for (const s of r.sidecars ?? []) {
     switch (s.kind) {
-      case 'assert': plan.asserts.push({ address: n(s.address), equal: s.equal, value: n(s.value), line: s.line }); break;
+      case 'assert': plan.asserts.push({ address: n(s.address), op: assertOp(s), value: n(s.value), line: s.line }); break;
       case 'breakpoint': plan.breakpoints.push({ address: n(s.address), line: s.line }); break;
       case 'watchpoint': plan.watchpoints.push({
         address: n(s.address), size: s.size, line: s.line,
@@ -194,4 +202,19 @@ export function applyPlan(r: CdsResult): ApplyPlan {
     }
   }
   return plan;
+}
+
+function assertOp(s: { equal: boolean; op?: AssertOp }): AssertOp {
+  return s.op ?? (s.equal ? '==' : '!=');
+}
+
+/** Whether memory holding `found` passes an assert (unsigned, as the compilers compare). */
+export function assertHolds(op: AssertOp, found: number, value: number): boolean {
+  const [a, b] = [found >>> 0, value >>> 0];
+  switch (op) {
+    case '==': return a === b;
+    case '!=': return a !== b;
+    case '<': return a < b;
+    case '>': return a > b;
+  }
 }

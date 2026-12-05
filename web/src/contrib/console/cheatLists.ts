@@ -1,8 +1,9 @@
 // The game's cheat lists: `cheats/<serial>/<list>.json` beside the console workspace (in the browser's storage with
 // none open), watched so a list edited by hand or by an assistant shows at once. PS2 cheats compile through the
 // emulator's CDS compiler (cdsEditor.ts); other consoles' cheats are plain codes in any of their pack's cheat formats,
-// converted to the one their emulator's engine runs (Describe.cheat_formats). Either is sent once (memory writes) or
-// to the emulator's own cheat engine (Cheats.Add, one cheat per list, applied every frame).
+// converted to the one their emulator's engine runs (Describe.cheat_formats), or, on a console with a CDS dialect of
+// its own (the DS), a script its emulator compiles. Either is sent once (memory writes) or to the emulator's own cheat
+// engine (Cheats.Add, one cheat per list, applied every frame).
 
 import { computed, effect, signal, untracked } from '../../base/signals';
 import { toDisposable, type Disposable } from '../../base/disposable';
@@ -10,7 +11,8 @@ import { loadJson, saveJson } from '../../base/storage';
 import { basename, dirname, fs, joinPath, watchFolder } from '../../platform/fileSystem';
 import { error as showError } from '../../platform/notifications';
 import { cheatFormats, convertCheats, detectCheatFormat, type CheatFormat } from '../../platform/cheats';
-import { compileCds } from './cdsEditor';
+import { CDS_DIALECTS, hasCds, looksLikeScript } from './cdsDialects';
+import { compileCds, consoleOfScript } from './cdsEditor';
 import type { CdsResult } from './cdsLanguage';
 import { toBase64 } from './cdp';
 import { codeText, parseCodeText, engineName, onceWrites, parseCheatList, serializeCheatList, type Cheat, type CheatList, type Code } from './cheatModel';
@@ -201,15 +203,46 @@ export function compilePlain(source: string): CdsResult {
   return { errors: false, diagnostics: [], codes };
 }
 
+/** A script's codes in the format the connected console's engine runs: the DS's compiler writes Action Replay codes,
+ *  converted when the engine takes another of the pack's formats. */
+export function inEngineFormat(result: CdsResult, consoleId: string): CdsResult {
+  const dialect = CDS_DIALECTS[consoleId];
+  const { engine, studio } = engineFormat();
+  if (result.errors || !dialect || usesCds() || !studio || engine === dialect.format || !result.codes?.length) { return result; }
+  const from = cheatFormats(consoleId).find(f => f.id === dialect.format.replace('-', '.'));
+  if (!from) { return result; }
+  const lines = result.codes;
+  try {
+    const text = convertCheats(lines.map(c => `${c.code} ${c.value}`).join('\n'), from, studio);
+    const codes = text.split(/\r?\n/).map(l => CODE_LINE.exec(l)).filter(m => !!m)
+      .map((m, i) => ({ code: m[1].toUpperCase(), value: m[2].toUpperCase(), line: lines[Math.min(i, lines.length - 1)].line }));
+    return { ...result, codes };
+  } catch (err) {
+    const message = `The codes could not be written as ${studio.name}: ${(err as Error).message}`;
+    return { ...result, errors: true, diagnostics: [...result.diagnostics, { severity: 'error', code: null, line: 1, column: 1, message }] };
+  }
+}
+
+/** Whether a cheat's source is a script for the connected console's emulator rather than plain codes. */
+export function isScriptCheat(source: string): boolean {
+  return usesCds() || (hasCds(description()?.system.id) && looksLikeScript(source));
+}
+
+/** Compiles a script (from `path`, for its includes), its codes in the connected engine's format. */
+export async function compileScript(source: string, path: string | undefined): Promise<CdsResult> {
+  const consoleId = consoleOfScript(source);
+  return inEngineFormat(await compileCds(source, path, 'compile', consoleId), consoleId);
+}
+
 /** Compiles by source, so unchanged cheats are not compiled again. */
 const compiled = new Map<string, Promise<CdsResult>>();
 
 export function compileCheat(cheat: Pick<Cheat, 'source'>): Promise<CdsResult> {
-  if (!usesCds()) { return Promise.resolve(compilePlain(cheat.source)); }
-  const key = `${scriptFolder() ?? ''}\n${cheat.source}`;
+  if (!isScriptCheat(cheat.source)) { return Promise.resolve(compilePlain(cheat.source)); }
+  const key = `${description()?.system.id ?? ''}\n${scriptFolder() ?? ''}\n${cheat.source}`;
   let result = compiled.get(key);
   if (!result) {
-    result = compileCds(cheat.source, scriptFolder() ? joinPath(scriptFolder()!, 'cheat.cds') : undefined, 'compile');
+    result = compileScript(cheat.source, scriptFolder() ? joinPath(scriptFolder()!, 'cheat.cds') : undefined);
     result.catch(() => compiled.delete(key));
     compiled.set(key, result);
     if (compiled.size > 500) { compiled.delete(compiled.keys().next().value!); }
