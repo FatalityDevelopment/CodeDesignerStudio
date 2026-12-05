@@ -5,3 +5,4 @@ dist/
 bin/
 obj/
 .claude/settings.local.json
+target/

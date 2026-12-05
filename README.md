@@ -211,9 +211,8 @@ debugger and its memory regions.
 ```
 web/      React 18 + TypeScript + Vite: the workbench (no UI framework; VS Code's codicons and theme tokens)
 server/   Node: the local host. Integrated terminals (node-pty over WebSockets) and, after a build, the app
+desktop/  Rust: CodeDesignerStudio.exe, the workbench in a WebView2 window (wry + tao), starting the server
 ```
-
-A desktop wrapper (a WebView2 window that starts the server, as Map Builder's) comes later.
 
 ### web/src
 
@@ -253,6 +252,22 @@ cd web; npm install; npm run dev         # http://127.0.0.1:5180, proxies /api t
 
 Or `npm run build` in `web/` and open the server's address alone.
 
+### As a Windows app
+
+`desktop/` builds `CodeDesignerStudio.exe`: the workbench in its own window (WebView2, the Edge engine Windows 11
+ships with; no .NET and no browser tab). It starts the server (`node server/src/main.ts --port 5181`) unless one is
+already running, and stops the one it started when the window closes. Build the workbench first.
+
+```powershell
+cd web; npm run build
+cd desktop; cargo build --release        # target\release\CodeDesignerStudio.exe
+```
+
+It finds Studio from where it is: inside the checkout (any folder below it), or `CODE_DESIGNER_STUDIO_ROOT`.
+`CodeDesignerStudio.exe [--port 5181] [file]` opens a workspace file in it. Browser keys are off, so F5, Ctrl+P
+and the rest reach the workbench; links that open a window go to the default browser. Its browser profile is in
+`%LOCALAPPDATA%\CodeDesignerStudio\WebView2`.
+
 The server listens on loopback only and refuses requests whose `Host` or browser `Origin` is not the workbench's
 own (a terminal is a shell; another web page must not be able to open one).
 
@@ -261,6 +276,7 @@ own (a terminal is a shell; another web page must not be able to open one).
 ```powershell
 cd web; npm run typecheck; npm test; npm run build
 cd server; npm run typecheck; npm test
+cd desktop; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test
 ```
 
 ## Licence
