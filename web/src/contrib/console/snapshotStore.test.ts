@@ -13,6 +13,12 @@ describe('saved snapshots', () => {
     expect(s.regions).toEqual([{ space: 'ee-ram', address: 0, length: 33554432, file: 'ee-ram.bin' }]);
     expect(s.frame).toBe(120);
     expect(s.screenshot).toBe('screenshot.png');
+    expect(s.state).toBeUndefined();
+  });
+
+  it('keep the machine state they hold, its file inside the folder', () => {
+    const s = parseSnapshot('C:/snaps/SCUS-97275/two', JSON.stringify({ name: 'Mission', regions: [], state: '../machine.state' }));
+    expect(s.state).toBe('machine.state');
   });
 
   it('name an unnamed snapshot by its folder', () => {

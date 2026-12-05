@@ -22,7 +22,7 @@ import { GameCover } from './gameCover';
 import { compareInMemoryDiff } from './memoryDiffEditor';
 import { openMemoryDump } from './memoryDump';
 import {
-  addressHistory, defaultSnapshotSpaces, deleteSnapshot, listSnapshots, restoreSnapshot, snapshotSpaces, takeSnapshot, updateSnapshot,
+  addressHistory, defaultSnapshotSpaces, deleteSnapshot, listSnapshots, restoreSnapshot, restoresMachine, snapshotSpaces, takeSnapshot, updateSnapshot,
   type HistoryEntry, type SavedSnapshot,
 } from './snapshotStore';
 
@@ -84,7 +84,10 @@ function SnapshotDetail({ s, all, busy, run, onChanged }: {
     if (name?.trim()) { onChanged(await updateSnapshot(s, { name: name.trim() })); }
   };
   const restore = () => run('Restoring', async progress => {
-    if (!(await confirm(`Put "${s.name}" back into the emulator?`, 'Its memory is written over the game\'s memory now. Pause the game first for the cleanest result.', 'Restore'))) { return; }
+    const detail = restoresMachine(s)
+      ? 'The whole machine goes back to that moment: memory, CPUs and graphics.'
+      : 'Only its memory is written over the game\'s; the CPUs and graphics go on from now, so the game may hang. Snapshots taken from now on keep the whole machine.';
+    if (!(await confirm(`Put "${s.name}" back into the emulator?`, detail, 'Restore'))) { return; }
     const written = await restoreSnapshot(s, progress);
     info(`Restored ${size(written)} from "${s.name}".`);
   });
@@ -121,12 +124,13 @@ function SnapshotDetail({ s, all, busy, run, onChanged }: {
         <span className="cd-badge">{when(s.taken)}</span>
         {s.frame !== undefined && <span className="cd-badge">frame {s.frame}</span>}
         <span className="cd-badge">{size(total)}</span>
+        {s.state && <span className="cd-badge" title="It keeps the emulator's save state too: restoring puts the whole machine back">whole machine</span>}
         {s.emulator && <span className="cd-badge">{s.emulator}</span>}
       </div>
       <textarea className="input snap-notes-edit" placeholder="Notes: what was happening, what to look for…" value={notes}
         onChange={e => setNotes(e.target.value)} onBlur={() => { if (notes !== (s.notes ?? '')) { void updateSnapshot(s, { notes: notes.trim() }).then(onChanged); } }} />
       <div className="account-buttons">
-        <button className="button" disabled={busy || !connected} title={connected ? 'Write its memory back into the emulator' : 'Start the game first'} onClick={restore}><Codicon name="debug-restart" /> Restore</button>
+        <button className="button" disabled={busy || !connected} title={!connected ? 'Start the game first' : restoresMachine(s) ? 'Put the whole machine back to that moment' : 'Write its memory back into the emulator (memory only)'} onClick={restore}><Codicon name="debug-restart" /> Restore</button>
         <button className="button secondary" disabled={busy || !connected || !firstSpace} title="What changed between it and memory now" onClick={compareNow}><Codicon name="diff" /> Compare with Now</button>
         <select className="select" value={other} disabled={busy || all.length < 2} onChange={e => { setOther(e.target.value); if (e.target.value) { compareOther(e.target.value); } }}
           title="Compare with another snapshot">

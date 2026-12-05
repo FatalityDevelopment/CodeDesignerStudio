@@ -9,11 +9,15 @@
 //
 // Unlike the emulator's own snapshots (Snapshots.Take), these outlast the emulator: they can be compared, opened as
 // memory dumps, put back into memory, and read for an address's history across every one of them.
+//
+// Memory alone cannot bring a running game back: the CPUs, DMA, timers and the GS go on from where they are, and the
+// game soon hangs. So where the emulator saves whole-machine states (state.save / state.load), a snapshot also keeps
+// one (`"state": "machine.state"`, written by the emulator), and restoring loads it.
 
 import { basename, dirname, environment, fs, joinPath, type FileEntry } from '../../platform/fileSystem';
 import { normalizeSerial } from '../../platform/gameInfo';
 import { fromBase64, toBase64, type MemorySpace } from './cdp';
-import { cdp, description, status } from './consoleService';
+import { cdp, description, hasCapability, status } from './consoleService';
 import { activeWorkspace } from './consoleWorkspace';
 import { physicalOf } from './regionCode';
 
@@ -30,7 +34,12 @@ export interface SavedSnapshot {
   emulator?: string;
   regions: SnapshotRegion[];
   screenshot?: string;
+  /** The emulator's save state of the whole machine at that moment, when it could save one. */
+  state?: string;
 }
+
+/** The machine state's file in a snapshot folder. */
+const STATE_FILE = 'machine.state';
 
 /** Bytes read or written per request (the protocol allows 64 MiB a message). */
 const CHUNK = 8 << 20;
@@ -68,6 +77,7 @@ export function parseSnapshot(dir: string, text: string): SavedSnapshot {
     ...(raw.game && typeof raw.game === 'object' ? { game: raw.game } : {}),
     ...(typeof raw.emulator === 'string' ? { emulator: raw.emulator } : {}),
     ...(typeof raw.screenshot === 'string' ? { screenshot: basename(raw.screenshot) } : {}),
+    ...(typeof raw.state === 'string' && raw.state ? { state: basename(raw.state) } : {}),
   };
 }
 
@@ -175,6 +185,15 @@ export async function takeSnapshot(name: string, spaceIds: string[], onProgress?
     await fs.write(joinPath(dir, file), bytes, { create: true });
     regions.push({ space: space.id, address: 0, length: space.size, file });
   }
+  // The whole machine, written by the emulator itself (it runs on this machine, as Studio starts it).
+  let state: string | undefined;
+  if (hasCapability('state.save')) {
+    onProgress?.('Machine state…');
+    try {
+      await cdp('State', 'Save', { path: joinPath(dir, STATE_FILE) });
+      state = STATE_FILE;
+    } catch { /* memory only: restoring it may not resume the game */ }
+  }
   let screenshot: string | undefined;
   try {
     const png = await screenshotPng();
@@ -190,6 +209,7 @@ export async function takeSnapshot(name: string, spaceIds: string[], onProgress?
     game: { console: d.system.id, ...(d.game?.serial ? { serial: normalizeSerial(d.game.serial) } : {}), ...(d.game?.title ? { title: d.game.title } : {}) },
     emulator: [status().hello?.emulator_name, status().hello?.emulator_version].filter(Boolean).join(' ') || undefined,
     ...(screenshot ? { screenshot } : {}),
+    ...(state ? { state } : {}),
   };
   await fs.write(joinPath(dir, INFO), encode(info(s)), { create: true });
   return s;
@@ -207,8 +227,22 @@ export async function deleteSnapshot(s: SavedSnapshot): Promise<void> {
   await fs.delete(s.dir);
 }
 
-/** Puts a snapshot's memory back into the emulator (the spaces it has that the emulator has). */
+/** Whether restoring `s` puts the whole machine back (its save state, loaded by the emulator), not only memory. */
+export function restoresMachine(s: SavedSnapshot): boolean {
+  return !!s.state && hasCapability('state.load');
+}
+
+/**
+ * Puts a snapshot back into the emulator: its machine state where it has one and the emulator loads states, else its
+ * memory (the spaces it has that the emulator has). Returns the bytes put back.
+ */
 export async function restoreSnapshot(s: SavedSnapshot, onProgress?: (text: string) => void): Promise<number> {
+  if (restoresMachine(s)) {
+    onProgress?.('Machine state…');
+    const path = joinPath(s.dir, s.state!);
+    await cdp('State', 'Load', { path });
+    return (await fs.stat(path)).size;
+  }
   const spaces = new Map((description()?.spaces ?? []).map(sp => [sp.id, sp]));
   let written = 0;
   for (const r of s.regions) {
