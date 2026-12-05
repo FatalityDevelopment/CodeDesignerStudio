@@ -26,7 +26,6 @@ import {
   activationEvents, configurationFromManifest, consoleFromManifest, globMatches, matchesActivation, type InstalledPack,
 } from './manifest';
 import { confirm } from '../../platform/dialogs';
-import { registerMediaBrowser } from '../../platform/mediaBrowsers';
 import { showFileDialog } from '../../platform/fileDialog';
 import { basename, fs, joinPath } from '../../platform/fileSystem';
 
@@ -214,8 +213,6 @@ function packApi(a: Applied) {
     editors: { registerType: track(registerEditorType), registerFileEditor: track(registerFileEditor), open: editors.openEditor },
     statusBar: { register: track(registerStatusItem) },
     cheats: { registerFormat: track(registerCheatFormat) },
-    /** Readers of the console's save media (memory cards, hard disk images) for the AI's media tools. */
-    media: { registerBrowser: track(registerMediaBrowser) },
     settings: { get: getSetting, update: updateSetting },
     notifications: { info: notifications.info, warn: notifications.warn, error: notifications.error },
     input: { quickPick: showQuickPick, inputBox: showInputBox, confirm, file: showFileDialog },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TargetDescription } from '../console/cdp';
-import { formatDevices, formatListing, sizeText } from './deviceTools';
+import { formatDevices, sizeText } from './deviceTools';
 import { toolCaption } from './aiPointer';
 
 const ps2 = {
@@ -31,17 +31,15 @@ describe('the AI\'s device tools', () => {
     expect(text).toContain('controller ports: Controller 1');
   });
 
-  it('list what is on a medium', () => {
-    const text = formatListing({ title: 'mem2', entries: [{ name: 'BASCUS-97275SOCOMII', kind: 'save', size: 75776, modified: new Date(Date.UTC(2026, 11, 2, 10, 5)), detail: 'SOCOM II' }], notes: ['folder card'] }, 'PS2 memory card');
-    expect(text.split('\n')).toEqual(['mem2 (PS2 memory card) — folder card', '  BASCUS-97275SOCOMII  — save, 74 KB, 2026-12-02 10:05, SOCOM II']);
-    expect(formatListing({ title: 'x', entries: [] }, 'b')).toContain('(empty)');
+  it('give sizes as people read them', () => {
     expect([sizeText(512), sizeText(1536), sizeText(3 * 2 ** 20)]).toEqual(['512 bytes', '1.5 KB', '3 MB']);
   });
 
   it('caption every tool call for the user', () => {
     expect(toolCaption('mcp__ps2emulator__ps2_press', { buttons: ['cross', 'up'] })).toBe('Controller: pressing cross, up');
     expect(toolCaption('device_storage', { action: 'eject', slot: 'memcard-2' })).toBe('Eject memcard-2');
-    expect(toolCaption('mcp__studio__media_list', { path: 'C:/cards/mem2', inner: 'BASCUS' })).toBe('Looking in C:/cards/mem2/BASCUS');
+    expect(toolCaption('mcp__ps2emulator__ps2_card_list', { card: 'C:/cards/mem2', save: 'BASCUS' })).toBe('Looking in C:/cards/mem2/BASCUS');
+    expect(toolCaption('mcp__ps2emulator__ps2_hdd_extract', { disk: 'HDD.raw', path: '__common/x' })).toBe('Copying __common/x off HDD.raw');
     expect(toolCaption('mcp__other__some_tool', {})).toBe('Some tool');
   });
 });
