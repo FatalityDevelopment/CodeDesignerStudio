@@ -10,7 +10,8 @@
     "games": [
       "nds"
     ],
-    "firmware": []
+    "firmware": [],
+    "gameDb": "NDS"
   },
   "emulators": [
     {

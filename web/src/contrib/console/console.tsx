@@ -7,7 +7,7 @@ import { renderSnapshotManager, showSnapshotManager, SNAPSHOT_MANAGER } from './
 import { codeViewOf } from './regionCode';
 import { ARCHIVE_SETTING, CHEAT_ARCHIVE, renderCheatArchive, showCheatArchive } from './cheatArchive';
 import { COMPATIBILITY, renderCompatibility, showCompatibility } from './compatibility';
-import { gameBySerial } from '../../platform/gameInfo';
+import { ARTWORK_FOLDERS_SETTING, gameBySerial } from '../../platform/gameInfo';
 import { GameCover } from './gameCover';
 import { Codicon } from '../../base/Codicon';
 import { executeCommand, registerCommand } from '../../platform/commands';
@@ -122,7 +122,7 @@ function TargetView() {
           const region = d.game.region || known?.region;
           return (
             <div className="cd-game">
-              <GameCover console={d.system.id} serial={d.game.serial} title={title} className="medium" />
+              <GameCover console={d.system.id} serial={d.game.serial} title={title} file={d.game.path} className="medium" />
               <div className="cd-game-text">
                 <div className="cd-game-title">{title}</div>
                 <div className="cd-badges">
@@ -204,6 +204,14 @@ export function activateConsole(): void {
       [ARCHIVE_SETTING]: {
         type: 'array', items: { type: 'string' }, default: [], order: 3,
         description: 'Folders the Cheat Archive shows: folders of cheat text files (.txt, .cht, CMP and Code Designer cheat files), each subfolder a database, such as the CheatCodeArchive\'s Database folder.',
+      },
+      [ARTWORK_FOLDERS_SETTING]: {
+        type: 'array', default: [], order: 4,
+        items: { type: 'object', properties: {
+          console: { type: 'string', title: 'Console', description: 'The console id: nds, ps2, gba…', default: '' },
+          folder: { type: 'string', title: 'Folder', description: 'A folder of cover images', default: '' },
+        } },
+        description: 'Folders of your own box covers, per console, shown ahead of the game database and the pack\'s covers. Images are found by the game\'s name as No-Intro writes it ("Mario Kart DS (USA).jpg", or with the punctuation as dashes, "Mario-Kart-DS--USA-.jpg"), matched against the game file\'s name or its title, or named by serial ("SCUS-97275.png", a DS game code "AMCE.jpg").',
       },
     },
   });
