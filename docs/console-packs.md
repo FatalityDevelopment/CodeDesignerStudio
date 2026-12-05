@@ -54,6 +54,12 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
 - **`console.covers`**: where box covers are, an https URL with `{serial}` in it (`SLUS-21693`, as
   `normalizeSerial` writes it). Studio's server fetches each once and keeps it (`/api/art`), so covers show offline
   after. The PS2 pack uses the community ps2-covers repository.
+- **`console.gameDb`**: the console's name in PX86's game database (`PS2`, `PS1`, `GC`, `XBOX`, `N64`…). Its
+  artwork, looked up by serial through the server's `/api/art/gamedb` (which asks the database's API and keeps
+  what it gets), shows first; `console.covers` is used for games it has no artwork for. The game's title goes
+  along, since the database knows Nintendo consoles' games by name rather than serial (a DS game's serial is its
+  four-letter game code, `AMCE`). The DS pack names `NDS`, which the database does not have games for yet: its
+  games show their initials until it does.
 - **`console.compatibility`**: the pack's game compatibility list (a JSON file in the pack), kept by the Game
   Compatibility page: `{"emulator": "…", "games": {"<serial>": {"status": "nothing|intro|menus|ingame|playable|
   perfect", "notes", "tested": "YYYY-MM-DD", "version"}}}`.

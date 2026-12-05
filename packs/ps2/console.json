@@ -27,6 +27,7 @@
     ],
     "gameList": "knowledge/games.json",
     "covers": "https://raw.githubusercontent.com/xlenore/ps2-covers/main/covers/default/{serial}.jpg",
+    "gameDb": "PS2",
     "compatibility": "compatibility.json"
   },
   "emulators": [

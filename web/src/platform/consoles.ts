@@ -85,6 +85,8 @@ export interface ConsoleInfo {
   gameList?: string;
   /** Box covers by serial: an https URL template with {serial}. */
   covers?: string;
+  /** The console's name in PX86's game database ("PS2"), whose artwork shows ahead of `covers`. */
+  gameDb?: string;
   /** Its game compatibility list: where it loads from and the file it is saved to. */
   compatibility?: { url: string; path: string };
 }

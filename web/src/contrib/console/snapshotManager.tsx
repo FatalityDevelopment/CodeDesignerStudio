@@ -288,7 +288,7 @@ function SnapshotManager() {
   return (
     <div className="snaps">
       <div className="snaps-header">
-        {d && serial && <GameCover console={d.system.id} serial={serial} title={known?.title} className="small" />}
+        {d && serial && <GameCover console={d.system.id} serial={serial} title={known?.title ?? d.game?.title} file={d.game?.path} className="small" />}
         <div>
           <h1>Snapshots</h1>
           <div className="muted">{serial ? `${known?.title ?? d?.game?.title ?? serial} · ${serial}` : connected ? 'No game loaded' : 'No emulator connected: snapshots without a game'}
