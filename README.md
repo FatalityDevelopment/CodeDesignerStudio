@@ -64,7 +64,11 @@ debugger and its memory regions.
 - **Debugger:**
   - **Disassembly editor:** any CPU's code as the emulator disassembles it. It follows the program counter, and you
     can click the margin (or press F9) for breakpoints, click a branch target to go there (with Back), and right-click
-    for Run to Here.
+    for Run to Here. When a breakpoint, watchpoint, exception or Run to Here stops the emulator, Disassembly comes
+    forward at the program counter of the CPU that stopped and follows it again (`debug.focusEditorOnBreak`). Go To,
+    Set PC and branch targets refuse an address the CPU cannot have or where its bus maps nothing, before the emulator
+    is asked. Search's byte, string and reference modes read the whole range raw in one request
+    (`/api/console/read`); on the DS, RAM and ROM regions are searchable.
   - **Memory editor:** any memory space as hex and text, including 4 GiB address spaces. It has Go to, Live refresh
     while running, typed edits in writable spaces, highlights for changed bytes, u8/u16/u32 at the cursor, and
     break-on-read/write from the context menu.
@@ -106,9 +110,11 @@ debugger and its memory regions.
     Where the emulator keeps cards as folders (Ps2Emulator, as PCSX2's folder cards), New Folder… and Insert
     Folder… use a folder of saves instead; a workspace's card without a file extension is created as one. A hard
     disk slot's New… asks the size (images are sparse: they take room as written).
-  - **Accessories** (expansion paks and add-ons) and **Settings** (the emulator's settings form) for emulators
-    that report them. Ps2Emulator's expansion bay takes the network adapter, with or without its hard disk; the
+  - **Accessories** (expansion paks and add-ons) for emulators that report them. Ps2Emulator's expansion bay takes the network adapter, with or without its hard disk; the
     disk's image is then chosen under Memory Cards & Storage. Changes apply when the game next starts.
+- **Settings per console:** Settings has a section for each console under Consoles (Game Boy … PlayStation 2, Super
+  Nintendo): where its emulators are, and everything set for that console before it starts. PlayStation 2 holds
+  Ps2Emulator, PS2 Online and the Packet Viewer's ports.
 - **Ps2Emulator settings:** Memory Card 1 and 2 (an image or a folder card, as PCSX2's), Network (plugs in the
   network adapter, `--network`) and Hard Disk (an image for it, `--hdd`) go on every launch. Launch arguments
   take `${configFlag:<setting>:<flag>}`, the flag when a checkbox setting is on.
@@ -145,11 +151,12 @@ debugger and its memory regions.
   running game. A file opens as its folders of cheats with credits and codes (pick some, Copy, or Add to Cheat List
   for the running game) or as text to edit and save in its own format (CMP `.CMP.txt`, Code Designer's
   `[--SectionStart:…--]`/`[Name]`, or plain name-and-codes). New File… starts one for a game.
-- **Game Compatibility** (Run and Debug's checklist button, or the command): every game in the console pack's game
-  list with its box cover, and our own compatibility for it: Nothing, Intro, Menus, In-game, Playable or Perfect,
-  notes, and when and with which emulator version it was tested. Filter by status or region, search titles and
-  serials; the running game comes first. The list is saved in the pack (`packs/ps2/compatibility.json`), so it ships
-  and is shared through the repository.
+- **Game Compatibility** (Run and Debug's checklist button, or the command), per console (it opens on the running
+  one): every game in the console pack's game list, and any tested or added there (Add Game…), with its box cover,
+  and our own compatibility for it: Nothing, Intro, Menus, In-game, Playable or Perfect, notes, and when and with
+  which emulator and version it was tested. Filter by status or region, search titles and serials; the running game
+  comes first. Each console's list is saved in its pack (`packs/<id>/compatibility.json`), so it ships and is shared
+  through the repository.
 - **Snapshot Manager** (Run and Debug's camera button, or the command), as Code Designer's: snapshots of the
   running game saved on disk (a folder each under the workspace's `snapshots/<serial>/`, or the user data folder
   without a workspace): the chosen memory (EE RAM, scratchpad and IOP RAM by default) as `.bin` dumps, the

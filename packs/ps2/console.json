@@ -93,8 +93,7 @@
     "onConsole:ps2",
     "onWorkspace:ps2",
     "onOpenFile:*.ps2",
-    "onOpenFile:*hdd*.raw",
-    "onMediaBrowse"
+    "onOpenFile:*hdd*.raw"
   ],
   "contributes": {
     "launchConfigurations": [

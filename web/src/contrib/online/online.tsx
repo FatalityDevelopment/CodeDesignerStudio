@@ -9,6 +9,7 @@ import { getChannel } from '../../platform/output';
 import { onOnlineLog, type OnlineLogLine } from '../console/consoleService';
 import { EMULATOR_PATCH_URL, RETAIL_GAMES, RETAIL_ROOMS } from './retail';
 import { ONLINE_SERVERS, OnlineServers, showOnlineServers } from './serverStatus';
+import { packSettingsSection } from '../packs/manifest';
 
 export const ONLINE_CHANNEL = 'PS2 Online';
 
@@ -25,7 +26,7 @@ const text = (description: string, order: number, defaultValue = '', path?: 'fol
 
 export function activateOnline(): void {
   registerConfiguration({
-    id: 'ps2Online', title: 'PS2 Online', order: 16, properties: {
+    id: 'ps2Online', title: 'PS2 Online', order: 16, parent: packSettingsSection('ps2'), properties: {
       'ps2Online.dnasCertificates': text('The folder with the DNAS gateway\'s TLS certificates: cert-us.pem / cert-eu.pem / cert-jp.pem, each with its -key.pem, and ca-cert.pem (Code Designer\'s multiplayer server keeps them in CodeDesigner.Ps2.Multiplayer\\Certificates). Without them DNAS does not start.', 1, '', 'folder'),
       'ps2Online.dnasPackets': text('The captured DNAS packets each game\'s signed ticket is taken from, laid out as <region>/packets/<lookup>_<operation> (Code Designer\'s CodeDesigner.Ps2.Multiplayer\\Data). A game whose ticket is not cached or captured fails DNAS.', 2, '', 'folder'),
       'ps2Online.dnasRegion': { type: 'string', default: 'us-gw', enum: ['us-gw', 'eu-gw', 'gai-gw'], order: 3, description: 'Which certificate DNAS presents (us-gw: cert-us, eu-gw: cert-eu, gai-gw: cert-jp), and the packet region searched first for a ticket.' },

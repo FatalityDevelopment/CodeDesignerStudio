@@ -60,15 +60,20 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
   along, since the database knows Nintendo consoles' games by name rather than serial (a DS game's serial is its
   four-letter game code, `AMCE`). The DS pack names `NDS`, which the database does not have games for yet: its
   games show their initials until it does.
-- **`console.compatibility`**: the pack's game compatibility list (a JSON file in the pack), kept by the Game
-  Compatibility page: `{"emulator": "…", "games": {"<serial>": {"status": "nothing|intro|menus|ingame|playable|
-  perfect", "notes", "tested": "YYYY-MM-DD", "version"}}}`.
+- **`console.compatibility`**: the pack's game compatibility list (a JSON file in the pack, `compatibility.json` when
+  not named), kept by the Game Compatibility page: `{"emulator": "…", "games": {"<serial>": {"status": "nothing|intro|
+  menus|ingame|playable|perfect", "notes", "tested": "YYYY-MM-DD", "version", "emulator", "title", "region"}}}`. An
+  entry names its emulator when it is not the file's, and its title and region when the game list does not have it.
 - **`console.firmware`**: what a new workspace asks for. `setting` names a setting holding the usual file (the PS2
   pack uses `ps2Emulator.bios`). Firmware is never downloaded or shipped.
 - **`emulators`**: in order of preference. Where each one is on this machine is set once (Consoles view → Use
   Existing…) and kept in `console.emulatorPaths` (or in `pathSetting`, if given); workspaces start it as
   `${emulator:<id>}`, so a workspace can be shared between machines. `args` take the workspace placeholders:
   `${game}`, `${firmware:<name>}` (`${bios}`, `${nvram}`), `${workspaceDir}` and `${portFile}`.
+- **Settings:** every pack is a section of Settings under Consoles, named after it (`contributes.configuration.title`
+  renames it): a path for each of its emulators that has no `pathSetting` (an entry of `console.emulatorPaths`), then
+  `contributes.configuration.properties`. A feature with settings for one console puts its own section under the
+  console's (`parent: "pack.<id>"`), as PS2 Online does under PlayStation 2.
 - **`contributes.launchConfigurations`** are used until the user writes their own `console.launchConfigurations`.
 - **`contributes.controllers`**: pictures of the console's controllers for Console Setup, each
   `{"device", "image", "width", "height", "buttons": {"<control id>": [x %, y %]}, "sticks": [{"x", "y", "press",

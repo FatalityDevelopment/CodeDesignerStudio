@@ -27,7 +27,7 @@ import { followLiveLabels } from './liveLabels';
 import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, launchProgram, machineCpus, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
 import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
-import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
+import { DISASSEMBLY, FOCUS_ON_BREAK_SETTING, renderDisassembly, revealOnBreak, showDisassembly } from './disassemblyEditor';
 import { ACCESS_TRACE, renderAccessTrace, showAccessTrace } from './accessTraceEditor';
 import { LABEL_MANAGER, renderLabelManager, showLabelManager } from './labelManager';
 import { CHEAT_MANAGER, renderCheatManager, showCheatManager } from './cheatManager';
@@ -99,7 +99,7 @@ function TargetView() {
           <button className="action" title="Memory" onClick={() => showMemory()}><Codicon name="database" /></button>
           <button className="action" title="Controller: press buttons in the game, build Joker codes" onClick={() => showController()}><Codicon name="game" /></button>
           <button className="action" title="Snapshots: save memory and the screen, compare, restore, address history" onClick={() => showSnapshotManager()}><Codicon name="device-camera" /></button>
-          <button className="action" title="Console Setup: controllers, memory cards, accessories, settings" onClick={() => showSetup()}><Codicon name="settings-gear" /></button>
+          <button className="action" title="Console Setup: controllers, memory cards, accessories" onClick={() => showSetup()}><Codicon name="settings-gear" /></button>
           <button className="action" title="Emulator output" onClick={() => getChannel(OUTPUT_CHANNEL).show()}><Codicon name="output" /></button>
           <button className="action" title={s.launched ? 'Stop (Shift+F5)' : 'Disconnect (Shift+F5)'} onClick={() => void executeCommand('console.stop')}>
             <Codicon name={s.launched ? 'debug-stop' : 'debug-disconnect'} />
@@ -204,6 +204,10 @@ export function activateConsole(): void {
       [ARCHIVE_SETTING]: {
         type: 'array', items: { type: 'string' }, default: [], order: 3,
         description: 'Folders the Cheat Archive shows: folders of cheat text files (.txt, .cht, CMP and Code Designer cheat files), each subfolder a database, such as the CheatCodeArchive\'s Database folder.',
+      },
+      [FOCUS_ON_BREAK_SETTING]: {
+        type: 'boolean', default: true, order: 5,
+        description: 'When a breakpoint, watchpoint, exception or Run to Here stops the emulator, bring Disassembly forward at the program counter of the CPU that stopped, following it.',
       },
       [ARTWORK_FOLDERS_SETTING]: {
         type: 'array', default: [], order: 4,
@@ -343,7 +347,7 @@ export function activateConsole(): void {
   registerCommand({ id: 'console.stepOut', title: 'Step Out', category: 'Run', enabled: () => !!paused(), run: step('STEP_KIND_OUT', 'Step Out') });
   registerCommand({ id: 'console.openGame', title: 'Show Game', category: 'Run', run: openGameView });
   registerCommand({
-    id: 'console.setup', title: 'Console Setup (Controllers, Memory Cards, Accessories, Settings)', category: 'Run',
+    id: 'console.setup', title: 'Console Setup (Controllers, Memory Cards, Accessories)', category: 'Run',
     run: arg => showSetup(typeof arg === 'string' ? arg as SetupTab : undefined),
   });
   registerCommand({ id: 'console.newWorkspace', title: 'New Console Workspace…', category: 'Run', run: (id?: unknown) => createWorkspace(typeof id === 'string' ? id : undefined) });
@@ -440,6 +444,7 @@ export function activateConsole(): void {
   });
 
   followConsole();
+  revealOnBreak(() => getSetting<boolean>(FOCUS_ON_BREAK_SETTING) !== false);
   void restoreMemoryDumps();
   followSymbols();
   followLabelSets();

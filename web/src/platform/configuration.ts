@@ -26,6 +26,13 @@ export interface SettingSchema {
   common?: boolean;
   /** A string setting holding a path: the Settings editor adds a Browse… button for a folder or a file. */
   path?: 'folder' | 'file';
+  /** The name the Settings editor shows, instead of one made from the key. */
+  title?: string;
+  /**
+   * Not a setting of its own: one entry of an object setting, shown as its own row ("console.emulatorPaths" →
+   * "px86"). settings.json has only the object, so the row reads and writes that key of it.
+   */
+  storedIn?: { setting: string; key: string };
 }
 
 /** A field of the objects in a list setting: one column of its table in the Settings editor. */
@@ -50,6 +57,10 @@ export interface ConfigurationNode {
   title: string;
   order: number;
   properties: Record<string, SettingSchema>;
+  /** The section it sits under in the table of contents (a console's pack, for the console's settings). */
+  parent?: string;
+  /** Shown under the section's heading. */
+  description?: string;
 }
 
 const nodes = signal<ConfigurationNode[]>([]);
@@ -71,7 +82,7 @@ export function configurationNodes(): ConfigurationNode[] {
 }
 
 export function settingSchema(key: string): SettingSchema | undefined {
-  for (const node of nodes()) { if (key in node.properties) { return node.properties[key]; } }
+  for (const node of nodes()) { if (key in node.properties && !node.properties[key].storedIn) { return node.properties[key]; } }
   return undefined;
 }
 
@@ -186,6 +197,7 @@ export function settingsJsonSchema(): object {
   const properties: Record<string, object> = {};
   for (const node of nodes()) {
     for (const [key, s] of Object.entries(node.properties)) {
+      if (s.storedIn) { continue; }
       properties[key] = {
         type: s.type, default: s.default, description: s.description, enum: s.enum, enumDescriptions: s.enumDescriptions,
         minimum: s.minimum, maximum: s.maximum, items: itemsJsonSchema(s.items),

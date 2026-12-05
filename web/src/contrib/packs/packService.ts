@@ -26,7 +26,6 @@ import {
   activationEvents, configurationFromManifest, consoleFromManifest, globMatches, matchesActivation, type InstalledPack,
 } from './manifest';
 import { confirm } from '../../platform/dialogs';
-import { registerMediaBrowser } from '../../platform/mediaBrowsers';
 import { showFileDialog } from '../../platform/fileDialog';
 import { basename, fs, joinPath } from '../../platform/fileSystem';
 
@@ -109,8 +108,7 @@ function takeBack(id: string): void {
 function apply(pack: InstalledPack, order: number): void {
   const m = pack.manifest;
   const declarations: Disposable[] = [registerConsole(consoleFromManifest(m, file => packUrl(pack.id, file), file => joinPath(pack.dir, file)))];
-  const config = configurationFromManifest(m, 30 + order);
-  if (config) { declarations.push(registerConfiguration(config)); }
+  declarations.push(registerConfiguration(configurationFromManifest(m, 30 + order)));
   if (m.contributes?.launchConfigurations?.length) { declarations.push(registerLaunchConfigurations(m.contributes.launchConfigurations.map(l => ({ ...l, console: m.console.id })))); }
   for (const f of m.contributes?.fileEditors ?? []) {
     declarations.push(registerFileEditor({
@@ -214,8 +212,6 @@ function packApi(a: Applied) {
     editors: { registerType: track(registerEditorType), registerFileEditor: track(registerFileEditor), open: editors.openEditor },
     statusBar: { register: track(registerStatusItem) },
     cheats: { registerFormat: track(registerCheatFormat) },
-    /** Readers of the console's save media (memory cards, hard disk images) for the AI's media tools. */
-    media: { registerBrowser: track(registerMediaBrowser) },
     settings: { get: getSetting, update: updateSetting },
     notifications: { info: notifications.info, warn: notifications.warn, error: notifications.error },
     input: { quickPick: showQuickPick, inputBox: showInputBox, confirm, file: showFileDialog },
