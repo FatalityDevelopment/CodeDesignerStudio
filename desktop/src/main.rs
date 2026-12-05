@@ -176,20 +176,39 @@ fn stop(server: Option<Child>) {
     }
 }
 
+/// The checkout this program was built from (the folder above `desktop/`), wherever the program is now: a build
+/// put elsewhere (`CARGO_TARGET_DIR`, a shortcut's copy) still finds it.
+const BUILT_FROM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+
 /// The Studio checkout: `CODE_DESIGNER_STUDIO_ROOT`, else the nearest folder above this program (or the current
-/// folder) holding `server/src/main.ts`.
+/// folder) holding `server/src/main.ts`, else the checkout it was built from.
 fn studio_root() -> Option<PathBuf> {
     let is_root = |dir: &Path| dir.join("server").join("src").join("main.ts").is_file();
     if let Some(root) = std::env::var_os("CODE_DESIGNER_STUDIO_ROOT").map(PathBuf::from) {
         return is_root(&root).then_some(root);
     }
     let starts = [std::env::current_exe().ok(), std::env::current_dir().ok()];
-    starts.into_iter().flatten().find_map(|start| {
-        start
-            .ancestors()
-            .find(|d| is_root(d))
-            .map(Path::to_path_buf)
-    })
+    starts
+        .into_iter()
+        .flatten()
+        .find_map(|start| {
+            start
+                .ancestors()
+                .find(|d| is_root(d))
+                .map(Path::to_path_buf)
+        })
+        .or_else(|| {
+            let built = PathBuf::from(BUILT_FROM);
+            is_root(&built).then(|| built.canonicalize().map(strip_verbatim).unwrap_or(built))
+        })
+}
+
+/// `canonicalize` gives `\\?\C:\...` on Windows; Node takes the plain form.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    }
 }
 
 /// Starts `node server/src/main.ts --port <port>` without a console window, and waits for it to answer.
@@ -343,6 +362,13 @@ mod tests {
     #[test]
     fn messages_are_escaped() {
         assert!(message_page("<b>&", true).contains("&lt;b&gt;&amp;"));
+    }
+
+    #[test]
+    fn the_checkout_it_was_built_from_is_found() {
+        let root = studio_root().expect("found from the build");
+        assert!(root.join("server").join("src").join("main.ts").is_file());
+        assert!(!root.to_string_lossy().starts_with(r"\\?\"));
     }
 
     #[test]

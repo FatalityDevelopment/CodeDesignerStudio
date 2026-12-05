@@ -263,7 +263,8 @@ cd web; npm run build
 cd desktop; cargo build --release        # target\release\CodeDesignerStudio.exe
 ```
 
-It finds Studio from where it is: inside the checkout (any folder below it), or `CODE_DESIGNER_STUDIO_ROOT`.
+It finds Studio from where it is (inside the checkout, any folder below it), else the checkout it was built from, or
+`CODE_DESIGNER_STUDIO_ROOT` when set.
 `CodeDesignerStudio.exe [--port 5181] [file]` opens a workspace file in it. Browser keys are off, so F5, Ctrl+P
 and the rest reach the workbench; links that open a window go to the default browser. Its browser profile is in
 `%LOCALAPPDATA%\CodeDesignerStudio\WebView2`.
