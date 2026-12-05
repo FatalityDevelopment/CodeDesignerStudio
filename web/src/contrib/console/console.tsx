@@ -24,7 +24,7 @@ import { updateLayout } from '../../workbench/layout';
 import { followSymbols, refreshSymbols } from './symbols';
 import { followLabelSets } from './labelSets';
 import { followLiveLabels } from './liveLabels';
-import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, launchProgram, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
+import { attach, cdp, CdpError, description, followConsole, hasCapability, launch, launchConfigurations, launchProgram, machineCpus, OUTPUT_CHANNEL, paused, refreshModules, status, stop } from './consoleService';
 import { GAME_VIEW, renderGameView } from './gameView';
 import { BreakpointsView, MemoryMapView, ModulesView, promptBreakpoint, RegistersView } from './debugViews';
 import { DISASSEMBLY, renderDisassembly, showDisassembly } from './disassemblyEditor';
@@ -163,7 +163,7 @@ Click: Memory`}>
         })}
       </div>
       <div className="run-section">CPUs</div>
-      {d.cpus.map(c => (
+      {machineCpus(d.cpus).map(c => (
         <div key={c.id} className="run-row" title={`${c.isa}${c.capabilities.length ? `\n${c.capabilities.join(', ')}` : ''}`}>
           <Codicon name="chip" /> <span>{c.name}</span>
           {p?.pcs[c.id] !== undefined && <code className="run-pc">{hex(p.pcs[c.id])}</code>}
