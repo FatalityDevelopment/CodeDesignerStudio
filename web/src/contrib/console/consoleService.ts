@@ -96,6 +96,14 @@ const described = signal<TargetDescription | null>(null);
  * calls answered by `local` instead of the emulator, so every view works on them as on live memory.
  */
 export const virtualTarget = signal<{ cpus: Cpu[]; spaces: MemorySpace[]; local: LocalCdp | null; labelSpaces?: Record<string, string> }>({ cpus: [], spaces: [], local: null });
+/**
+ * The CPUs of the machine itself: `cpus` without the virtual ones memory dumps add. The Run view lists these: dumps
+ * are files, opened in Disassembly and Memory, not part of the console or game running.
+ */
+export function machineCpus(cpus: Cpu[], virtual: Cpu[] = virtualTarget().cpus): Cpu[] {
+  const dumpIds = new Set(virtual.map(c => c.id));
+  return cpus.filter(c => !dumpIds.has(c.id));
+}
 /** Answers a CDP call for a virtual CPU or space, or returns undefined when the call is not for one. */
 export type LocalCdp = (service: string, method: string, request: any) => Promise<unknown> | undefined;
 
