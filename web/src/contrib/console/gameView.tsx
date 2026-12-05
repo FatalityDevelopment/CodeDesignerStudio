@@ -21,6 +21,8 @@ function GameView() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [frame, setFrame] = useState(0);
+  const latestFrame = useRef(0);
+  const [fps, setFps] = useState<number | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
   const [pads, setPads] = useState(0);
@@ -71,10 +73,25 @@ function GameView() {
       if (!image) { image = ctx.createImageData(width, height); images.set(key, image); }
       image.data.set(new Uint8ClampedArray(buffer, HEADER + idLength, width * height * 4));
       ctx.putImageData(image, place?.x ?? 0, place?.y ?? 0);
-      setFrame(header.getUint32(8, true));
+      latestFrame.current = header.getUint32(8, true);
+      setFrame(latestFrame.current);
       setProblem(null);
     };
     return () => ws.close();
+  }, [connected, s.address]);
+
+  // The frame rate: the emulator's frames per second of real time, measured once a second from its frame counter
+  // (the stream may skip frames; the counter does not).
+  useEffect(() => {
+    if (!connected) { setFps(null); return; }
+    let last = { frame: latestFrame.current, time: performance.now() };
+    const timer = setInterval(() => {
+      const now = { frame: latestFrame.current, time: performance.now() };
+      const frames = now.frame - last.frame;
+      setFps(frames >= 0 ? frames * 1000 / (now.time - last.time) : null);
+      last = now;
+    }, 1000);
+    return () => clearInterval(timer);
   }, [connected, s.address]);
 
   /** Sends each port's state when it changed: the keyboard (port 1) and the gamepad for each port. */
@@ -133,6 +150,8 @@ function GameView() {
     <div className="game-view">
       <div className="game-toolbar">
         <span className="game-title">{d ? `${d.system.name}${d.game?.title || d.game?.serial ? ` · ${d.game.title || d.game.serial}` : ''}` : 'Game'}</span>
+        {connected && d?.renderer && <span className="muted" title="How the emulator draws (Ps2Emulator: Renderer and GPU settings)">{d.renderer}</span>}
+        {connected && fps !== null && <span className="muted" title="Frames the emulator ran in the last second">{isPaused ? 'paused' : `${fps.toFixed(fps < 10 ? 1 : 0)} FPS`}</span>}
         <span className="muted">{connected ? `${size ? `${size.width}×${size.height} · ` : ''}frame ${frame}` : s.state}</span>
         {pads > 0 && <span className="muted" title="Gamepads connected: gamepad n plays controller port n"><Codicon name="game" /> {pads}</span>}
         <span className="spacer" />

@@ -118,10 +118,12 @@ export function toolCaption(name: string, input: unknown): string {
     case 'device_list': return 'Looking at what is connected';
     case 'device_storage': return `${String(args.action ?? 'Changing')} ${args.slot ?? ''}${args.path ? `: ${args.path}` : ''}`.replace(/^\w/, c => c.toUpperCase());
     case 'device_expansion': return `Fitting ${args.option ?? ''} in ${args.slot ?? ''}`;
-    case 'media_list': return `Looking in ${args.path ?? ''}${args.inner ? `/${args.inner}` : ''}`;
-    case 'media_extract': return `Copying ${args.inner ?? ''} off ${args.path ?? ''}`;
-    case 'media_import': return `Putting ${args.from ?? 'a save'} on ${args.path ?? ''}`;
-    case 'media_delete': return `Deleting ${args.save ?? ''} from ${args.path ?? ''}`;
+    case 'ps2_card_list': return `Looking in ${args.card ?? 'a memory card'}${args.save ? `/${args.save}` : ''}`;
+    case 'ps2_card_extract': return `Copying ${args.save ?? ''}${args.file ? `/${args.file}` : ''} off ${args.card ?? 'a memory card'}`;
+    case 'ps2_card_import': return `Putting ${args.from ?? 'a save'} on ${args.card ?? 'a memory card'}`;
+    case 'ps2_card_delete': return `Deleting ${args.save ?? ''} from ${args.card ?? 'a memory card'}`;
+    case 'ps2_hdd_list': return `Looking in ${args.disk ?? 'a hard disk'}${args.path ? `/${args.path}` : ''}`;
+    case 'ps2_hdd_extract': return `Copying ${args.path ?? ''} off ${args.disk ?? 'a hard disk'}`;
     default: return tool.replace(/^(ps2|ui)_/, '').replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase());
   }
 }

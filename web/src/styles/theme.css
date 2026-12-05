@@ -108,7 +108,17 @@
   --vscode-scrollbarSlider-background: #79797966;
   --vscode-scrollbarSlider-hoverBackground: #646464b3;
   --vscode-sash-hoverBorder: #0078d4;
+
+  /* The debug toolbar's icon colours (VS Code's debugIcon.*): Stop's hollow square reads as Stop because it is red. */
+  --vscode-debugIcon-stopForeground: #f48771;
+  --vscode-debugIcon-disconnectForeground: #f48771;
 }
+
+/* As VS Code's debug toolbar: Stop and Disconnect in their colour wherever they stand for ending a run or capture
+   (not the chat's Stop, which VS Code draws plain). */
+.codicon-debug-stop { color: var(--vscode-debugIcon-stopForeground); }
+.codicon-debug-disconnect { color: var(--vscode-debugIcon-disconnectForeground); }
+.chat-send .codicon-debug-stop, button:disabled > .codicon-debug-stop { color: inherit; }
 
 html, body, #root { height: 100%; margin: 0; overflow: hidden; }
 

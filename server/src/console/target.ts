@@ -257,6 +257,12 @@ class Target {
     return call(this.json[service], method, request, timeoutMs);
   }
 
+  /** A unary call on the connected target, with bytes as buffers. */
+  callBinary(service: ServiceName, method: string, request: unknown, timeoutMs = 30_000): Promise<unknown> {
+    if (!this.binary) { return Promise.reject(new Error('No emulator is connected.')); }
+    return call(this.binary[service], method, request, timeoutMs);
+  }
+
   /**
    * A server stream read to its end (Trace.Records): its messages, bytes as base64, at most `limit` (the stream is
    * cancelled there).

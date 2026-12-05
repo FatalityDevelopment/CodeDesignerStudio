@@ -4775,7 +4775,7 @@ function asciiz(b, at, len) {
   }
   return s.trim();
 }
-function parseIconSys(bytes, titleOf2) {
+function parseIconSys(bytes, titleOf) {
   if (bytes.length < ICON_SYS_SIZE) {
     throw new IconError(`icon.sys is too short (${bytes.length} bytes).`);
   }
@@ -4788,7 +4788,7 @@ function parseIconSys(bytes, titleOf2) {
   const rgbU = (at) => [u328(at) & 255, u328(at + 4) & 255, u328(at + 8) & 255];
   const rgbF = (at) => [f32(at), f32(at + 4), f32(at + 8)];
   return {
-    title: titleOf2(bytes) ?? "",
+    title: titleOf(bytes) ?? "",
     backgroundAlpha: u328(12),
     background: [rgbU(16), rgbU(32), rgbU(48), rgbU(64)],
     lightDirections: [rgbF(80), rgbF(96), rgbF(112)],
@@ -7175,7 +7175,7 @@ function memoryCardEditor(api) {
       return !q || s.name.toLowerCase().includes(q) || (icons.get(s.name)?.sys?.title ?? "").toLowerCase().includes(q);
     });
     const current = saves.find((s) => s.name === selected) ?? shown[0];
-    const titleOf2 = (s) => icons.get(s.name)?.sys?.title || s.name;
+    const titleOf = (s) => icons.get(s.name)?.sys?.title || s.name;
     const change = async (work) => {
       setBusy(true);
       const held = insertedIn(path);
@@ -7216,12 +7216,12 @@ function memoryCardEditor(api) {
             return;
           }
           await api.files.write(target, card.exportPsu(save.name));
-          api.notifications.info(`Exported ${titleOf2(save)} to ${target}.`);
+          api.notifications.info(`Exported ${titleOf(save)} to ${target}.`);
         })().catch((err) => api.notifications.error(err.message));
         return;
       }
       void (async () => {
-        if (!await api.input.confirm(`Delete ${titleOf2(save)} from this card?`, save.name, "Delete")) {
+        if (!await api.input.confirm(`Delete ${titleOf(save)} from this card?`, save.name, "Delete")) {
           return;
         }
         await change(async (target) => {
@@ -7404,161 +7404,6 @@ function memoryCardEditor(api) {
   return (input) => h(CardView, { path: input.resource });
 }
 
-// ../packs/ps2/src/media.ts
-var HEADER_FOLDER = "#header";
-var ascii2 = (b) => String.fromCharCode(...b);
-var baseName = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-function titleOf(card, save) {
-  try {
-    return iconSysTitle(card.readFile(save, "icon.sys"));
-  } catch {
-    return void 0;
-  }
-}
-function cardListing(card, name2, inner) {
-  const saves = card.saves();
-  if (!inner.length) {
-    const { total, free } = card.space();
-    return {
-      title: name2,
-      entries: saves.map((s) => ({ name: s.name, kind: "save", size: s.sizeOnCard, modified: s.modified, detail: titleOf(card, s.name) })),
-      notes: [`${card.kind === "folder" ? "folder card" : "card image"}`, `${Math.round(free / 1024)} KB free of ${Math.round(total / 1024)} KB`, ...card.notes()]
-    };
-  }
-  const save = saves.find((s) => s.name.toLowerCase() === inner[0].toLowerCase());
-  if (!save) {
-    throw new Error(`There is no save ${inner[0]} on ${name2}.`);
-  }
-  if (inner.length > 1) {
-    throw new Error(`${inner.slice(1).join("/")} is a file, not a folder: read it instead.`);
-  }
-  return {
-    title: `${name2}/${save.name}`,
-    entries: save.files.map((f) => ({ name: f.name, kind: "file", size: f.size, modified: f.modified })),
-    notes: [titleOf(card, save.name) ?? "no icon.sys"]
-  };
-}
-function cardRead(card, inner) {
-  const save = card.saves().find((s) => s.name.toLowerCase() === (inner[0] ?? "").toLowerCase());
-  if (!save) {
-    throw new Error(inner.length ? `There is no save ${inner[0]}.` : "Which save? Give its name (and a file in it, or none for the whole save as a .psu).");
-  }
-  if (inner.length === 1) {
-    return { bytes: card.exportPsu(save.name), name: `${save.name}.psu` };
-  }
-  const file = save.files.find((f) => f.name.toLowerCase() === inner[1].toLowerCase());
-  if (!file) {
-    throw new Error(`${save.name} has no file ${inner[1]}.`);
-  }
-  return { bytes: card.readFile(save.name, file.name), name: file.name };
-}
-function mediaBrowsers(api) {
-  const files = { read: api.files.read, write: api.files.write, list: api.files.list, mkdir: api.files.mkdir, delete: api.files.delete };
-  const openCard = async (path) => (await api.files.stat(path)).type === "directory" ? FolderCard.open(path, files) : new ImageCard(new MemoryCard(await api.files.read(path)), path, files);
-  const memoryCard = {
-    id: "ps2.memoryCard",
-    name: "PS2 memory card (.ps2 image or folder card)",
-    async accepts(path, type) {
-      if (type === "file") {
-        return ascii2((await api.files.readRange(path, 0, MAGIC.length)).subarray(0, MAGIC.length)) === MAGIC;
-      }
-      const children = await api.files.list(path);
-      return children.some((c) => c.name.startsWith("_pcsx2_") || c.type === "directory" && /^B[AEI][A-Z]{2}[-P]?\d/.test(c.name));
-    },
-    async list(path, inner) {
-      return cardListing(await openCard(path), baseName(path), inner);
-    },
-    async read(path, inner) {
-      return cardRead(await openCard(path), inner);
-    },
-    async importSave(path, bytes, options) {
-      return (await openCard(path)).importSave(await readSave(bytes), options);
-    },
-    async deleteSave(path, save) {
-      await (await openCard(path)).deleteSave(save);
-    },
-    open(path) {
-      api.editors.open({ typeId: MEMORY_CARD_EDITOR, resource: path, title: baseName(path), icon: "save", description: path });
-    }
-  };
-  const openDisk = async (path) => {
-    const { size: size3 } = await api.files.stat(path);
-    return HddImage.open(cachedReader(size3, (o, l) => api.files.readRange(path, o, l)));
-  };
-  const pfsOf = async (hdd, id) => {
-    const partition = hdd.partition(id);
-    return { partition, pfs: await hdd.pfs(partition) };
-  };
-  const hardDisk = {
-    id: "ps2.hdd",
-    name: "PS2 hard disk image (APA partitions, PFS files)",
-    async accepts(path, type) {
-      if (type !== "file") {
-        return false;
-      }
-      try {
-        await openDisk(path);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    async list(path, inner) {
-      const hdd = await openDisk(path);
-      if (!inner.length) {
-        const entries2 = [];
-        for (const p of hdd.partitions) {
-          const header = await hdd.headerFiles(p).catch(() => []);
-          const sysFile = header.find((f) => f.name === "icon.sys");
-          const sys = sysFile ? parsePs2xIconSys(await hdd.readHeaderFile(p, sysFile), { normal: "list.ico", delete: "del.ico" }) : void 0;
-          const pfs2 = await hdd.pfs(p).catch(() => null);
-          entries2.push({ name: p.id, kind: "partition", size: p.length * 512, modified: p.created, detail: [sys?.title, pfs2 ? "PFS" : "no file system", `type 0x${p.type.toString(16)}`].filter(Boolean).join(", ") });
-        }
-        return { title: baseName(path), entries: entries2, notes: [`${hdd.partitions.length} partitions`] };
-      }
-      const [id, ...rest] = inner;
-      const { pfs, partition } = await pfsOf(hdd, id);
-      if (rest[0] === HEADER_FOLDER) {
-        const header = await hdd.headerFiles(partition);
-        return { title: `${partition.id}/${HEADER_FOLDER}`, entries: header.map((f) => ({ name: f.name, kind: "file", size: f.size })) };
-      }
-      const entries = [];
-      if (!rest.length && (await hdd.headerFiles(partition)).length) {
-        entries.push({ name: HEADER_FOLDER, kind: "folder", detail: "the partition's attribute-area files (system.cnf, icon.sys, list.ico...)" });
-      }
-      if (pfs) {
-        for (const e of await pfs.list(rest)) {
-          entries.push({ name: e.name, kind: e.directory ? "folder" : "file", size: e.directory ? void 0 : e.size, modified: e.modified });
-        }
-      }
-      return { title: [partition.id, ...rest].join("/"), entries, notes: pfs ? void 0 : ["no PFS file system"] };
-    },
-    async read(path, inner) {
-      const hdd = await openDisk(path);
-      const [id, ...rest] = inner;
-      if (!id || !rest.length) {
-        throw new Error("Which file? Give the partition and the file's path in it.");
-      }
-      const { pfs, partition } = await pfsOf(hdd, id);
-      if (rest[0] === HEADER_FOLDER) {
-        const file = (await hdd.headerFiles(partition)).find((f) => f.name.toLowerCase() === (rest[1] ?? "").toLowerCase());
-        if (!file) {
-          throw new Error(`${partition.id} has no header file ${rest[1] ?? ""}.`);
-        }
-        return { bytes: await hdd.readHeaderFile(partition, file), name: file.name };
-      }
-      if (!pfs) {
-        throw new Error(`${partition.id} has no PFS file system.`);
-      }
-      return { bytes: await pfs.read(rest), name: rest[rest.length - 1] };
-    },
-    open(path) {
-      api.editors.open({ typeId: HDD_EDITOR, resource: path, title: baseName(path), icon: "server", description: path });
-    }
-  };
-  return [memoryCard, hardDisk];
-}
-
 // ../packs/ps2/src/main.ts
 async function activate(api) {
   const style = document.createElement("link");
@@ -7570,9 +7415,6 @@ async function activate(api) {
   api.editors.registerType({ typeId: HDD_EDITOR, render: hddEditor(api) });
   for (const format of PS2_CHEAT_FORMATS) {
     api.cheats.registerFormat(format);
-  }
-  for (const browser of mediaBrowsers(api)) {
-    api.media.registerBrowser(browser);
   }
   try {
     await followIopModules(api);

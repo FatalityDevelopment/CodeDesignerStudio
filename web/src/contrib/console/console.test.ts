@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromBase64, valueHex, type InputPort, type Region } from './cdp';
-import { addressDigits, asciiOf, changedRegisters, parseAddress, typeNibble } from './debugModel';
+import { addressDigits, asciiOf, changedRegisters, codeAddressProblem, parseAddress, typeNibble } from './debugModel';
 import { registerBytes } from './debugViews';
 import { bindingsFor, controlValues, defaultBindings, gamepadInputName, keyName, rebind, unbind } from './inputMap';
 import { regionAt } from './memoryEditor';
@@ -53,6 +53,22 @@ describe('register values', () => {
 
 
 describe('debugger helpers', () => {
+  it('refuse to send a CPU where nothing is (a DS Go To past its buses hung the emulator)', () => {
+    const arm9 = { name: 'ARM9', address_bits: 32 };
+    const region = (start: number, length: number, children: Region[] = []): Region => ({ id: `r${start}`, name: 'r', start, length, kind: '', description: '', view: '', children, io_registers: [] });
+    const bus = { name: 'ARM9 bus', base: 0, size: 2 ** 32, regions: [region(0x0200_0000, 0x40_0000), region(0xFFFF_0000, 0x8000)] };
+    expect(codeAddressProblem(arm9, bus, 0x0200_1000)).toBeNull();
+    expect(codeAddressProblem(arm9, bus, 0xFFFF_0004)).toBeNull();
+    expect(codeAddressProblem(arm9, bus, 0x0900_0000)).toMatch(/Nothing is mapped at 0x9000000/);
+    expect(codeAddressProblem(arm9, bus, 0x1_0000_0000)).toMatch(/past the ARM9's 32-bit addresses/);
+    expect(codeAddressProblem(arm9, bus, Number.MAX_SAFE_INTEGER + 2)).toMatch(/not an address/);
+    // A space that describes no regions (a memory dump) only checks its bounds.
+    const dump = { name: 'Dump', base: 0, size: 0x200_0000, regions: [] };
+    expect(codeAddressProblem({ name: 'EE', address_bits: 32 }, dump, 0x10_0000)).toBeNull();
+    expect(codeAddressProblem({ name: 'EE', address_bits: 32 }, dump, 0x200_0000)).toMatch(/outside Dump/);
+    expect(codeAddressProblem(arm9, undefined, 0x1234)).toBeNull();
+  });
+
   it('read typed addresses as hex, or decimal after #', () => {
     expect(parseAddress('0x00100000')).toBe(0x100000);
     expect(parseAddress('1fc0_0000')).toBe(0x1fc00000);

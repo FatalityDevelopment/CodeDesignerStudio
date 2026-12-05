@@ -63,5 +63,14 @@ describe('disassembly search', () => {
     expect(searchRange(d, 'ee', 0x123456)).toEqual({ start: 0, length: 0x2000000, name: 'EE RAM' });
     expect(searchRange(d, 'ee', 0x10000010)).toBeUndefined();
     expect(searchRange(d, 'iop-ram', 0x1000)).toEqual({ start: 0, length: 0x200000, name: 'IOP RAM' });
+    // A bus that says what its regions are, not what they mirror (the DS's): RAM and ROM, not I/O.
+    const ds = { spaces: [{ id: 'arm9', name: 'ARM9', kind: 'SPACE_KIND_CPU_BUS', size: 2 ** 32, base: 0, regions: [
+      { ...region('Main RAM', 0x2000000, 0x1000000, false), kind: 'REGION_KIND_RAM' },
+      { ...region('I/O registers', 0x4000000, 0x1000000, false), kind: 'REGION_KIND_IO' },
+      { ...region('ARM9 BIOS', 0xFFFF0000, 0x10000, false), kind: 'REGION_KIND_ROM' },
+    ] }] } as unknown as TargetDescription;
+    expect(searchRange(ds, 'arm9', 0x2001234)).toEqual({ start: 0x2000000, length: 0x1000000, name: 'Main RAM' });
+    expect(searchRange(ds, 'arm9', 0x4000208)).toBeUndefined();
+    expect(searchRange(ds, 'arm9', 0xFFFF0000)).toEqual({ start: 0xFFFF0000, length: 0x10000, name: 'ARM9 BIOS' });
   });
 });

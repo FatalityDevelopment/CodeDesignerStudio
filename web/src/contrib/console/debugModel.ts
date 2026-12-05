@@ -5,7 +5,7 @@
 import { signal } from '../../base/signals';
 import { error as showError } from '../../platform/notifications';
 import { CdpError, cdp, description, status } from './consoleService';
-import type { Breakpoint, Cpu, Value } from './cdp';
+import type { Breakpoint, Cpu, MemorySpace, Region, Value } from './cdp';
 
 export const breakpoints = signal<Breakpoint[]>([]);
 
@@ -77,6 +77,34 @@ export function parseAddress(text: string): number | null {
   if (/^#\d+$/.test(t)) { return Number(t.slice(1)); }
   const hexText = t.replace(/^0x/i, '');
   return /^[0-9a-f]+$/i.test(hexText) && hexText.length <= 16 ? parseInt(hexText, 16) : null;
+}
+
+/** The innermost region holding an address, if any. */
+export function regionAt(regions: Region[], address: number): Region | undefined {
+  for (const r of regions) {
+    if (address >= r.start && address < r.start + r.length) { return regionAt(r.children, address) ?? r; }
+  }
+  return undefined;
+}
+
+/**
+ * Why a CPU should not be sent to an address (Go To, Set PC, a branch target), or null when it may. An address past
+ * the CPU's address bits, outside its code space, or where the space maps nothing is refused here: some emulators
+ * hang reading such an address (the DS's unmapped buses), and nothing useful is there.
+ */
+export function codeAddressProblem(cpu: Pick<Cpu, 'name' | 'address_bits'>, space: Pick<MemorySpace, 'name' | 'base' | 'size' | 'regions'> | undefined, address: number): string | null {
+  const hex = (n: number) => `0x${n.toString(16).toUpperCase()}`;
+  if (!Number.isSafeInteger(address) || address < 0) { return 'That is not an address.'; }
+  const bits = Math.min(cpu.address_bits || 64, 53);
+  if (bits < 53 && address >= 2 ** bits) { return `${hex(address)} is past the ${cpu.name}'s ${cpu.address_bits}-bit addresses.`; }
+  if (!space) { return null; }
+  if (space.size > 0 && (address < space.base || address >= space.base + space.size)) {
+    return `${hex(address)} is outside ${space.name} (${hex(space.base)} to ${hex(space.base + space.size - 1)}).`;
+  }
+  if (space.regions.length && !regionAt(space.regions, address)) {
+    return `Nothing is mapped at ${hex(address)} in ${space.name}.`;
+  }
+  return null;
 }
 
 /** Hex digits for an address in a space of this size. */

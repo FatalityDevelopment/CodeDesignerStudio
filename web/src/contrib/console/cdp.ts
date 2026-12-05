@@ -113,6 +113,8 @@ export interface TargetDescription {
   settings_schema_json: string;
   extensions: string[];
   revision: number;
+  /** How the emulator draws ("GPU · NVIDIA GeForce GTX 1050 Ti", "CPU"); empty or missing if it does not say. */
+  renderer?: string;
 }
 
 export interface AddressRange { space: string; address: number; length: number }
