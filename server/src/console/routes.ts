@@ -7,6 +7,8 @@
 //   POST /api/console/stop          stop the launched emulator (after it saves its media), or detach
 //   POST /api/console/call          {service, method, request}: one CDP call (or one on an extension service, as
 //                                   Network); bytes are base64 both ways
+//   POST /api/console/read          {space, address, length}: a large range of memory as raw bytes
+//                                   (application/octet-stream), read in parallel chunks (bulkRead.ts)
 //   POST /api/console/collect       {service, method, request, limit?}: a server stream read to its end, as
 //                                   {items: [...]}
 //   POST /api/console/cds           {program, mode: check|compile, source, dir?, labels?}: CDS compiled by the
@@ -21,6 +23,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebSocket } from 'ws';
+import { bulkRead, type ChunkReply } from './bulkRead.ts';
 import { runCds } from './cds.ts';
 import { runDisasm } from './disasm.ts';
 import { describeError, SERVICES, statusCode, target, type ServiceName } from './target.ts';
@@ -91,6 +94,24 @@ export async function handleConsoleRoutes(req: IncomingMessage, res: ServerRespo
           json(res, 200, await target.call(service, b.method, b.request ?? {}));
         } catch (error) {
           json(res, httpStatus(statusCode(error)), { error: describeError(error), code: statusCode(error) });
+        }
+        return true;
+      }
+      case 'POST /api/console/read': {
+        const b = await readJson(req);
+        const space = b.space;
+        const address = Number(b.address);
+        const length = Number(b.length);
+        if (typeof space !== 'string' || !space) { json(res, 400, { error: 'Name the memory space.' }); return true; }
+        try {
+          const data = await bulkRead(
+            (at, size) => target.callBinary('Memory', 'Read', { range: { space, address: at, length: size } }) as Promise<ChunkReply>,
+            address, length);
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+          res.end(data);
+        } catch (error) {
+          const code = error instanceof RangeError ? 3 : statusCode(error);
+          json(res, httpStatus(code), { error: describeError(error), code });
         }
         return true;
       }

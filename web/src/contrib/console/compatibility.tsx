@@ -1,10 +1,12 @@
-// Game Compatibility: every game a console pack lists, with its box cover, and how well our emulator runs it, as we
-// test it (our own list, not PCSX2's). Each game has a status, notes, and when and with which emulator version it was
-// last tested. The list is a JSON file in the console's pack (console.json "compatibility"), so it ships with the
-// pack and is shared through its repository:
+// Game Compatibility, per console: every game the console's pack lists (and any tested or added here), with its box
+// cover, and how well our emulators run it, as we test it (our own list, not PCSX2's). Each game has a status, notes,
+// and when, with which emulator and which version it was last tested. Each console's list is a JSON file in its pack
+// (console.json "compatibility", compatibility.json when it names none), so it ships with the pack and is shared
+// through its repository. Games the pack does not list keep their title (and region) in the file:
 //
 //   { "emulator": "Ps2Emulator", "games": { "SCUS-97275": { "status": "playable", "notes": "…",
-//     "tested": "2026-12-01", "version": "0.1.0" } } }
+//     "tested": "2026-12-01", "emulator": "Ps2Emulator", "version": "0.1.0" },
+//     "AMCE": { "status": "ingame", "title": "Mario Kart DS", "region": "USA", … } } }
 
 import { useEffect, useMemo, useState } from 'react';
 import { Codicon } from '../../base/Codicon';
@@ -13,6 +15,7 @@ import { consoleInfo, consoles } from '../../platform/consoles';
 import { fs } from '../../platform/fileSystem';
 import { gameList, normalizeSerial, type GameEntry } from '../../platform/gameInfo';
 import { error as showError, info } from '../../platform/notifications';
+import { showInputBox } from '../../platform/quickInput';
 import * as editors from '../../workbench/editorService';
 import { showCheatArchive } from './cheatArchive';
 import { description, status } from './consoleService';
@@ -31,7 +34,13 @@ export const STATUSES = [
 ] as const;
 export type Status = typeof STATUSES[number]['id'];
 
-export interface CompatEntry { status: Status; notes?: string; tested?: string; version?: string }
+export interface CompatEntry {
+  status: Status; notes?: string; tested?: string; version?: string;
+  /** The emulator it was tested with, when not the file's. */
+  emulator?: string;
+  /** For a game the pack's game list does not have: its name and region. */
+  title?: string; region?: string;
+}
 export interface CompatFile { emulator?: string; games: Record<string, CompatEntry> }
 
 const isStatus = (s: unknown): s is Status => STATUSES.some(x => x.id === s);
@@ -40,13 +49,13 @@ const isStatus = (s: unknown): s is Status => STATUSES.some(x => x.id === s);
 export function parseCompat(text: string): CompatFile {
   const data = JSON.parse(text) as { emulator?: unknown; games?: Record<string, Partial<CompatEntry>> };
   const games: Record<string, CompatEntry> = {};
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
   for (const [serial, e] of Object.entries(data.games ?? {})) {
     if (!e || !isStatus(e.status)) { continue; }
+    const fields = { notes: str(e.notes), tested: str(e.tested), emulator: str(e.emulator), version: str(e.version), title: str(e.title), region: str(e.region) };
     games[normalizeSerial(serial)] = {
       status: e.status,
-      ...(typeof e.notes === 'string' && e.notes ? { notes: e.notes } : {}),
-      ...(typeof e.tested === 'string' ? { tested: e.tested } : {}),
-      ...(typeof e.version === 'string' ? { version: e.version } : {}),
+      ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
     };
   }
   return { emulator: typeof data.emulator === 'string' ? data.emulator : undefined, games };
@@ -60,6 +69,24 @@ export function serializeCompat(file: CompatFile): string {
 
 const chosenConsole = signal<string>('');
 
+/**
+ * The games a console's page lists: the pack's game list, then the games its compatibility file has that the list
+ * does not (by the title kept with them), then the game running now if neither has it. Undefined while the pack's
+ * list loads.
+ */
+export function compatGames(listed: GameEntry[] | undefined, file: CompatFile | null, running?: GameEntry): GameEntry[] | undefined {
+  if (!listed) { return undefined; }
+  const keys = new Set(listed.map(g => normalizeSerial(g.serial)));
+  const extra: GameEntry[] = [];
+  for (const [serial, e] of Object.entries(file?.games ?? {})) {
+    if (keys.has(serial)) { continue; }
+    keys.add(serial);
+    extra.push({ serial, title: e.title ?? serial, ...(e.region ? { region: e.region } : {}) });
+  }
+  if (running && !keys.has(normalizeSerial(running.serial))) { extra.push(running); }
+  return extra.length ? [...listed, ...extra] : listed;
+}
+
 export function showCompatibility(consoleId?: string): void {
   if (consoleId) { chosenConsole.set(consoleId); }
   editors.openEditor({ typeId: COMPATIBILITY, resource: 'console-compatibility', title: 'Game Compatibility', icon: 'checklist' });
@@ -72,11 +99,12 @@ function StatusPill({ value }: { value?: Status }) {
 
 function Compatibility() {
   const running = status().state === 'connected' ? description() : undefined;
-  const withLists = consoles().filter(c => c.gameList);
-  const consoleId = (chosenConsole() && withLists.some(c => c.id === chosenConsole()) ? chosenConsole() : undefined)
-    ?? (running && withLists.some(c => c.id === running.system.id) ? running.system.id : withLists[0]?.id);
+  const all = consoles();
+  const consoleId = (chosenConsole() && all.some(c => c.id === chosenConsole()) ? chosenConsole() : undefined)
+    ?? (running && all.some(c => c.id === running.system.id) ? running.system.id : (all.find(c => c.gameList) ?? all[0])?.id);
   const info_ = consoleId ? consoleInfo(consoleId) : undefined;
-  const games = consoleId ? gameList(consoleId) : undefined;
+  // A console whose pack lists no games starts empty: its games are the ones tested or added here.
+  const listed = consoleId ? (info_?.gameList ? gameList(consoleId) : []) : undefined;
   const [file, setFile] = useState<CompatFile | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -85,18 +113,28 @@ function Compatibility() {
   const [selected, setSelected] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
 
-  const load = async () => {
+  // Loads this console's list; `current()` turns false once another console is shown, so a slow answer for the one
+  // shown before (the page opens on one, then the running console's description arrives) never replaces it.
+  const load = async (current: () => boolean) => {
     if (!info_?.compatibility) { setFile({ games: {} }); return; }
     try {
       const res = await fetch(info_.compatibility.url, { cache: 'no-store' });
-      setFile(res.ok ? parseCompat(await res.text()) : { games: {} });
+      const next = res.ok ? parseCompat(await res.text()) : { games: {} };
+      if (!current()) { return; }
+      setFile(next);
       setProblem(null);
     } catch (err) {
+      if (!current()) { return; }
       setProblem(`The compatibility list did not load: ${(err as Error).message}`);
       setFile({ games: {} });
     }
   };
-  useEffect(() => { setFile(null); void load(); }, [consoleId]);
+  useEffect(() => {
+    let current = true;
+    setFile(null);
+    void load(() => current);
+    return () => { current = false; };
+  }, [consoleId]);
 
   const save = async (next: CompatFile) => {
     setFile(next);
@@ -106,7 +144,12 @@ function Compatibility() {
     } catch (err) { showError(`Saving the compatibility list: ${(err as Error).message}`); }
   };
 
-  const runningSerial = running?.system.id === consoleId && running?.game?.serial ? normalizeSerial(running.game.serial) : undefined;
+  const runningGame: GameEntry | undefined = running?.system.id === consoleId && running?.game && (running.game.serial || running.game.title)
+    ? { serial: running.game.serial || running.game.title, title: running.game.title || running.game.serial, ...(running.game.region ? { region: running.game.region } : {}) }
+    : undefined;
+  const runningSerial = runningGame ? normalizeSerial(runningGame.serial) : undefined;
+  const games = useMemo(() => compatGames(listed, file, runningGame), [listed, file, runningGame?.serial, runningGame?.title]);
+  const listedKeys = useMemo(() => new Set((listed ?? []).map(g => normalizeSerial(g.serial))), [listed]);
   const regions = useMemo(() => [...new Set((games ?? []).map(g => g.region).filter((r): r is string => !!r))].sort(), [games]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -134,21 +177,41 @@ function Compatibility() {
     return c;
   }, [file]);
 
-  const setEntry = (serial: string, change: Partial<CompatEntry> | null) => {
+  const setEntry = (serial: string, change: Partial<CompatEntry> | null, game?: GameEntry) => {
     if (!file) { return; }
     const games_ = { ...file.games };
     if (change === null) { delete games_[serial]; }
     else {
+      // A game the pack does not list keeps its name here, or the page would only know its serial.
+      const named = !listedKeys.has(serial) && game ? { title: game.title, ...(game.region ? { region: game.region } : {}) } : {};
       const base = games_[serial] ?? { status: 'nothing' as Status };
-      games_[serial] = { ...base, ...change };
+      games_[serial] = { ...base, ...named, ...change };
       if (!games_[serial].notes) { delete games_[serial].notes; }
     }
-    void save({ ...file, emulator: file.emulator ?? status().hello?.emulator_name, games: games_ });
+    const emulator = file.emulator ?? (running?.system.id === consoleId ? status().hello?.emulator_name : undefined);
+    // An entry names its emulator only when it is not the file's.
+    if (change !== null && games_[serial].emulator === emulator) { delete games_[serial].emulator; }
+    void save({ ...file, emulator, games: games_ });
   };
-  const testedNow = (): Partial<CompatEntry> => ({
-    tested: new Date().toISOString().slice(0, 10),
-    ...(status().state === 'connected' && status().hello?.emulator_version ? { version: status().hello!.emulator_version } : {}),
-  });
+  // Today, and the emulator running this console now (its name too, when the file is another's).
+  const testedNow = (): Partial<CompatEntry> => {
+    const hello = status().state === 'connected' && running?.system.id === consoleId ? status().hello : undefined;
+    return {
+      tested: new Date().toISOString().slice(0, 10),
+      ...(hello?.emulator_version ? { version: hello.emulator_version } : {}),
+      ...(hello?.emulator_name && hello.emulator_name !== file?.emulator ? { emulator: hello.emulator_name } : {}),
+    };
+  };
+  const addGame = async () => {
+    if (!file || !consoleId) { return; }
+    const title = (await showInputBox({ title: `Add a ${info_?.name ?? 'console'} game: its title`, placeholder: 'Mario Kart DS' }))?.trim();
+    if (!title) { return; }
+    const code = (await showInputBox({ title: `${title}: its serial or game code (optional; empty uses the title)`, placeholder: 'SLUS-21693, AMCE…' }))?.trim();
+    const key = normalizeSerial(code || title);
+    if (file.games[key] || listedKeys.has(key)) { setSelected(key); info(`${title} is already listed.`); return; }
+    setEntry(key, { status: 'nothing', ...testedNow() }, { serial: key, title });
+    setSelected(key);
+  };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') { return; }
@@ -157,8 +220,8 @@ function Compatibility() {
     if (next) { setSelected(normalizeSerial(next.serial)); e.preventDefault(); }
   };
 
-  if (!withLists.length) {
-    return <div className="editor-message">No console pack lists its games. A pack names its game list in console.json ("console.gameList").</div>;
+  if (!all.length) {
+    return <div className="editor-message">No console pack is installed. Install or enable one in the Consoles view.</div>;
   }
   const total = games?.length ?? 0;
   const tested = Object.keys(file?.games ?? {}).length;
@@ -166,11 +229,12 @@ function Compatibility() {
     <div className="compat" onKeyDown={onKeyDown}>
       <div className="compat-header">
         <h1>Game Compatibility</h1>
-        {withLists.length > 1 && (
-          <select className="select" value={consoleId} onChange={e => { chosenConsole.set(e.target.value); setSelected(null); }}>
-            {withLists.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+        {all.length > 1 && (
+          <select className="select" value={consoleId} aria-label="Console" onChange={e => { chosenConsole.set(e.target.value); setSelected(null); setQuery(''); setRegion(''); setStatusFilter(''); }}>
+            {all.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         )}
+        <button className="button secondary" disabled={!file} title="Add a game this console's pack does not list" onClick={() => void addGame()}><Codicon name="add" /> Add Game…</button>
         <span className="muted">{games ? `${tested} of ${total.toLocaleString()} games tested${file?.emulator ? ` with ${file.emulator}` : ''}` : 'Loading the game list…'}</span>
       </div>
       <div className="compat-stats" role="tablist">
@@ -209,7 +273,7 @@ function Compatibility() {
               );
             }} />
           )}
-          {games && !shown.length && <p className="muted compat-none">No games match.</p>}
+          {games && !shown.length && <p className="muted compat-none">{games.length ? 'No games match.' : `No ${info_?.name ?? ''} games yet: its pack lists none. Start one, or Add Game…`}</p>}
         </div>
         {current && (
           <div className="compat-detail">
@@ -226,7 +290,7 @@ function Compatibility() {
                 {STATUSES.map(s => (
                   <button key={s.id} role="radio" aria-checked={entry?.status === s.id} title={s.hint}
                     className={`compat-choice ${s.id}${entry?.status === s.id ? ' active' : ''}`}
-                    onClick={() => setEntry(currentKey, { status: s.id, ...testedNow() })}>
+                    onClick={() => setEntry(currentKey, { status: s.id, ...testedNow() }, current)}>
                     <span className={`compat-dot ${s.id}`} />{s.name}
                   </button>
                 ))}
@@ -237,7 +301,7 @@ function Compatibility() {
                 onChange={e => setNotes(e.target.value)} onBlur={() => { if (entry && notes !== (entry.notes ?? '')) { setEntry(currentKey, { notes: notes.trim() }); } }} />
               {entry && (
                 <div className="muted compat-tested">
-                  {entry.tested ? `Tested ${entry.tested}` : 'Tested'}{entry.version ? ` with ${file?.emulator ?? 'the emulator'} ${entry.version}` : ''}
+                  {entry.tested ? `Tested ${entry.tested}` : 'Tested'}{entry.emulator || entry.version ? ` with ${entry.emulator ?? file?.emulator ?? 'the emulator'}${entry.version ? ` ${entry.version}` : ''}` : ''}
                 </div>
               )}
               <div className="account-buttons">

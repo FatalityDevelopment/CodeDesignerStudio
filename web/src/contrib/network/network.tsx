@@ -7,10 +7,11 @@ import { registerEditorType, registerMenuItem } from '../../platform/contributio
 import { status as targetStatus } from '../console/consoleService';
 import { PORTS_SETTING, packets, redissect, refreshStatus } from './capture';
 import { PACKET_VIEWER, PacketViewer, showPacketViewer } from './packetViewer';
+import { packSettingsSection } from '../packs/manifest';
 
 export function activateNetwork(): void {
   registerConfiguration({
-    id: 'network', title: 'Network', order: 15, properties: {
+    id: 'network', title: 'Packet Viewer', order: 17, parent: packSettingsSection('ps2'), properties: {
       [PORTS_SETTING]: {
         type: 'object', default: {},
         description: 'The ports the Packet Viewer knows the online servers by, where they differ from Code Designer\'s multiplayer server\'s: {"MUIS": 10071, "MAS": 10078, "MLS": 10075, "DME": 10070, "NAT": 10069, "DNAS": 443, "DNS": 53}. Traffic on the Medius ones (MUIS, MAS, MLS, DME, NAT) is read as SCERT records.',

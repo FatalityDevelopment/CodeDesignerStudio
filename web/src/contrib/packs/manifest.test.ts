@@ -37,12 +37,16 @@ describe('console packs', () => {
     expect(globMatches('a+b(1).[x]', 'a+b(1).[x]')).toBe(true);
   });
 
-  it('put their settings in a section of their own', () => {
-    expect(configurationFromManifest(ps2, 30)).toBeUndefined();
+  it('put their settings in a section of their own, under Consoles', () => {
+    const plain = configurationFromManifest(ps2, 30);
+    expect(plain).toMatchObject({ id: 'pack.ps2', title: 'PlayStation 2', order: 30, parent: 'packs' });
+    // PX86's path is an entry of console.emulatorPaths; Ps2Emulator's is ps2Emulator.path, shown in its own section.
+    expect(Object.keys(plain.properties)).toEqual(['console.emulatorPaths.px86']);
+    expect(plain.properties['console.emulatorPaths.px86']).toMatchObject({ title: 'PX86 Path', path: 'file', storedIn: { setting: 'console.emulatorPaths', key: 'px86' } });
     const node = configurationFromManifest({
       ...ps2, contributes: { configuration: { properties: { 'ps2.x': { type: 'boolean', default: false, description: 'x' } } } },
     }, 31);
-    expect(node).toMatchObject({ id: 'pack.ps2', title: 'PlayStation 2', order: 31 });
+    expect(Object.keys(node.properties)).toEqual(['console.emulatorPaths.px86', 'ps2.x']);
   });
 
   it('draw the DualShock 2 with the control ids Ps2Emulator describes', () => {

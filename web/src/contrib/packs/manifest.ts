@@ -17,7 +17,7 @@ export interface PackManifest {
     covers?: string;
     /** The console's name in PX86's game database ("PS2"): its artwork, by serial, shows first (through /api/art/gamedb). */
     gameDb?: string;
-    /** The pack's game compatibility list (a JSON file in the pack, kept by the Game Compatibility page). */
+    /** The pack's game compatibility list (a JSON file in the pack, kept by the Game Compatibility page); compatibility.json when not named. */
     compatibility?: string;
   };
   emulators?: EmulatorSpec[];
@@ -60,13 +60,16 @@ export interface InstalledPack {
   overrides?: boolean;
 }
 
+/** Where a pack keeps its game compatibility list when console.json names no other file. */
+export const DEFAULT_COMPATIBILITY = 'compatibility.json';
+
 /** The console a pack describes, as the console registry keeps it; fileUrl says where the pack's files load from. */
 export function consoleFromManifest(m: PackManifest, fileUrl: (file: string) => string = f => f, filePath: (file: string) => string = f => f): ConsoleInfo {
   return {
     gameList: m.console.gameList ? fileUrl(m.console.gameList) : undefined,
     covers: m.console.covers,
     gameDb: m.console.gameDb,
-    compatibility: m.console.compatibility ? { url: fileUrl(m.console.compatibility), path: filePath(m.console.compatibility) } : undefined,
+    compatibility: { url: fileUrl(m.console.compatibility ?? DEFAULT_COMPATIBILITY), path: filePath(m.console.compatibility ?? DEFAULT_COMPATIBILITY) },
     id: m.console.id,
     name: m.console.name,
     games: m.console.games ?? [],
@@ -77,11 +80,36 @@ export function consoleFromManifest(m: PackManifest, fileUrl: (file: string) => 
   };
 }
 
-/** The pack's settings as a Settings section, or undefined when it has none. */
-export function configurationFromManifest(m: PackManifest, order: number): ConfigurationNode | undefined {
-  const c = m.contributes?.configuration;
-  if (!c || !Object.keys(c.properties ?? {}).length) { return undefined; }
-  return { id: `pack.${m.id}`, title: c.title ?? m.name, order, properties: c.properties };
+/** The Settings section console packs' sections sit under (Consoles). */
+export const PACKS_SETTINGS_SECTION = 'packs';
+/** Where emulators without a setting of their own are, by id (one entry of it per emulator in each console's section). */
+export const EMULATOR_PATHS_SETTING = 'console.emulatorPaths';
+
+/** A console's Settings section id: other features put that console's settings under it (`parent`). */
+export function packSettingsSection(consoleOrPackId: string): string {
+  return `pack.${consoleOrPackId}`;
+}
+
+/**
+ * The pack's console as a Settings section under Consoles: where each of its emulators is on this machine (an
+ * emulator with a setting of its own, as Ps2Emulator's ps2Emulator.path, shows that setting in its own section),
+ * then the settings the pack contributes. Features with settings for one console (PS2 Online) put their sections
+ * under it.
+ */
+export function configurationFromManifest(m: PackManifest, order: number): ConfigurationNode {
+  const properties: Record<string, SettingSchema> = {};
+  (m.emulators ?? []).filter(e => !e.pathSetting).forEach((e, i) => {
+    properties[`${EMULATOR_PATHS_SETTING}.${e.id}`] = {
+      type: 'string', default: '', path: 'file', order: i / 10, title: `${e.name} Path`,
+      storedIn: { setting: EMULATOR_PATHS_SETTING, key: e.id },
+      description: `Where ${e.name} is on this machine (${(e.programs ?? []).join(', ') || 'its program'}).${e.description ? ` ${e.description}` : ''} Use Existing… in the Consoles view sets it too.`,
+    };
+  });
+  Object.assign(properties, m.contributes?.configuration?.properties ?? {});
+  return {
+    id: packSettingsSection(m.id), title: m.contributes?.configuration?.title ?? m.name, order, parent: PACKS_SETTINGS_SECTION, properties,
+    ...(m.description ? { description: m.description } : {}),
+  };
 }
 
 /** Whether an event ("onConsole:ps2", "onOpenFile:C:\\games\\mario.z64") wakes a pack with these events. */

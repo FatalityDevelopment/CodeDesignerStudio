@@ -125,6 +125,7 @@ export function searchRange(d: TargetDescription, spaceId: string, address: numb
   if (!space) { return undefined; }
   if (space.kind === 'SPACE_KIND_MEMORY') { return { start: space.base, length: space.size, name: space.name }; }
   const region = space.regions.find((r: Region) => address >= r.start && address < r.start + r.length);
-  // Memory a region mirrors is searchable; I/O blocks are not.
-  return region && region.mirror_of ? { start: region.start, length: region.length, name: region.name } : undefined;
+  // Memory a region mirrors, RAM and ROM are searchable (the DS's buses say only RAM); I/O blocks and devices are not.
+  const searchable = region && (region.mirror_of || region.kind === 'REGION_KIND_RAM' || region.kind === 'REGION_KIND_ROM');
+  return searchable ? { start: region.start, length: region.length, name: region.name } : undefined;
 }
