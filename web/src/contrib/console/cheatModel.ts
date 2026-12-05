@@ -80,12 +80,12 @@ export function codeText(c: Code): string {
 /** Codes as memory writes, for sending once: 0/1/2 codes are byte, half and word writes to EE RAM. The others
  *  (increments, conditionals, timers, serial writes) only make sense applied every frame, so they are counted, not
  *  written. */
-export function onceWrites(codes: ReadonlyArray<Code>): { writes: Array<{ address: number; bytes: Uint8Array }>; engineOnly: number } {
+export function onceWrites(codes: ReadonlyArray<Code>, addressMask = 0x01ff_ffff): { writes: Array<{ address: number; bytes: Uint8Array }>; engineOnly: number } {
   const writes: Array<{ address: number; bytes: Uint8Array }> = [];
   let engineOnly = 0;
   for (const { code, value } of codes) {
     const kind = code >>> 28;
-    const address = code & 0x01ff_ffff;
+    const address = (code & addressMask) >>> 0;
     const size = kind === 0 ? 1 : kind === 1 ? 2 : kind === 2 ? 4 : 0;
     if (!size) { engineOnly++; continue; }
     const bytes = new Uint8Array(size);

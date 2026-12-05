@@ -9,7 +9,7 @@ import * as editors from '../../workbench/editorService';
 import { FILE_EDITOR, fileState } from '../files/textFiles';
 import { compileCds } from './cdsEditor';
 import type { CdsResult } from './cdsLanguage';
-import { addCheats, scriptFolder, sendOnce } from './cheatLists';
+import { addCheats, compilePlain, engineFormat, scriptFolder, sendOnce, usesCds } from './cheatLists';
 import { showCheatManager } from './cheatManager';
 import { cdp, status } from './consoleService';
 import { joinPath } from '../../platform/fileSystem';
@@ -30,7 +30,9 @@ export function CheatsView() {
 
   const compile = async (source: string, path?: string): Promise<CdsResult | null> => {
     try {
-      const r = await compileCds(source, path ?? (folder ? joinPath(folder, 'entry.cds') : undefined), 'compile');
+      const r = usesCds() || path
+        ? await compileCds(source, path ?? (folder ? joinPath(folder, 'entry.cds') : undefined), 'compile')
+        : compilePlain(source);
       setResult({ from: path ? path.replace(/^.*[\\/]/, '') : 'codes', r });
       return r;
     } catch (err) {
@@ -57,7 +59,7 @@ export function CheatsView() {
     if (r.errors) { showError('The codes have errors and were not sent.'); return; }
     const codes = (r.codes ?? []).map(parseCodeText);
     if (mode === 'engine') {
-      await cdp('Cheats', 'Add', { cheat: { name: PANEL_CHEAT, format: 'ps2-raw', code: codes.map(codeText).join('\n'), enabled: true } });
+      await cdp('Cheats', 'Add', { cheat: { name: PANEL_CHEAT, format: engineFormat().engine, code: codes.map(codeText).join('\n'), enabled: true } });
       info(`The cheat engine applies ${plural(codes.length, 'code')} every frame (as "${PANEL_CHEAT}").`);
     } else {
       const { bytes, engineOnly } = await sendOnce(codes);

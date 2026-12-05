@@ -1,17 +1,19 @@
 // The game's cheat lists: `cheats/<serial>/<list>.json` beside the console workspace (in the browser's storage with
-// none open), watched so a list edited by hand or by an assistant shows at once. Cheats compile through the emulator's
-// CDS compiler (cdsEditor.ts) and are sent once (memory writes) or to the emulator's own cheat engine (Cheats.Add,
-// one cheat per list, applied every frame).
+// none open), watched so a list edited by hand or by an assistant shows at once. PS2 cheats compile through the
+// emulator's CDS compiler (cdsEditor.ts); other consoles' cheats are plain codes in any of their pack's cheat formats,
+// converted to the one their emulator's engine runs (Describe.cheat_formats). Either is sent once (memory writes) or
+// to the emulator's own cheat engine (Cheats.Add, one cheat per list, applied every frame).
 
 import { computed, effect, signal, untracked } from '../../base/signals';
 import { toDisposable, type Disposable } from '../../base/disposable';
 import { loadJson, saveJson } from '../../base/storage';
 import { basename, dirname, fs, joinPath, watchFolder } from '../../platform/fileSystem';
 import { error as showError } from '../../platform/notifications';
+import { cheatFormats, convertCheats, detectCheatFormat, type CheatFormat } from '../../platform/cheats';
 import { compileCds } from './cdsEditor';
 import type { CdsResult } from './cdsLanguage';
 import { toBase64 } from './cdp';
-import { parseCodeText, engineName, onceWrites, parseCheatList, serializeCheatList, type Cheat, type CheatList, type Code } from './cheatModel';
+import { codeText, parseCodeText, engineName, onceWrites, parseCheatList, serializeCheatList, type Cheat, type CheatList, type Code } from './cheatModel';
 import { cdp, description } from './consoleService';
 import { activeWorkspace } from './consoleWorkspace';
 
@@ -155,10 +157,55 @@ export function followCheatLists(): Disposable {
 
 // ── Compiling and sending ───────────────────────────────────────────────────────────────────────────────────────────
 
+/** Whether the connected console's cheats are Code Designer Script (the PS2's); other consoles' are plain codes. */
+export function usesCds(): boolean {
+  const id = description()?.system.id;
+  return !id || id === 'ps2';
+}
+
+/** The format codes go to the cheat engine in, as the engine names it ("nds-ar") and as Studio's packs do: for the
+ *  PS2 ps2-raw; for others the engine's first format Studio can write, preferring one that is not raw (it says more). */
+export function engineFormat(): { engine: string; studio?: CheatFormat } {
+  const d = description();
+  if (usesCds() || !d) { return { engine: 'ps2-raw' }; }
+  const known = d.cheat_formats
+    .map(engine => ({ engine, studio: cheatFormats(d.system.id).find(f => f.id === engine.replace('-', '.')) }))
+    .filter(x => x.studio);
+  return known.find(x => !x.studio!.raw) ?? known[0] ?? { engine: d.cheat_formats[0] ?? '' };
+}
+
+const CODE_LINE = /^\s*([0-9a-f]{8})[\s:]+([0-9a-f]{8})\s*$/i;
+
+/** Plain codes as a compile result: read in whichever of the console's formats they are in, written in the
+ *  engine's format. A line that cannot be converted is the result's error. */
+export function compilePlain(source: string): CdsResult {
+  const d = description();
+  const consoleId = d?.system.id ?? '';
+  const fail = (message: string, line = 1): CdsResult =>
+    ({ errors: true, diagnostics: [{ severity: 'error', code: null, line, column: 1, message }] });
+  const target = engineFormat().studio ?? cheatFormats(consoleId).find(f => f.raw);
+  if (!target) { return fail(`Studio has no cheat code formats for ${d?.system.name ?? 'this console'} (is its pack enabled?).`); }
+  const from = detectCheatFormat(source, consoleId) ?? target;
+  let text: string;
+  try { text = convertCheats(source, from, target); }
+  catch (err) {
+    const message = (err as Error).message;
+    const at = /^Line (\d+): ([\s\S]*)$/.exec(message);
+    return fail(`${from.name}: ${at ? at[2] : message}`, at ? Number(at[1]) : 1);
+  }
+  const codes: NonNullable<CdsResult['codes']> = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    const m = CODE_LINE.exec(line);
+    if (m) { codes.push({ code: m[1].toUpperCase(), value: m[2].toUpperCase(), line: i + 1 }); }
+  });
+  return { errors: false, diagnostics: [], codes };
+}
+
 /** Compiles by source, so unchanged cheats are not compiled again. */
 const compiled = new Map<string, Promise<CdsResult>>();
 
 export function compileCheat(cheat: Pick<Cheat, 'source'>): Promise<CdsResult> {
+  if (!usesCds()) { return Promise.resolve(compilePlain(cheat.source)); }
   const key = `${scriptFolder() ?? ''}\n${cheat.source}`;
   let result = compiled.get(key);
   if (!result) {
@@ -190,14 +237,31 @@ export async function sendToEngine(list: CheatList, codes: Code[]): Promise<void
     await cdp('Cheats', 'Remove', { id: name }).catch(() => {});
     return;
   }
-  const code = codes.map(c => `${c.code.toString(16).toUpperCase().padStart(8, '0')} ${c.value.toString(16).toUpperCase().padStart(8, '0')}`).join('\n');
-  await cdp('Cheats', 'Add', { cheat: { name, format: 'ps2-raw', code, enabled: true } });
+  const code = codes.map(codeText).join('\n');
+  await cdp('Cheats', 'Add', { cheat: { name, format: engineFormat().engine, code, enabled: true } });
 }
 
 /** Writes codes once; says how many only the engine can apply. */
 export async function sendOnce(codes: Code[]): Promise<{ bytes: number; engineOnly: number }> {
-  const space = description()?.cpus.find(c => c.id === 'ee')?.code_space ?? 'ee';
-  const { writes, engineOnly } = onceWrites(codes);
+  let space = description()?.cpus.find(c => c.id === 'ee')?.code_space ?? 'ee';
+  let raw = codes;
+  let mask = 0x01ff_ffff;
+  if (!usesCds()) {
+    // Codes in the engine's format, written as raw codes (0/1/2: 8/16/32 bits) on the first CPU's bus.
+    const d = description();
+    const { studio } = engineFormat();
+    const rawFormat = cheatFormats(d?.system.id ?? '').find(f => f.raw);
+    space = d?.cpus[0]?.code_space ?? '';
+    mask = 0x0fff_ffff;
+    try {
+      raw = !studio || !rawFormat || studio === rawFormat ? codes
+        : convertCheats(codes.map(codeText).join('\n'), studio, rawFormat).split(/\r?\n/)
+          .map(l => CODE_LINE.exec(l)).filter(m => !!m).map(m => parseCodeText({ code: m[1], value: m[2] }));
+    } catch {
+      return { bytes: 0, engineOnly: codes.length };
+    }
+  }
+  const { writes, engineOnly } = onceWrites(raw, mask);
   let bytes = 0;
   for (const w of writes) {
     await cdp('Memory', 'Write', { address: { space, address: w.address }, data: toBase64(w.bytes) });
