@@ -7,9 +7,8 @@ import { loadJson, saveJson } from '../../base/storage';
 import { error as showError, info } from '../../platform/notifications';
 import * as editors from '../../workbench/editorService';
 import { FILE_EDITOR, fileState } from '../files/textFiles';
-import { compileCds } from './cdsEditor';
 import type { CdsResult } from './cdsLanguage';
-import { addCheats, compilePlain, engineFormat, scriptFolder, sendOnce, usesCds } from './cheatLists';
+import { addCheats, compilePlain, compileScript, engineFormat, isScriptCheat, scriptFolder, sendOnce } from './cheatLists';
 import { showCheatManager } from './cheatManager';
 import { cdp, status } from './consoleService';
 import { joinPath } from '../../platform/fileSystem';
@@ -30,8 +29,8 @@ export function CheatsView() {
 
   const compile = async (source: string, path?: string): Promise<CdsResult | null> => {
     try {
-      const r = usesCds() || path
-        ? await compileCds(source, path ?? (folder ? joinPath(folder, 'entry.cds') : undefined), 'compile')
+      const r = path || isScriptCheat(source)
+        ? await compileScript(source, path ?? (folder ? joinPath(folder, 'entry.cds') : undefined))
         : compilePlain(source);
       setResult({ from: path ? path.replace(/^.*[\\/]/, '') : 'codes', r });
       return r;

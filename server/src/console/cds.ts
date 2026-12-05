@@ -1,12 +1,13 @@
 // Code Designer Script (CDS) compiled by the emulator's own compiler: `<program> cds check|compile - --json
 // [--labels <dir>]`, the script on standard input and includes relative to its folder. The emulator holds the
-// compiler (Ps2Emulator's crates/cds), so the editor's diagnostics and the AI's tools agree.
+// compiler (Ps2Emulator's and NdsEmulator's crates/cds, one dialect each), so the editor's diagnostics and the AI's
+// tools agree.
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 export interface CdsRequest {
-  /** The emulator program (ps2.exe), from the workspace's launch configuration. */
+  /** The emulator program (ps2.exe, nds.exe), from the script's console's launch configuration. */
   program: string;
   /** `check` gives diagnostics only; `compile` codes, words and sidecars too. */
   mode: 'check' | 'compile';
