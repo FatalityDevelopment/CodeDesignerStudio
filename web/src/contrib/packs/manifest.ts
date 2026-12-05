@@ -15,6 +15,8 @@ export interface PackManifest {
     gameList?: string;
     /** Where box covers are, by serial: an https URL with {serial} in it (as normalizeSerial writes it). */
     covers?: string;
+    /** The console's name in PX86's game database ("PS2"): its artwork, by serial, shows first (through /api/art/gamedb). */
+    gameDb?: string;
     /** The pack's game compatibility list (a JSON file in the pack, kept by the Game Compatibility page). */
     compatibility?: string;
   };
@@ -63,6 +65,7 @@ export function consoleFromManifest(m: PackManifest, fileUrl: (file: string) => 
   return {
     gameList: m.console.gameList ? fileUrl(m.console.gameList) : undefined,
     covers: m.console.covers,
+    gameDb: m.console.gameDb,
     compatibility: m.console.compatibility ? { url: fileUrl(m.console.compatibility), path: filePath(m.console.compatibility) } : undefined,
     id: m.console.id,
     name: m.console.name,

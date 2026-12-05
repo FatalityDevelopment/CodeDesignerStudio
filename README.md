@@ -163,7 +163,11 @@ debugger and its memory regions.
   activator code. The panel button on its toolbar (or F11) hides the Joker panel, so only the controller shows
   while playing.
 - **Game artwork:** the Run view shows the loaded game's box cover and title (from the pack's game list when the
-  emulator gives only a serial); covers are fetched once and kept.
+  emulator gives only a serial). Covers come from your own artwork folder for the console when you name one
+  (Settings > Emulators > Artwork Folders; images named by No-Intro title or by serial, matched against the game
+  file's name, its serial or its title), else from PX86's game database by serial (the server's `/api/art/gamedb`
+  asks its API, `PX86_GAMEDB_URL` to point it elsewhere), else from the pack's cover source; downloaded covers are
+  fetched once and kept.
 - **Convert Cheat Codes** (command palette): paste a code list, and it is converted between the console's formats,
   keeping titles and descriptions; Auto-detect recognises the format, Swap converts back, and formats that need it
   ask for options (AR MAX game id and region, GameShark key, Action Replay seed). The PS2 pack converts device to
