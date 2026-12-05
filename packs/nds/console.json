@@ -53,6 +53,11 @@
     }
   ],
   "contributes": {
+    "cheatFormats": [
+      { "id": "nds.raw", "name": "Raw" },
+      { "id": "nds.ar", "name": "Action Replay DS / GameShark" },
+      { "id": "nds.cb", "name": "CodeBreaker DS (unencrypted)" }
+    ],
     "controllers": [
       {
         "device": "*",
@@ -107,5 +112,6 @@
   "activationEvents": [
     "onConsole:nds",
     "onWorkspace:nds"
-  ]
+  ],
+  "main": "main.js"
 }
