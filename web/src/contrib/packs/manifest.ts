@@ -21,8 +21,7 @@ export interface PackManifest {
   emulators?: EmulatorSpec[];
   /**
    * When the pack's script loads: "onConsole:<id>" (an emulator for it connects), "onWorkspace:<id>" (one of its
-   * workspaces opens), "onOpenFile:<*.ext>" (a file like that opens), "onMediaBrowse" (the AI's media tools look for
-   * readers of save media), "onStartup". Without a script nothing loads.
+   * workspaces opens), "onOpenFile:<*.ext>" (a file like that opens), "onStartup". Without a script nothing loads.
    */
   activationEvents?: string[];
   /** The script, an ES module exporting activate(api) (and optionally deactivate()). */
