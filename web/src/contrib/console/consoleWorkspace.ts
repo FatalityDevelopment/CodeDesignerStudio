@@ -37,10 +37,12 @@ export function workspaceExtension(consoleId: string): string {
   return `.cd${consoleId}`;
 }
 
-/** The console a workspace file is for, from its extension; undefined for other files. */
+/** The console a workspace file is for, from its extension; undefined for other files. A .cds script shares the
+ *  .cd prefix but is source, not a workspace for a console "s". */
 export function workspaceConsole(path: string): string | undefined {
   const m = /\.cd([a-z0-9]+)$/i.exec(path);
-  return m ? m[1].toLowerCase() : undefined;
+  const id = m?.[1].toLowerCase();
+  return id && id !== 's' ? id : undefined;
 }
 
 /** Checks a parsed workspace; the problems, or none. */
