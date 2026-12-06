@@ -17,6 +17,8 @@ describe('console workspaces', () => {
     expect(workspaceConsole('C:\\games\\Mario.cdn64')).toBe('n64');
     expect(workspaceConsole('C:\\games\\notes.md')).toBeUndefined();
     expect(workspaceConsole('C:\\games\\card1.ps2')).toBeUndefined();
+    expect(workspaceConsole('C:\\games\\cheatengine.cds')).toBeUndefined();
+    expect(workspaceConsole('C:\\games\\CHEATS.CDS')).toBeUndefined();
   });
 
   it('keep paths inside their folder relative, and others absolute', () => {
