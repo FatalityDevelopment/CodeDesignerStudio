@@ -25,13 +25,13 @@
       },
       {
         "name": "eeprom",
-        "title": "Choose the EEPROM image (256 bytes)",
+        "title": "Choose the EEPROM image (eeprom.bin, 256 bytes)",
         "optional": true,
         "setting": "xboxEmulator.eeprom"
       },
       {
         "name": "hdd",
-        "title": "Choose the hard disk image (a raw .img; qcow2 is not read yet)",
+        "title": "Choose the hard disk image (.img or xemu's .qcow2)",
         "optional": true,
         "setting": "xboxEmulator.hdd"
       }
@@ -95,7 +95,7 @@
           "path": "file",
           "order": 3,
           "title": "EEPROM",
-          "description": "The EEPROM image (256 bytes). Empty: a blank EEPROM."
+          "description": "The EEPROM image (256 bytes): your console's, or the one xemu made. Needed for a retail BIOS: its kernel checks the EEPROM's signature and stops (fast red LED) on a blank one."
         },
         "xboxEmulator.hdd": {
           "type": "string",
@@ -103,7 +103,7 @@
           "path": "file",
           "order": 4,
           "title": "Hard Disk",
-          "description": "The hard disk as a raw image (.img/.bin), opened read-only. qcow2 images are not read yet: convert one with `qemu-img convert -O raw disk.qcow2 disk.img`."
+          "description": "The hard disk: a raw image (.img/.bin), or xemu's qcow2. Opened read-only: the console's writes stay in memory for the session and never reach the file."
         },
         "xboxEmulator.ram": {
           "type": "string",
