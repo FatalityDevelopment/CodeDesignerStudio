@@ -7,7 +7,7 @@ started, its game files, its firmware, and (with a script) anything extra such a
 
 ## Where packs live
 
-- `packs/<id>/` in this repository: shipped with Studio (PS2, N64, SNES, NES, GBA, GBC, GB, NDS, PS1, GameCube).
+- `packs/<id>/` in this repository: shipped with Studio (PS2, N64, SNES, NES, GBA, GBC, GB, NDS, PS1, GameCube, Xbox).
 - `%APPDATA%\CodeDesignerStudio\packs\<id>\`: installed by the user (Consoles view → Install from Folder…). An
   installed pack with a shipped pack's id replaces it, and uninstalling it brings the shipped one back.
 

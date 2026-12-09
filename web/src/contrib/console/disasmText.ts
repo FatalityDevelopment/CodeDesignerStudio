@@ -2,6 +2,8 @@
 // MIPS role), numbers and punctuation; a branch's distance in instructions ("+7▼"); and hint comments with
 // their values, addresses and labels picked out. Plain text in, tokens out, so it is testable without a DOM.
 
+import { fromBase64, hex } from './cdp';
+
 /** A run of text and the class that colours it ('' for none). */
 export interface Token { text: string; cls: string }
 
@@ -79,4 +81,20 @@ export function selectedBranch(line: { address: number; flow: string; mnemonic: 
     || (line.flow === 'INSTRUCTION_FLOW_CALL' && line.mnemonic.toLowerCase().startsWith('b'));
   if (!branch) { return null; }
   return { target: line.target, low: Math.min(line.address, line.target), high: Math.max(line.address, line.target) };
+}
+
+/** Instruction sets whose instructions are a run of bytes of any length (x86, the 8-bit CPUs), not 16- or 32-bit words. */
+const VARIABLE_LENGTH_ISA = /^(x86|i[3-6]86|6502|65c02|65816|z80|sm83|lr35902|spc700)/i;
+
+/**
+ * An instruction's bytes as Code Designer shows them: one word in the CPU's byte order when 2 or 4 bytes of a
+ * fixed-width instruction set, else the bytes in memory order.
+ */
+export function wordText(base64: string, bigEndian: boolean, isa = ''): string {
+  const bytes = [...fromBase64(base64)];
+  if ((bytes.length !== 2 && bytes.length !== 4) || VARIABLE_LENGTH_ISA.test(isa)) {
+    return bytes.map(b => hex(b, 2)).join(' ').toUpperCase();
+  }
+  const ordered = bigEndian ? bytes : bytes.reverse();
+  return ordered.map(b => hex(b, 2)).join('').toUpperCase();
 }

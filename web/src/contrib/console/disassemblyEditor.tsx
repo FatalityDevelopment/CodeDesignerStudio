@@ -19,7 +19,7 @@ import { SEARCH_MODES, searchRange, type SearchMode } from './disasmSearch';
 import { runSearch, type SearchState } from './disasmSearchRun';
 import { fromBase64, hex, type Cpu, type Instruction } from './cdp';
 import { labelAddress, labelAt, labelNear, labelsIn, labelText } from './labels';
-import { branchDistance, commentTokens, operandTokens, selectedBranch, type Token } from './disasmText';
+import { branchDistance, commentTokens, operandTokens, selectedBranch, wordText, type Token } from './disasmText';
 import { BreakpointsView, CallStackTable, ModulesTable, ReferencesTable, RegisterPane, ThreadsTable, WatchesTable, registerBytes } from './debugViews';
 import { LABEL_SPACE, entryAt, setDataFormat, setUserLabel, signatureOf, userFormats, userLabelAt } from './labelSets';
 import { liveValueAt } from './liveLabels';
@@ -79,14 +79,6 @@ function stored<T extends string>(key: string, fallback: T): T {
 }
 function store(key: string, value: string): void {
   try { localStorage.setItem(`disasm.${key}`, value); } catch { /* private window */ }
-}
-
-/** An instruction's bytes as Code Designer shows them: one word in the CPU's byte order when 2 or 4 bytes. */
-function wordText(base64: string, bigEndian: boolean): string {
-  const bytes = [...fromBase64(base64)];
-  if (bytes.length !== 2 && bytes.length !== 4) { return bytes.map(b => hex(b, 2)).join(' ').toUpperCase(); }
-  const ordered = bigEndian ? bytes : bytes.reverse();
-  return ordered.map(b => hex(b, 2)).join('').toUpperCase();
 }
 
 /** Whether a value looks like an address in one of the target's spaces (for colouring hints). */
@@ -614,7 +606,7 @@ function Disassembly() {
                   {current && <span className="cd-pc">▶</span>}
                 </span>
                 <span className="cd-addr">{hex(line.address, digits).toUpperCase()}</span>
-                <span className="cd-word">{wordText(line.bytes, cpu.big_endian)}</span>
+                <span className="cd-word">{wordText(line.bytes, cpu.big_endian, cpu.isa)}</span>
                 <span className="cd-label" title={label ? [label.name, own?.entry.comment, signature, `${label.source}`].filter(Boolean).join('\n') : undefined}>{label?.name}</span>
                 <span className={`cd-op ${line.data ? 'data' : `flow-${line.flow.replace('INSTRUCTION_FLOW_', '').toLowerCase()}`}`}>{line.mnemonic}</span>
                 <span className="cd-args">
