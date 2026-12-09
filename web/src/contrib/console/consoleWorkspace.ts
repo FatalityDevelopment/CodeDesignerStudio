@@ -5,7 +5,7 @@
 
 import { signal } from '../../base/signals';
 import { loadJson, saveJson } from '../../base/storage';
-import type { ConsoleInfo, EmulatorSpec } from '../../platform/consoles';
+import { consoleInfo, type ConsoleInfo, type EmulatorSpec } from '../../platform/consoles';
 import { basename, dirname, fs, isInside, joinPath, relativePath } from '../../platform/fileSystem';
 import type { LaunchConfig } from './consoleService';
 import type { PortBindings } from './inputMap';
@@ -87,9 +87,16 @@ export function fromWorkspacePath(workspaceFile: string, path: string): string {
   return joinPath(dirname(workspaceFile), ...path.split(/[\\/]/));
 }
 
-/** The launch configuration a workspace starts with: its own placeholders filled, the rest left to launch(). */
-export function workspaceLaunch(workspaceFile: string, w: ConsoleWorkspace): LaunchConfig {
-  const firmware = Object.fromEntries(Object.entries(w.firmware ?? {}).map(([k, v]) => [k, fromWorkspacePath(workspaceFile, v)]));
+/**
+ * The launch configuration a workspace starts with: its own placeholders filled, the rest left to launch(). A
+ * firmware file the workspace does not name comes from the console's setting for it, when it has one (Settings →
+ * Xbox → MCPX ROM), so files set up once in Settings reach every workspace.
+ */
+export function workspaceLaunch(workspaceFile: string, w: ConsoleWorkspace, info: ConsoleInfo | undefined = consoleInfo(w.console)): LaunchConfig {
+  const firmware: Record<string, string> = Object.fromEntries(Object.entries(w.firmware ?? {}).map(([k, v]) => [k, fromWorkspacePath(workspaceFile, v)]));
+  for (const f of info?.firmware ?? []) {
+    if (!firmware[f.name] && f.setting) { firmware[f.name] = `\${config:${f.setting}}`; }
+  }
   const fill = (text: string) => text
     .replace(/\$\{game\}/g, w.game ? fromWorkspacePath(workspaceFile, w.game) : '')
     .replace(/\$\{firmware:([\w-]+)\}/g, (_, name: string) => firmware[name] ?? '')

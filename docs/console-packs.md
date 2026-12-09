@@ -65,7 +65,8 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
   menus|ingame|playable|perfect", "notes", "tested": "YYYY-MM-DD", "version", "emulator", "title", "region"}}}`. An
   entry names its emulator when it is not the file's, and its title and region when the game list does not have it.
 - **`console.firmware`**: what a new workspace asks for. `setting` names a setting holding the usual file (the PS2
-  pack uses `ps2Emulator.bios`). Firmware is never downloaded or shipped.
+  pack uses `ps2Emulator.bios`; the Xbox pack's flash, MCPX ROM, EEPROM and hard disk are `xboxEmulator.*` settings
+  it declares itself). A workspace that names no file of its own starts with the setting's. Firmware is never downloaded or shipped.
 - **`emulators`**: in order of preference. Where each one is on this machine is set once (Consoles view → Use
   Existing…) and kept in `console.emulatorPaths` (or in `pathSetting`, if given); workspaces start it as
   `${emulator:<id>}`, so a workspace can be shared between machines. `args` take the workspace placeholders:
