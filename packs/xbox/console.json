@@ -1,0 +1,100 @@
+{
+  "id": "xbox",
+  "name": "Xbox",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Original Xbox: the Pentium III and the NV2A, booted from its flash BIOS. Through XboxEmulator.",
+  "console": {
+    "id": "xbox",
+    "name": "Xbox",
+    "games": [
+      "iso",
+      "xiso"
+    ],
+    "firmware": [
+      {
+        "name": "flash",
+        "title": "Choose the Xbox flash BIOS image"
+      },
+      {
+        "name": "mcpx",
+        "title": "Choose the MCPX boot ROM (512 bytes)",
+        "optional": true
+      },
+      {
+        "name": "eeprom",
+        "title": "Choose the EEPROM image (256 bytes)",
+        "optional": true
+      },
+      {
+        "name": "hdd",
+        "title": "Choose the hard disk image",
+        "optional": true
+      }
+    ],
+    "gameDb": "XBOX"
+  },
+  "emulators": [
+    {
+      "id": "xboxemulator",
+      "name": "XboxEmulator",
+      "description": "The Rust Xbox emulator; its interpreter is the reference.",
+      "programs": [
+        "xbox.exe"
+      ],
+      "args": [
+        "run",
+        "--flash",
+        "${firmware:flash}",
+        "--mcpx",
+        "${firmware:mcpx}",
+        "--eeprom",
+        "${firmware:eeprom}",
+        "--hdd",
+        "${firmware:hdd}",
+        "--dvd",
+        "${game}",
+        "--debug-server",
+        "0",
+        "--port-file",
+        "${portFile}"
+      ]
+    }
+  ],
+  "contributes": {
+    "launchConfigurations": [
+      {
+        "name": "XboxEmulator: flash BIOS",
+        "program": "${emulator:xboxemulator}",
+        "args": [
+          "run",
+          "--flash",
+          "${pickFile:Choose the Xbox flash BIOS image}",
+          "--debug-server",
+          "0",
+          "--port-file",
+          "${portFile}"
+        ]
+      },
+      {
+        "name": "XboxEmulator: flash BIOS and a game disc",
+        "program": "${emulator:xboxemulator}",
+        "args": [
+          "run",
+          "--flash",
+          "${pickFile:Choose the Xbox flash BIOS image}",
+          "--dvd",
+          "${pickFile:Choose an Xbox game disc (.iso)}",
+          "--debug-server",
+          "0",
+          "--port-file",
+          "${portFile}"
+        ]
+      }
+    ]
+  },
+  "activationEvents": [
+    "onConsole:xbox",
+    "onWorkspace:xbox"
+  ]
+}
