@@ -14,22 +14,26 @@
     "firmware": [
       {
         "name": "flash",
-        "title": "Choose the Xbox flash BIOS image"
+        "title": "Choose the Xbox flash BIOS image",
+        "setting": "xboxEmulator.flash"
       },
       {
         "name": "mcpx",
-        "title": "Choose the MCPX boot ROM (512 bytes)",
-        "optional": true
+        "title": "Choose the MCPX boot ROM (mcpx_1.0.bin, 512 bytes)",
+        "optional": true,
+        "setting": "xboxEmulator.mcpx"
       },
       {
         "name": "eeprom",
         "title": "Choose the EEPROM image (256 bytes)",
-        "optional": true
+        "optional": true,
+        "setting": "xboxEmulator.eeprom"
       },
       {
         "name": "hdd",
-        "title": "Choose the hard disk image",
-        "optional": true
+        "title": "Choose the hard disk image (a raw .img; qcow2 is not read yet)",
+        "optional": true,
+        "setting": "xboxEmulator.hdd"
       }
     ],
     "gameDb": "XBOX"
@@ -52,6 +56,8 @@
         "${firmware:eeprom}",
         "--hdd",
         "${firmware:hdd}",
+        "--ram",
+        "${config:xboxEmulator.ram}",
         "--dvd",
         "${game}",
         "--debug-server",
@@ -62,14 +68,76 @@
     }
   ],
   "contributes": {
+    "configuration": {
+      "title": "Xbox",
+      "properties": {
+        "xboxEmulator.flash": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 1,
+          "title": "Flash BIOS",
+          "common": true,
+          "description": "The flash BIOS image (a power-of-two size, 256 KiB or 1 MiB). Needed to boot: workspaces that do not name their own use this one."
+        },
+        "xboxEmulator.mcpx": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 2,
+          "title": "MCPX Boot ROM",
+          "common": true,
+          "description": "The MCPX boot ROM (mcpx_1.0.bin, 512 bytes). A retail or modded flash BIOS needs it: the console starts in it, and it decrypts and runs the flash. Without it the CPU starts at the flash's own reset vector (our test images)."
+        },
+        "xboxEmulator.eeprom": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 3,
+          "title": "EEPROM",
+          "description": "The EEPROM image (256 bytes). Empty: a blank EEPROM."
+        },
+        "xboxEmulator.hdd": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 4,
+          "title": "Hard Disk",
+          "description": "The hard disk as a raw image (.img/.bin), opened read-only. qcow2 images are not read yet: convert one with `qemu-img convert -O raw disk.qcow2 disk.img`."
+        },
+        "xboxEmulator.ram": {
+          "type": "string",
+          "default": "64",
+          "enum": [
+            "64",
+            "128"
+          ],
+          "enumDescriptions": [
+            "64 MiB: a retail console",
+            "128 MiB: a development kit (or a RAM-upgraded console)"
+          ],
+          "order": 5,
+          "title": "RAM (MiB)",
+          "description": "How much RAM the console has."
+        }
+      }
+    },
     "launchConfigurations": [
       {
-        "name": "XboxEmulator: flash BIOS",
+        "name": "XboxEmulator: files from Settings",
         "program": "${emulator:xboxemulator}",
         "args": [
           "run",
           "--flash",
-          "${pickFile:Choose the Xbox flash BIOS image}",
+          "${config:xboxEmulator.flash}",
+          "--mcpx",
+          "${config:xboxEmulator.mcpx}",
+          "--eeprom",
+          "${config:xboxEmulator.eeprom}",
+          "--hdd",
+          "${config:xboxEmulator.hdd}",
+          "--ram",
+          "${config:xboxEmulator.ram}",
           "--debug-server",
           "0",
           "--port-file",
@@ -77,12 +145,20 @@
         ]
       },
       {
-        "name": "XboxEmulator: flash BIOS and a game disc",
+        "name": "XboxEmulator: files from Settings and a game disc",
         "program": "${emulator:xboxemulator}",
         "args": [
           "run",
           "--flash",
-          "${pickFile:Choose the Xbox flash BIOS image}",
+          "${config:xboxEmulator.flash}",
+          "--mcpx",
+          "${config:xboxEmulator.mcpx}",
+          "--eeprom",
+          "${config:xboxEmulator.eeprom}",
+          "--hdd",
+          "${config:xboxEmulator.hdd}",
+          "--ram",
+          "${config:xboxEmulator.ram}",
           "--dvd",
           "${pickFile:Choose an Xbox game disc (.iso)}",
           "--debug-server",
