@@ -10,6 +10,7 @@ import { activateCheats } from './cheats/cheatConverter';
 import { activateConsole } from './console/console';
 import { activateCds } from './console/cdsEditor';
 import { activatePacks } from './packs/packs';
+import { activatePresence } from './presence/presence';
 import { followCapabilities } from './chat/claudeInfo';
 import { activateDebugCommands } from './debugCommands/debugCommands';
 import { activateCustomizations } from './customizations/customizationsEditor';
@@ -49,6 +50,7 @@ export function activateContributions(): void {
   activateChat();
   activateUiControl();
   activateFollowAi();
+  activatePresence();
   activateAccounts();
   activateMcp();
   activateCustomizations();
