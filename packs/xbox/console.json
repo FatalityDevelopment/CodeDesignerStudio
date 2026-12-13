@@ -1,0 +1,366 @@
+{
+  "id": "xbox",
+  "name": "Xbox",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Original Xbox: the Pentium III and the NV2A, booted from its flash BIOS. Through XboxEmulator.",
+  "console": {
+    "id": "xbox",
+    "name": "Xbox",
+    "games": [
+      "iso",
+      "xiso"
+    ],
+    "firmware": [
+      {
+        "name": "flash",
+        "title": "Choose the Xbox flash BIOS image",
+        "setting": "xboxEmulator.flash"
+      },
+      {
+        "name": "mcpx",
+        "title": "Choose the MCPX boot ROM (mcpx_1.0.bin, 512 bytes)",
+        "optional": true,
+        "setting": "xboxEmulator.mcpx"
+      },
+      {
+        "name": "eeprom",
+        "title": "Choose the EEPROM image (eeprom.bin, 256 bytes)",
+        "optional": true,
+        "setting": "xboxEmulator.eeprom"
+      },
+      {
+        "name": "hdd",
+        "title": "Choose the hard disk image (.img or xemu's .qcow2)",
+        "optional": true,
+        "setting": "xboxEmulator.hdd"
+      }
+    ],
+    "gameDb": "XBOX"
+  },
+  "emulators": [
+    {
+      "id": "xboxemulator",
+      "name": "XboxEmulator",
+      "description": "The Rust Xbox emulator; its interpreter is the reference.",
+      "programs": [
+        "xbox.exe"
+      ],
+      "args": [
+        "run",
+        "--flash",
+        "${firmware:flash}",
+        "--mcpx",
+        "${firmware:mcpx}",
+        "--eeprom",
+        "${firmware:eeprom}",
+        "--hdd",
+        "${firmware:hdd}",
+        "--ram",
+        "${config:xboxEmulator.ram}",
+        "--dvd",
+        "${game}",
+        "--debug-server",
+        "0",
+        "--port-file",
+        "${portFile}"
+      ]
+    }
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Xbox",
+      "properties": {
+        "xboxEmulator.flash": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 1,
+          "title": "Flash BIOS",
+          "common": true,
+          "description": "The flash BIOS image (a power-of-two size, 256 KiB or 1 MiB). Needed to boot: workspaces that do not name their own use this one."
+        },
+        "xboxEmulator.mcpx": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 2,
+          "title": "MCPX Boot ROM",
+          "common": true,
+          "description": "The MCPX boot ROM (mcpx_1.0.bin, 512 bytes). A retail or modded flash BIOS needs it: the console starts in it, and it decrypts and runs the flash. Without it the CPU starts at the flash's own reset vector (our test images)."
+        },
+        "xboxEmulator.eeprom": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 3,
+          "title": "EEPROM",
+          "description": "The EEPROM image (256 bytes): your console's, or the one xemu made. Needed for a retail BIOS: its kernel checks the EEPROM's signature and stops (fast red LED) on a blank one."
+        },
+        "xboxEmulator.hdd": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 4,
+          "title": "Hard Disk",
+          "description": "The hard disk: a raw image (.img/.bin), or xemu's qcow2. Opened read-only: the console's writes stay in memory for the session and never reach the file."
+        },
+        "xboxEmulator.ram": {
+          "type": "string",
+          "default": "64",
+          "enum": [
+            "64",
+            "128"
+          ],
+          "enumDescriptions": [
+            "64 MiB: a retail console",
+            "128 MiB: a development kit (or a RAM-upgraded console)"
+          ],
+          "order": 5,
+          "title": "RAM (MiB)",
+          "description": "How much RAM the console has."
+        }
+      }
+    },
+    "launchConfigurations": [
+      {
+        "name": "XboxEmulator: files from Settings",
+        "program": "${emulator:xboxemulator}",
+        "args": [
+          "run",
+          "--flash",
+          "${config:xboxEmulator.flash}",
+          "--mcpx",
+          "${config:xboxEmulator.mcpx}",
+          "--eeprom",
+          "${config:xboxEmulator.eeprom}",
+          "--hdd",
+          "${config:xboxEmulator.hdd}",
+          "--ram",
+          "${config:xboxEmulator.ram}",
+          "--debug-server",
+          "0",
+          "--port-file",
+          "${portFile}"
+        ]
+      },
+      {
+        "name": "XboxEmulator: files from Settings and a game disc",
+        "program": "${emulator:xboxemulator}",
+        "args": [
+          "run",
+          "--flash",
+          "${config:xboxEmulator.flash}",
+          "--mcpx",
+          "${config:xboxEmulator.mcpx}",
+          "--eeprom",
+          "${config:xboxEmulator.eeprom}",
+          "--hdd",
+          "${config:xboxEmulator.hdd}",
+          "--ram",
+          "${config:xboxEmulator.ram}",
+          "--dvd",
+          "${pickFile:Choose an Xbox game disc (.iso)}",
+          "--debug-server",
+          "0",
+          "--port-file",
+          "${portFile}"
+        ]
+      }
+    ],
+    "controllers": [
+      {
+        "device": "duke",
+        "image": "art/duke.webp",
+        "width": 1536,
+        "height": 1174,
+        "buttons": {
+          "lt": [
+            28.65,
+            7.92
+          ],
+          "rt": [
+            71.35,
+            7.92
+          ],
+          "a": [
+            77.8,
+            51.11
+          ],
+          "b": [
+            84.05,
+            44.29
+          ],
+          "x": [
+            70.77,
+            44.38
+          ],
+          "y": [
+            77.15,
+            37.14
+          ],
+          "white": [
+            72.27,
+            28.11
+          ],
+          "black": [
+            80.86,
+            29.81
+          ],
+          "up": [
+            32.1,
+            58.56
+          ],
+          "down": [
+            32.1,
+            67.08
+          ],
+          "left": [
+            27.73,
+            61.33
+          ],
+          "right": [
+            36.46,
+            61.33
+          ],
+          "back": [
+            45.44,
+            69.42
+          ],
+          "start": [
+            54.23,
+            69.42
+          ],
+          "ls": [
+            22.92,
+            38.16
+          ],
+          "rs": [
+            66.41,
+            63.46
+          ]
+        },
+        "shapes": {
+          "lt": {
+            "x": 325,
+            "y": 18,
+            "w": 230,
+            "h": 150
+          },
+          "rt": {
+            "x": 981,
+            "y": 18,
+            "w": 230,
+            "h": 150
+          },
+          "a": {
+            "cx": 1195,
+            "cy": 600,
+            "r": 42
+          },
+          "b": {
+            "cx": 1291,
+            "cy": 520,
+            "r": 42
+          },
+          "x": {
+            "cx": 1087,
+            "cy": 521,
+            "r": 42
+          },
+          "y": {
+            "cx": 1185,
+            "cy": 436,
+            "r": 42
+          },
+          "white": {
+            "cx": 1110,
+            "cy": 330,
+            "r": 34
+          },
+          "black": {
+            "cx": 1242,
+            "cy": 350,
+            "r": 34
+          },
+          "up": {
+            "x": 458,
+            "y": 655,
+            "w": 70,
+            "h": 65
+          },
+          "down": {
+            "x": 458,
+            "y": 755,
+            "w": 70,
+            "h": 65
+          },
+          "left": {
+            "x": 393,
+            "y": 685,
+            "w": 66,
+            "h": 70
+          },
+          "right": {
+            "x": 527,
+            "y": 685,
+            "w": 66,
+            "h": 70
+          },
+          "back": {
+            "x": 655,
+            "y": 792,
+            "w": 86,
+            "h": 46
+          },
+          "start": {
+            "x": 790,
+            "y": 792,
+            "w": 86,
+            "h": 46
+          },
+          "ls": {
+            "cx": 352,
+            "cy": 448,
+            "r": 60
+          },
+          "rs": {
+            "cx": 1020,
+            "cy": 745,
+            "r": 60
+          }
+        },
+        "sticks": [
+          {
+            "x": "lx",
+            "y": "ly",
+            "press": "ls",
+            "at": [
+              22.92,
+              38.16
+            ],
+            "radius": 8,
+            "travel": 2.6,
+            "cap": 6
+          },
+          {
+            "x": "rx",
+            "y": "ry",
+            "press": "rs",
+            "at": [
+              66.41,
+              63.46
+            ],
+            "radius": 8,
+            "travel": 2.6,
+            "cap": 6
+          }
+        ]
+      }
+    ]
+  },
+  "activationEvents": [
+    "onConsole:xbox",
+    "onWorkspace:xbox"
+  ]
+}

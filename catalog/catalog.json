@@ -32,6 +32,14 @@
       "consoles": ["nds"],
       "source": { "type": "github", "repo": "FatalityDevelopment/PX86-NintendoDS", "private": true },
       "program": "Px86.NintendoDS.exe"
+    },
+    {
+      "id": "xboxemulator",
+      "name": "XboxEmulator",
+      "description": "The Rust original Xbox emulator.",
+      "consoles": ["xbox"],
+      "source": { "type": "github", "repo": "FatalityDevelopment/XboxEmulator", "asset": "*windows*.zip", "private": true },
+      "program": "xbox.exe"
     }
   ]
 }
