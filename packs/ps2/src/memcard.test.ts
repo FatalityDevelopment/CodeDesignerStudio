@@ -21,6 +21,8 @@ function psu(name: string, files: Array<[string, Uint8Array]>): Uint8Array {
 }
 
 const bytes = (n: number, seed: number) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed) & 0xff);
+/** Bytes as hex, to compare: toEqual walks a typed array value by value (seconds for a save's 70 KB). */
+const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 
 describe('PS2 memory cards', () => {
   it('compute the ECC as the PS2 (PCSX2) does', () => {
@@ -64,18 +66,18 @@ describe('PS2 memory cards', () => {
     // The root folder's third entry takes it into a second cluster, which it keeps.
     const rootGrowth = 1024;
     expect(card.space().free).toBe(free - save.sizeOnCard - rootGrowth);
-    expect(card.readFile('bascus-97434socom2', 'SOCOM2')).toEqual(data);
+    expect(hex(card.readFile('bascus-97434socom2', 'SOCOM2'))).toBe(hex(data));
 
     // Re-read from the bytes alone: the FAT and directories were written back.
     const again = new MemoryCard(card.image);
-    expect(again.readFile('BASCUS-97434SOCOM2', 'icon.sys')).toEqual(icon);
+    expect(hex(again.readFile('BASCUS-97434SOCOM2', 'icon.sys'))).toBe(hex(icon));
 
     // Export, then import onto another card.
     const exported = card.exportPsu('BASCUS-97434SOCOM2');
     expect(readPsu(exported).files.map(f => f.name)).toEqual(['icon.sys', 'SOCOM2', 'empty']);
     const other = new MemoryCard(MemoryCard.format());
     other.importPsu(exported);
-    expect(other.readFile('BASCUS-97434SOCOM2', 'SOCOM2')).toEqual(data);
+    expect(hex(other.readFile('BASCUS-97434SOCOM2', 'SOCOM2'))).toBe(hex(data));
 
     expect(() => card.importPsu(exported)).toThrow(/already on this card/);
     card.importPsu(exported, { overwrite: true });
