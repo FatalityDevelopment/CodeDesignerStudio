@@ -224,11 +224,12 @@ debugger and its memory regions.
   with a copy of your settings. Sign In can pre-fill the account's email; if the browser is signed in to another
   Claude account, open the sign-in link in a private window. The chat's account picker switches between them (a chat
   moved to another account starts a new Claude conversation, since each account keeps its own).
-- **Discord presence** (the Windows app), as Code Designer's: your Discord status shows the console you are
-  debugging ("PlayStation 2"), the game it runs or Idle, "AI is working" while Claude works in the chat, and the
-  game's box cover from its pack's cover source. Discord can be started before or after Studio. `discord.presence`
-  turns it off; `discord.applicationId` shows it as another Discord application (Code Designer's by default; its
-  `code_designer` art asset is the logo).
+- **Discord presence** (the Windows app), as Code Designer's: your Discord status shows the console you are debugging
+  ("PlayStation 2"), the game it runs or Idle, "AI is working" while Claude works in the chat, and the game's box
+  cover (from its pack's cover source) as the picture, or the Code Designer logo when there is none. Discord can be
+  started before or after Studio. `discord.presence` turns it off; `discord.applicationId` shows it as another Discord
+  application (Code Designer's by default); `discord.showLogo` puts the logo small beside a cover too. The logo is the
+  application's `code_designer` art asset.
 
 ## Layout
 
