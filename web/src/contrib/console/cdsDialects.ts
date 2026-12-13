@@ -109,9 +109,16 @@ export const NDS_LANGUAGE_CONFIGURATION: Monaco.languages.LanguageConfiguration 
 
 // ── The Xbox dialect ────────────────────────────────────────────────────────────────────────────────────────────────
 
-export const XBOX_DIRECTIVES = ['address', 'org', 'hexcode', 'halfcode', 'bytecode', 'float', 'string', 'align', 'scope'];
+export const XBOX_DIRECTIVES = [
+  'address', 'org', 'hexcode', 'halfcode', 'bytecode', 'float', 'string', 'align', 'scope', 'setreg', 'li', 'la',
+  'mem', 'pointer', 'freeze', 'cond', 'endcond', 'timer', 'endtimer', 'assert', 'breakpoint', 'watchpoint', 'log',
+  'print',
+];
 
-export const XBOX_PREPROCESSOR = ['const', 'alias', 'macro', 'endmacro', 'include', 'if', 'else', 'endif'];
+export const XBOX_PREPROCESSOR = [
+  'const', 'alias', 'macro', 'endmacro', 'include', 'if', 'else', 'endif', 'while', 'endwhile', 'repeat',
+  'endrepeat', 'function', 'endfunction', 'extern', 'at', 'return',
+];
 
 /** The x86 instructions XboxEmulator's assembler takes (Pentium III: integer, x87, MMX moves, SSE1). */
 export const XBOX_MNEMONICS = [
