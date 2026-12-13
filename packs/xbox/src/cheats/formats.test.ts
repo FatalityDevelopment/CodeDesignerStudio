@@ -18,6 +18,7 @@ describe('Xbox raw codes', () => {
 
   it('are detected by their code types', () => {
     expect(detectRaw('Infinite ammo\n2012ABC0 00000063\nD0100000 00000001')).toBe(1);
+    expect(detectRaw('C0010000 00000003\n2012ABC0 00000063')).toBe(1);
     expect(detectRaw('F0000000 00000000')).toBe(0);
     expect(detectRaw('no codes here')).toBe(0);
   });

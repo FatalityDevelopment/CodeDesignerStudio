@@ -1,13 +1,14 @@
 // The Xbox's cheat code format for Convert Cheat Codes, the Cheat Manager and Memory Diff: raw codes in CodeBreaker's
 // layout on the CPU's linear addresses (`TAAAAAAA VVVVVVVV`), as XboxEmulator's cheat engine runs them (`xbox-raw`):
-// 0/1/2 write 8/16/32 bits, 3 increments, 4 slides, 5 copies, 6 pointer writes, 7 bitwise, D/E conditions.
+// 0/1/2 write 8/16/32 bits, 3 increments, 4 slides, 5 copies, 6 pointer writes, 7 bitwise, C every Nth frame, D/E
+// conditions.
 
 import type { CheatFormat } from '../../../../web/src/platform/cheats';
 
 const LINE = /^\s*([0-9A-Fa-f]{8})[\s:]+([0-9A-Fa-f]{8})\s*$/;
 const hex8 = (n: number) => (n >>> 0).toString(16).toUpperCase().padStart(8, '0');
 /** The code types the engine runs (the first digit). */
-const TYPES = new Set('01234567DE');
+const TYPES = new Set('01234567CDE');
 
 /** Codes that write `bytes` at linear `address` (the `x86` space); undefined elsewhere or past 28 bits. */
 export function rawWrite(space: string, address: number, bytes: Uint8Array): string[] | undefined {
@@ -42,7 +43,8 @@ export const XBOX_CHEAT_FORMATS: CheatFormat[] = [{
   console: 'xbox',
   name: 'Raw',
   description: 'CodeBreaker\'s raw layout on the CPU\'s linear addresses: 0/1/2 write 8/16/32 bits, 3 increment, '
-    + '4 slide, 5 copy, 6 pointer write, 7 bitwise, D and E conditions. Code Designer\'s patches compile to it.',
+    + '4 slide, 5 copy, 6 pointer write, 7 bitwise, C every Nth frame, D and E conditions. Code Designer\'s patches '
+    + 'compile to it.',
   raw: true,
   write: rawWrite,
   convert: text => text,

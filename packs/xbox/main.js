@@ -3,7 +3,7 @@
 // ../packs/xbox/src/cheats/formats.ts
 var LINE = /^\s*([0-9A-Fa-f]{8})[\s:]+([0-9A-Fa-f]{8})\s*$/;
 var hex8 = (n) => (n >>> 0).toString(16).toUpperCase().padStart(8, "0");
-var TYPES = new Set("01234567DE");
+var TYPES = new Set("01234567CDE");
 function rawWrite(space, address, bytes) {
   if (space !== "x86" || address < 0 || address + bytes.length > 268435456) {
     return void 0;
@@ -36,7 +36,7 @@ var XBOX_CHEAT_FORMATS = [{
   id: "xbox.raw",
   console: "xbox",
   name: "Raw",
-  description: "CodeBreaker's raw layout on the CPU's linear addresses: 0/1/2 write 8/16/32 bits, 3 increment, 4 slide, 5 copy, 6 pointer write, 7 bitwise, D and E conditions. Code Designer's patches compile to it.",
+  description: "CodeBreaker's raw layout on the CPU's linear addresses: 0/1/2 write 8/16/32 bits, 3 increment, 4 slide, 5 copy, 6 pointer write, 7 bitwise, C every Nth frame, D and E conditions. Code Designer's patches compile to it.",
   raw: true,
   write: rawWrite,
   convert: (text) => text,
