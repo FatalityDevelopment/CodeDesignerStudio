@@ -45,6 +45,15 @@
 .disasm-bp { position: absolute; left: 4px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: #e05555; }
 .disasm-bp.disabled { background: #848484; }
 .cd { font-size: 12.5px; background: var(--vscode-editor-background); }
+/* The CodeDesigner dragon, faint behind the disassembly, as in Code Designer's disassembler. `isolation` keeps it
+   above the panel's background and below everything in it. */
+.disasm.cd { isolation: isolate; }
+.disasm.cd::before {
+  content: ""; position: absolute; left: 50%; top: 112px; transform: translateX(-50%);
+  width: min(70%, 440px); max-width: calc(100% - 64px); aspect-ratio: 1;
+  background: url("/codedesigner-logo.webp") center top / contain no-repeat;
+  opacity: 0.04; pointer-events: none; z-index: -1;
+}
 .cd .spacer { flex: 1; }
 .cd-toolbar { display: flex; align-items: center; gap: 6px; padding: 3px 8px; flex-wrap: wrap;
   background: color-mix(in srgb, var(--vscode-editor-background) 88%, white 12%); border-bottom: 1px solid var(--vscode-panel-border, #3e3e42); }

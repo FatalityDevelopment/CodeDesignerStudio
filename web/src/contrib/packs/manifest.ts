@@ -13,8 +13,12 @@ export interface PackManifest {
     id: string; name: string; games?: string[]; firmware?: FirmwareSpec[];
     /** A JSON file in the pack listing the console's games: {fields: ["serial", "title", "region"], games: [[…], …]}. */
     gameList?: string;
-    /** Where box covers are, by serial: an https URL with {serial} in it (as normalizeSerial writes it). */
+    /** Where box covers are, by serial: an https URL with {serial} in it (as normalizeSerial writes it), or
+     *  {serial:N} for its first N characters. */
     covers?: string;
+    /** A JSON file in the pack listing the serials `covers` has, {game: N, serials: […]}, for a source that keeps
+     *  covers by release: a game's other release stands in for one it has no cover of. */
+    coverIndex?: string;
     /** The console's name in PX86's game database ("PS2"): its artwork, by serial, shows first (through /api/art/gamedb). */
     gameDb?: string;
     /** The pack's game compatibility list (a JSON file in the pack, kept by the Game Compatibility page); compatibility.json when not named. */
@@ -68,6 +72,7 @@ export function consoleFromManifest(m: PackManifest, fileUrl: (file: string) => 
   return {
     gameList: m.console.gameList ? fileUrl(m.console.gameList) : undefined,
     covers: m.console.covers,
+    coverIndex: m.console.coverIndex ? fileUrl(m.console.coverIndex) : undefined,
     gameDb: m.console.gameDb,
     compatibility: { url: fileUrl(m.console.compatibility ?? DEFAULT_COMPATIBILITY), path: filePath(m.console.compatibility ?? DEFAULT_COMPATIBILITY) },
     id: m.console.id,
