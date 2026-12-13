@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CDS_DIALECTS, CDS_NDS_LANGUAGE, hasCds, looksLikeScript, NDS_MNEMONIC, scriptConsole } from './cdsDialects';
+import {
+  CDS_DIALECTS, CDS_NDS_LANGUAGE, CDS_XBOX_LANGUAGE, hasCds, looksLikeScript, NDS_MNEMONIC, scriptConsole,
+} from './cdsDialects';
 import { applyPlan, assertHolds, CDS_LANGUAGE, resultText, type CdsResult } from './cdsLanguage';
 
 describe('CDS dialects', () => {
@@ -12,6 +14,9 @@ describe('CDS dialects', () => {
     expect(scriptConsole('address $02100000\nmov r0, #1')).toBe('ps2');
     // `$a0` is hex in the DS dialect: not a PS2 register by itself.
     expect(scriptConsole('hexcode $a0', 'nds')).toBe('nds');
+    expect(scriptConsole('address $00012345\nmov dword ptr [esi + 0x10], 0x63')).toBe('xbox');
+    expect(scriptConsole('address $00100000\npush ebp', 'ps2')).toBe('xbox');
+    expect(scriptConsole('address $00100000\nnop', 'xbox')).toBe('xbox');
   });
 
   it('knows which consoles have a dialect and its language', () => {
@@ -19,6 +24,8 @@ describe('CDS dialects', () => {
     expect(hasCds('n64') || hasCds(undefined)).toBe(false);
     expect(CDS_DIALECTS.ps2.language).toBe(CDS_LANGUAGE);
     expect(CDS_DIALECTS.nds).toMatchObject({ language: CDS_NDS_LANGUAGE, format: 'nds-ar', cpu: 'arm9' });
+    expect(hasCds('xbox')).toBe(true);
+    expect(CDS_DIALECTS.xbox).toMatchObject({ language: CDS_XBOX_LANGUAGE, format: 'xbox-raw', cpu: 'x86' });
   });
 
   it('tells a script from plain codes', () => {

@@ -1,5 +1,6 @@
-// CDS comes in one dialect per console whose emulator compiles it: the PS2's (R5900, Ps2Emulator's `ps2 cds`) and
-// the DS's (ARM and Thumb, NdsEmulator's `nds cds`, from Code Designer NDS). Each has its own editor language, the
+// CDS comes in one dialect per console whose emulator compiles it: the PS2's (R5900, Ps2Emulator's `ps2 cds`), the
+// DS's (ARM and Thumb, NdsEmulator's `nds cds`, from Code Designer NDS) and the Xbox's (x86 in Intel syntax,
+// XboxEmulator's `xbox cds`). Each has its own editor language, the
 // emulator console it runs on, and how its result is applied. This file picks a script's dialect and holds the DS
 // grammar; the PS2's is in cdsLanguage.ts.
 
@@ -7,6 +8,7 @@ import type * as Monaco from 'monaco-editor';
 import { CDS_LANGUAGE, DIRECTIVES, MNEMONICS, PREPROCESSOR, REGISTERS } from './cdsLanguage';
 
 export const CDS_NDS_LANGUAGE = 'cds-nds';
+export const CDS_XBOX_LANGUAGE = 'cds-xbox';
 
 export interface CdsDialect {
   /** The console id, as emulators describe it, whose launch configurations compile it. */
@@ -105,6 +107,85 @@ export const NDS_LANGUAGE_CONFIGURATION: Monaco.languages.LanguageConfiguration 
   autoClosingPairs: [{ open: '"', close: '"' }, { open: '(', close: ')' }, { open: '[', close: ']' }, { open: '{', close: '}' }],
 };
 
+// ── The Xbox dialect ────────────────────────────────────────────────────────────────────────────────────────────────
+
+export const XBOX_DIRECTIVES = ['address', 'org', 'hexcode', 'halfcode', 'bytecode', 'float', 'string', 'align', 'scope'];
+
+export const XBOX_PREPROCESSOR = ['const', 'alias', 'macro', 'endmacro', 'include', 'if', 'else', 'endif'];
+
+/** The x86 instructions XboxEmulator's assembler takes (Pentium III: integer, x87, MMX moves, SSE1). */
+export const XBOX_MNEMONICS = [
+  'adc', 'add', 'and', 'bsf', 'bsr', 'bswap', 'bt', 'btc', 'btr', 'bts', 'call', 'cbw', 'cdq', 'clc', 'cld', 'cli',
+  'cmc', 'cmova', 'cmovae', 'cmovb', 'cmovbe', 'cmove', 'cmovg', 'cmovge', 'cmovl', 'cmovle', 'cmovne', 'cmovns',
+  'cmovs', 'cmp', 'cmpsb', 'cmpsd', 'cpuid', 'cwd', 'cwde', 'dec', 'div', 'hlt', 'idiv', 'imul', 'inc', 'int', 'int3',
+  'ja', 'jae', 'jb', 'jbe', 'je', 'jecxz', 'jg', 'jge', 'jl', 'jle', 'jmp', 'jne', 'jno', 'jnp', 'jns', 'jo', 'jp',
+  'js', 'lahf', 'lea', 'leave', 'lock', 'lodsb', 'lodsd', 'loop', 'mov', 'movsb', 'movsd', 'movsw', 'movsx', 'movzx',
+  'mul', 'neg', 'nop', 'not', 'or', 'pop', 'popad', 'popfd', 'push', 'pushad', 'pushfd', 'rcl', 'rcr', 'rdtsc', 'rep',
+  'repe', 'repne', 'ret', 'retf', 'rol', 'ror', 'sahf', 'sal', 'sar', 'sbb', 'scasb', 'scasd', 'seta', 'setae', 'setb',
+  'setbe', 'sete', 'setg', 'setge', 'setl', 'setle', 'setne', 'shl', 'shr', 'stc', 'std', 'sti', 'stosb', 'stosd',
+  'stosw', 'sub', 'test', 'ud2', 'xchg', 'xor',
+  'fabs', 'fadd', 'faddp', 'fchs', 'fcom', 'fcomp', 'fcompp', 'fcos', 'fdiv', 'fdivp', 'fdivr', 'fdivrp', 'fild',
+  'fist', 'fistp', 'fld', 'fld1', 'fldcw', 'fldz', 'fmul', 'fmulp', 'fninit', 'fnstcw', 'fnstsw', 'fsin', 'fsqrt',
+  'fst', 'fstp', 'fsub', 'fsubp', 'fsubr', 'fsubrp', 'fucomp', 'fxch',
+  'addps', 'addss', 'andnps', 'andps', 'comiss', 'cvtsi2ss', 'cvtss2si', 'cvttss2si', 'divps', 'divss', 'emms',
+  'maxps', 'maxss', 'minps', 'minss', 'movaps', 'movd', 'movhps', 'movlps', 'movq', 'movss', 'movups', 'mulps', 'mulss',
+  'orps', 'rcpss', 'rsqrtss', 'shufps', 'sqrtps', 'sqrtss', 'subps', 'subss', 'ucomiss', 'unpckhps', 'unpcklps', 'xorps',
+];
+
+export const XBOX_REGISTERS = [
+  'eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi', 'ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di', 'al', 'cl',
+  'dl', 'bl', 'ah', 'ch', 'dh', 'bh', 'es', 'cs', 'ss', 'ds', 'fs', 'gs', 'cr0', 'cr2', 'cr3', 'cr4', 'dr0', 'dr1',
+  'dr2', 'dr3', 'dr6', 'dr7', 'st', 'mm0', 'mm1', 'mm2', 'mm3', 'mm4', 'mm5', 'mm6', 'mm7', 'xmm0', 'xmm1', 'xmm2',
+  'xmm3', 'xmm4', 'xmm5', 'xmm6', 'xmm7',
+];
+
+const XBOX_SIZES = ['byte', 'word', 'dword', 'qword', 'tbyte', 'xmmword', 'ptr', 'offset'];
+
+/** Highlighting for the Xbox dialect: `//` and `;` comments, `[memory]` operands, `dword ptr` sizes. */
+export const XBOX_MONARCH: Monaco.languages.IMonarchLanguage = {
+  ignoreCase: true,
+  directives: XBOX_DIRECTIVES,
+  preprocessor: XBOX_PREPROCESSOR,
+  mnemonics: XBOX_MNEMONICS,
+  registers: XBOX_REGISTERS,
+  sizes: XBOX_SIZES,
+  tokenizer: {
+    root: [
+      [/\/\*/, 'comment', '@comment'],
+      [/(\/\/|;).*$/, 'comment'],
+      [/"([^"\\]|\\.)*"/, 'string'],
+      [/^\s*[0-9a-fA-F]{8}[\s:]+[0-9a-fA-F]{8}\s*$/, 'number.hex'],
+      [/^\s*:?[a-zA-Z_][\w.]*:/, 'type.identifier'],
+      [/:[a-zA-Z_][\w.]*/, 'type.identifier'],
+      [/-?(\$|0x)[0-9a-fA-F]+\b/, 'number.hex'],
+      [/-?[0-9][0-9a-fA-F]*h\b/, 'number.hex'],
+      [/-?\d+(\.\d+)?\b/, 'number'],
+      [/st\(\d\)/, 'variable'],
+      [/[a-zA-Z_][\w.]*/, {
+        cases: {
+          '@directives': 'keyword',
+          '@preprocessor': 'keyword.control',
+          '@registers': 'variable',
+          '@sizes': 'keyword',
+          '@mnemonics': 'predefined',
+          '@default': 'identifier',
+        },
+      }],
+      [/[{}()[\]]/, '@brackets'],
+    ],
+    comment: [
+      [/\*\//, 'comment', '@pop'],
+      [/./, 'comment'],
+    ],
+  },
+};
+
+export const XBOX_LANGUAGE_CONFIGURATION: Monaco.languages.LanguageConfiguration = {
+  comments: { lineComment: '//', blockComment: ['/*', '*/'] },
+  brackets: [['{', '}'], ['[', ']'], ['(', ')']],
+  autoClosingPairs: [{ open: '"', close: '"' }, { open: '(', close: ')' }, { open: '[', close: ']' }, { open: '{', close: '}' }],
+};
+
 // ── Picking the dialect ─────────────────────────────────────────────────────────────────────────────────────────────
 
 export const CDS_DIALECTS: Record<string, CdsDialect> = {
@@ -118,6 +199,11 @@ export const CDS_DIALECTS: Record<string, CdsDialect> = {
     directives: NDS_DIRECTIVES, preprocessor: NDS_PREPROCESSOR, mnemonics: NDS_MNEMONICS, registers: NDS_REGISTERS,
     dollarRegisters: false, labelSpaces: ['ee', 'arm9', 'arm7'],
   },
+  xbox: {
+    console: 'xbox', language: CDS_XBOX_LANGUAGE, format: 'xbox-raw', cpu: 'x86',
+    directives: XBOX_DIRECTIVES, preprocessor: XBOX_PREPROCESSOR, mnemonics: XBOX_MNEMONICS, registers: XBOX_REGISTERS,
+    dollarRegisters: false, labelSpaces: ['ee', 'x86'],
+  },
 };
 
 export const CDS_LANGUAGES = Object.values(CDS_DIALECTS).map(d => d.language);
@@ -129,6 +215,8 @@ export function hasCds(consoleId: string | undefined): boolean {
 
 /** A line of the DS dialect only: `cpu arm9|arm7`, `arm` or `thumb` on its own. */
 const DS_LINE = /^\s*(?:cpu\s+arm[79]|arm|thumb)\s*(?:(?:\/\/|;|@).*)?$/im;
+/** A line of the Xbox dialect only: a 32-bit x86 register or a `dword ptr` style memory size. */
+const XBOX_LINE = /\b(?:e[abcd]x|e[sd]i|e[bs]p|(?:byte|word|dword|qword|tbyte|xmmword)\s+ptr)\b/i;
 /** A line of the PS2 dialect only: an R5900 register that is not also hex (`$v0`, `$sp`, `$ra`). */
 const PS2_LINE = /\$(?:zero|at|v[01]|t\d|s[0-7]|k[01]|gp|sp|ra)\b/i;
 
@@ -136,6 +224,7 @@ const PS2_LINE = /\$(?:zero|at|v[01]|t\d|s[0-7]|k[01]|gp|sp|ra)\b/i;
  *  console, when it has a dialect), else the PS2. */
 export function scriptConsole(source: string, fallback?: string): string {
   if (DS_LINE.test(source)) { return 'nds'; }
+  if (XBOX_LINE.test(source)) { return 'xbox'; }
   if (PS2_LINE.test(source)) { return 'ps2'; }
   return hasCds(fallback) ? fallback! : 'ps2';
 }

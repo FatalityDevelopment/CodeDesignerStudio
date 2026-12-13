@@ -14,8 +14,8 @@ import { getChannel } from '../../platform/output';
 import * as editors from '../../workbench/editorService';
 import { FILE_EDITOR, fileState, whenMonacoLoads, type MonacoApi } from '../files/textFiles';
 import {
-  CDS_DIALECTS, CDS_LANGUAGES, CDS_NDS_LANGUAGE, NDS_LANGUAGE_CONFIGURATION, NDS_MONARCH, scriptConsole,
-  type CdsDialect,
+  CDS_DIALECTS, CDS_LANGUAGES, CDS_NDS_LANGUAGE, CDS_XBOX_LANGUAGE, NDS_LANGUAGE_CONFIGURATION, NDS_MONARCH,
+  scriptConsole, XBOX_LANGUAGE_CONFIGURATION, XBOX_MONARCH, type CdsDialect,
 } from './cdsDialects';
 import {
   applyPlan, assertHolds, CDS_LANGUAGE, LANGUAGE_CONFIGURATION, labelsIn, markersFor, MONARCH, resultText, type CdsResult,
@@ -133,6 +133,9 @@ function registerLanguage(monaco: MonacoApi): void {
   monaco.languages.register({ id: CDS_NDS_LANGUAGE, aliases: ['Code Designer Script (DS)', 'CDS (DS)'] });
   monaco.languages.setMonarchTokensProvider(CDS_NDS_LANGUAGE, NDS_MONARCH);
   monaco.languages.setLanguageConfiguration(CDS_NDS_LANGUAGE, NDS_LANGUAGE_CONFIGURATION);
+  monaco.languages.register({ id: CDS_XBOX_LANGUAGE, aliases: ['Code Designer Script (Xbox)', 'CDS (Xbox)'] });
+  monaco.languages.setMonarchTokensProvider(CDS_XBOX_LANGUAGE, XBOX_MONARCH);
+  monaco.languages.setLanguageConfiguration(CDS_XBOX_LANGUAGE, XBOX_LANGUAGE_CONFIGURATION);
   for (const dialect of Object.values(CDS_DIALECTS)) { registerCompletion(monaco, dialect); }
   followModels(monaco);
 }
