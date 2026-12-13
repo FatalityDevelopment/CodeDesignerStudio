@@ -13,9 +13,7 @@ describe('Discord presence', () => {
       state: 'PlayStation 2',
       assets: {
         large_image: 'https://raw.githubusercontent.com/xlenore/ps2-covers/main/covers/default/SCUS-97275.jpg',
-        large_text: 'SOCOM II: U.S. Navy SEALs',
-        small_image: 'code_designer',
-        small_text: 'Code Designer Studio · Ps2Emulator',
+        large_text: 'SOCOM II: U.S. Navy SEALs · Ps2Emulator',
       },
       timestamps: { start: 1_700_000_000 },
     });
@@ -26,8 +24,18 @@ describe('Discord presence', () => {
     expect(idle.details).toBe('Idle');
     expect(idle.state).toBe('PlayStation 2 · AI is working');
     expect(idle.assets).toEqual({ large_image: 'code_designer', large_text: 'Code Designer Studio' });
+    // A game without box art shows the logo too.
+    expect(presenceActivity({ console: 'PlayStation 2', emulator: 'Ps2Emulator', game: 'SOCOM II', ai: false, since }).assets)
+      .toEqual({ large_image: 'code_designer', large_text: 'Code Designer Studio · Ps2Emulator' });
     expect(presenceActivity({ ai: false, since }).state).toBe('No emulator running');
     expect(presenceActivity({ ai: true, since }).state).toBe('AI is working');
+  });
+
+  it('shows the logo beside a cover only when asked', () => {
+    const cover = 'https://example.com/c.jpg';
+    expect(presenceActivity({ game: 'SOCOM II', cover, ai: false, since, logo: true }).assets).toEqual({
+      large_image: cover, large_text: 'SOCOM II', small_image: 'code_designer', small_text: 'Code Designer Studio',
+    });
   });
 
   it('keeps text within what Discord takes', () => {

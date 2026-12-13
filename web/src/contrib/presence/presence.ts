@@ -12,10 +12,12 @@ import { description, status } from '../console/consoleService';
 
 export const PRESENCE_SETTING = 'discord.presence';
 export const APPLICATION_SETTING = 'discord.applicationId';
-/** Code Designer's Discord application: its name and pictures (`code_designer`) are what Discord shows. */
+export const LOGO_SETTING = 'discord.showLogo';
+/** Code Designer's Discord application: its name is what Discord shows the presence as. */
 export const DEFAULT_APPLICATION_ID = '1490548720293642381';
-/** The application's own picture, shown with no game (and small beside a game's cover). */
-const LOGO = 'code_designer';
+/** The application's own picture (an art asset uploaded to it): shown when there is no box cover, and small beside
+ *  one with discord.showLogo. */
+export const LOGO = 'code_designer';
 
 /** What the presence is made from. */
 export interface PresenceInput {
@@ -29,6 +31,8 @@ export interface PresenceInput {
   cover?: string;
   /** Whether Claude is working in the chat. */
   ai: boolean;
+  /** Whether the application's logo shows small beside the cover too (with no cover it is the picture anyway). */
+  logo?: boolean;
   /** Since when (ms) this game, or idling, has been going. */
   since: number;
 }
@@ -38,9 +42,13 @@ export function presenceActivity(input: PresenceInput): Record<string, unknown> 
   const details = fit(input.game ?? 'Idle');
   const parts = [input.console, input.ai ? 'AI is working' : undefined].filter((p): p is string => !!p);
   const state = parts.length ? fit(parts.join(' · ')) : 'No emulator running';
+  // The game's cover is the picture; with no game, or no cover for it, the logo is.
   const studio = input.emulator ? `Code Designer Studio · ${input.emulator}` : 'Code Designer Studio';
-  const assets: Record<string, string> = input.cover && input.game
-    ? { large_image: input.cover, large_text: fit(input.game), small_image: LOGO, small_text: fit(studio) }
+  const cover = input.cover && input.game
+    ? { large_image: input.cover, large_text: fit(input.emulator ? `${input.game} · ${input.emulator}` : input.game) }
+    : undefined;
+  const assets = cover
+    ? { ...cover, ...(input.logo ? { small_image: LOGO, small_text: fit(studio) } : {}) }
     : { large_image: LOGO, large_text: fit(studio) };
   return { details, state, assets, timestamps: { start: Math.floor(input.since / 1000) } };
 }
@@ -79,7 +87,11 @@ export function activatePresence(): void {
       },
       [APPLICATION_SETTING]: {
         type: 'string', default: DEFAULT_APPLICATION_ID,
-        description: 'The Discord application (client) ID the presence is shown as. Its name and its `code_designer` picture are what Discord shows.',
+        description: 'The Discord application (client) ID the presence is shown as: its name is what Discord shows.',
+      },
+      [LOGO_SETTING]: {
+        type: 'boolean', default: false,
+        description: 'Show the Code Designer logo small beside the game\'s box cover in the Discord presence. With no cover the logo is the picture anyway. It is the application\'s `code_designer` art asset (Discord Developer Portal → Rich Presence → Art Assets).',
       },
     },
   });
@@ -106,6 +118,7 @@ export function activatePresence(): void {
       game,
       cover: connected ? publicCover(consoleId, serial) : undefined,
       ai: !!chatState()?.busy,
+      logo: getSetting<boolean>(LOGO_SETTING) === true,
       since,
     }) : null;
     const message = presenceMessage(applicationId, activity);
