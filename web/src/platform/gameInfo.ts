@@ -59,8 +59,58 @@ export function coverUrls(consoleId: string, serial: string | undefined, title?:
   }
   if (!info || !s) { return urls; }
   if (info.gameDb) { urls.push(`/api/art/gamedb?${new URLSearchParams({ console: info.gameDb, serial: s, ...(t ? { title: t } : {}) })}`); }
-  if (info.covers) { urls.push(`/api/art?${new URLSearchParams({ url: info.covers.replace('{serial}', encodeURIComponent(s)) })}`); }
+  if (info.covers) {
+    // With a cover index, the serial of the cover to fetch (none when the source has no cover of the game).
+    const cover = info.coverIndex ? coverSerialIn(coverIndex(consoleId), s) : s;
+    if (cover) { urls.push(`/api/art?${new URLSearchParams({ url: coverUrl(info.covers, cover) })}`); }
+  }
   return urls;
+}
+
+/** A cover source's URL for `serial`: {serial} is the serial, {serial:N} its first N characters. */
+export function coverUrl(template: string, serial: string): string {
+  return template.replace(/\{serial(?::(\d+))?\}/g, (_, n?: string) => encodeURIComponent(n ? serial.slice(0, Number(n)) : serial));
+}
+
+/**
+ * The serials a cover source has pictures for, and how many of a serial's first characters name its game (the rest
+ * are its release: version, region). A pack names one when its source keeps covers by release (Xbox discs by XMID).
+ */
+export interface CoverIndex { game: number; serials: string[] }
+
+/**
+ * The serial of the cover to show for `serial` from a source with `index`: its own when the source has it, else
+ * another release of the same game, one for the same region (the serial's last character) first. Undefined when the
+ * source has none of the game, or while the index loads.
+ */
+export function coverSerialIn(index: CoverIndex | undefined, serial: string): string | undefined {
+  if (!index) { return undefined; }
+  if (index.serials.includes(serial)) { return serial; }
+  const game = serial.slice(0, index.game);
+  const releases = index.serials.filter(s => s.slice(0, index.game) === game);
+  return releases.find(s => s.at(-1) === serial.at(-1)) ?? releases[0];
+}
+
+const coverIndexes = signal<Record<string, CoverIndex | 'loading' | 'none'>>({});
+
+/** A console's cover index, loading it the first time (undefined until loaded, or when it has none). Reactive. */
+export function coverIndex(consoleId: string): CoverIndex | undefined {
+  const state = coverIndexes()[consoleId];
+  if (state === undefined) { void loadCoverIndex(consoleId); return undefined; }
+  return typeof state === 'object' ? state : undefined;
+}
+
+async function loadCoverIndex(consoleId: string): Promise<void> {
+  const url = consoleInfo(consoleId)?.coverIndex;
+  if (!url) { return; }
+  coverIndexes.update(c => ({ ...c, [consoleId]: 'loading' }));
+  try {
+    const data = await (await fetch(url)).json() as Partial<CoverIndex>;
+    const index = { game: Number(data.game) || 0, serials: (data.serials ?? []).map(String) };
+    coverIndexes.update(c => ({ ...c, [consoleId]: index }));
+  } catch {
+    coverIndexes.update(c => ({ ...c, [consoleId]: 'none' }));
+  }
 }
 
 const lists = signal<Record<string, GameEntry[] | 'loading' | 'none'>>({});

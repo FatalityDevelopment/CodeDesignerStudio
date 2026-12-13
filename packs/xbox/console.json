@@ -36,7 +36,9 @@
         "setting": "xboxEmulator.hdd"
       }
     ],
-    "gameDb": "XBOX"
+    "gameDb": "XBOX",
+    "covers": "https://raw.githubusercontent.com/MobCat/MobCats-original-xbox-game-list/main/thumbnail/{serial:2}/{serial}.jpg",
+    "coverIndex": "covers.json"
   },
   "emulators": [
     {

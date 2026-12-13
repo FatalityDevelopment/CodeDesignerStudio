@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { registerConsole, type ConsoleInfo } from './consoles';
 import { userSettings } from './configuration';
-import { ARTWORK_FOLDERS_SETTING, artworkFolders, coverUrls, normalizeSerial, serialIn } from './gameInfo';
+import { ARTWORK_FOLDERS_SETTING, artworkFolders, coverSerialIn, coverUrl, coverUrls, normalizeSerial, serialIn } from './gameInfo';
 
 describe('game serials', () => {
   it('are written as cover sources and game lists write them', () => {
@@ -80,5 +80,22 @@ describe('game covers', () => {
   it('come from no folder when the setting is not a list', () => {
     userSettings.set({ [ARTWORK_FOLDERS_SETTING]: { nds: 'F:\\Games\\Art\\NDS' } });
     try { expect(artworkFolders('nds')).toEqual([]); } finally { userSettings.set({}); }
+  });
+});
+
+describe('cover sources', () => {
+  it('put the serial, or its first characters, in the URL', () => {
+    expect(coverUrl('https://covers.example/{serial:2}/{serial}.jpg', 'MS00402A')).toBe('https://covers.example/MS/MS00402A.jpg');
+    expect(coverUrl('https://covers.example/{serial}.jpg', 'SLUS-21693')).toBe('https://covers.example/SLUS-21693.jpg');
+  });
+
+  it('with an index, fall back to another release of the game, the same region first', () => {
+    const index = { game: 5, serials: ['MS00402A', 'MS00403E', 'MS00406J', 'MS10004W'] };
+    expect(coverSerialIn(index, 'MS00403E')).toBe('MS00403E');
+    expect(coverSerialIn(index, 'MS00405E')).toBe('MS00403E');
+    expect(coverSerialIn(index, 'MS00401W')).toBe('MS00402A');
+    expect(coverSerialIn(index, 'MS10010W')).toBe('MS10004W');
+    expect(coverSerialIn(index, 'EA00101A')).toBeUndefined();
+    expect(coverSerialIn(undefined, 'MS00402A')).toBeUndefined();
   });
 });
