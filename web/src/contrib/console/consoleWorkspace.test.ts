@@ -49,6 +49,8 @@ describe('console workspaces', () => {
     // No NVRAM: the argument is left empty, and launch() drops it with its flag.
     delete w.firmware.nvram;
     expect(workspaceLaunch(FILE, w).args.slice(2, 4)).toEqual(['--nvram', '']);
+    // Unless the console keeps it in a setting: then the setting fills it, as launch() resolves it.
+    expect(workspaceLaunch(FILE, w, ps2).args.slice(2, 4)).toEqual(['--nvram', '${config:ps2Emulator.nvram}']);
   });
 
   it('read back what they write, and say what is wrong with a broken file', () => {

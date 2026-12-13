@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchDistance, commentTokens, groupedHex, operandTokens, selectedBranch } from './disasmText';
+import { branchDistance, commentTokens, groupedHex, operandTokens, selectedBranch, wordText } from './disasmText';
 
 describe('disassembly text', () => {
   it('colour operands by register role', () => {
@@ -42,5 +42,13 @@ describe('disassembly text', () => {
     expect(selectedBranch(at('INSTRUCTION_FLOW_JUMP', 'j', 0x100, 0x200))).toBeNull();
     expect(selectedBranch(at('INSTRUCTION_FLOW_CALL', 'jal', 0x100, 0x200))).toBeNull();
     expect(selectedBranch(undefined)).toBeNull();
+  });
+
+  it('shows fixed-width instructions as words, variable-length ones as bytes', () => {
+    const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
+    expect(wordText(b64([0x21, 0x10, 0x00, 0x00]), false, 'mips-r5900')).toBe('00001021');
+    expect(wordText(b64([0x09, 0xd8]), false, 'x86')).toBe('09 D8');
+    expect(wordText(b64([0x8b, 0x45, 0x08, 0x90]), false, 'x86')).toBe('8B 45 08 90');
+    expect(wordText(b64([0x8d, 0x1c, 0x6b]), false, 'arm')).toBe('8D 1C 6B');
   });
 });

@@ -7,7 +7,7 @@ started, its game files, its firmware, and (with a script) anything extra such a
 
 ## Where packs live
 
-- `packs/<id>/` in this repository: shipped with Studio (PS2, N64, SNES, NES, GBA, GBC, GB, NDS, PS1, GameCube).
+- `packs/<id>/` in this repository: shipped with Studio (PS2, N64, SNES, NES, GBA, GBC, GB, NDS, PS1, GameCube, Xbox).
 - `%APPDATA%\CodeDesignerStudio\packs\<id>\`: installed by the user (Consoles view → Install from Folder…). An
   installed pack with a shipped pack's id replaces it, and uninstalling it brings the shipped one back.
 
@@ -65,7 +65,8 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
   menus|ingame|playable|perfect", "notes", "tested": "YYYY-MM-DD", "version", "emulator", "title", "region"}}}`. An
   entry names its emulator when it is not the file's, and its title and region when the game list does not have it.
 - **`console.firmware`**: what a new workspace asks for. `setting` names a setting holding the usual file (the PS2
-  pack uses `ps2Emulator.bios`). Firmware is never downloaded or shipped.
+  pack uses `ps2Emulator.bios`; the Xbox pack's flash, MCPX ROM, EEPROM and hard disk are `xboxEmulator.*` settings
+  it declares itself). A workspace that names no file of its own starts with the setting's. Firmware is never downloaded or shipped.
 - **`emulators`**: in order of preference. Where each one is on this machine is set once (Consoles view → Use
   Existing…) and kept in `console.emulatorPaths` (or in `pathSetting`, if given); workspaces start it as
   `${emulator:<id>}`, so a workspace can be shared between machines. `args` take the workspace placeholders:
