@@ -224,6 +224,11 @@ debugger and its memory regions.
   with a copy of your settings. Sign In can pre-fill the account's email; if the browser is signed in to another
   Claude account, open the sign-in link in a private window. The chat's account picker switches between them (a chat
   moved to another account starts a new Claude conversation, since each account keeps its own).
+- **Discord presence** (the Windows app), as Code Designer's: your Discord status shows the console you are
+  debugging ("PlayStation 2"), the game it runs or Idle, "AI is working" while Claude works in the chat, and the
+  game's box cover from its pack's cover source. Discord can be started before or after Studio. `discord.presence`
+  turns it off; `discord.applicationId` shows it as another Discord application (Code Designer's by default; its
+  `code_designer` art asset is the logo).
 
 ## Layout
 
@@ -286,7 +291,8 @@ It finds Studio from where it is (inside the checkout, any folder below it), els
 `CODE_DESIGNER_STUDIO_ROOT` when set.
 `CodeDesignerStudio.exe [--port 5181] [file]` opens a workspace file in it. Browser keys are off, so F5, Ctrl+P
 and the rest reach the workbench; links that open a window go to the default browser. Its browser profile is in
-`%LOCALAPPDATA%\CodeDesignerStudio\WebView2`.
+`%LOCALAPPDATA%\CodeDesignerStudio\WebView2`. While it is open it sets your Discord presence (`desktop/src/presence.rs`, over
+Discord's local pipe) from what the workbench reports (`web/src/contrib/presence`).
 
 The server listens on loopback only and refuses requests whose `Host` or browser `Origin` is not the workbench's
 own (a terminal is a shell; another web page must not be able to open one).
