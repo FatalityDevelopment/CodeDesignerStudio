@@ -1,12 +1,16 @@
 # Code Designer Studio
 
-A standalone PlayStation 2 debugger workbench for [Ps2Emulator](../Ps2Emulator), built to look and work like
-VS Code: title bar with menus and command centre, activity bar, side bar views, editor groups with tabs and
-splits, a bottom panel with Output and integrated terminals, a status bar, the command palette and keybindings.
+A game hacking and debugging workbench for consoles, built to look and work like VS Code: title bar with menus and
+command centre, activity bar, side bar views, editor groups with tabs and splits, a bottom panel with Output and
+integrated terminals, a status bar, the command palette and keybindings. It runs as a Windows app or in a browser,
+with Claude in the chat working in the emulator beside you.
 
-It replaces the Code Designer VS Code extension one feature at a time. The extension carries a lot that only
-makes sense for PCSX2; here each feature is rebuilt cleanly against Ps2Emulator's debug server, starting with the
-debugger and its memory regions.
+Each console comes from a pack (`packs/`): PlayStation 2 ([Ps2Emulator](../Ps2Emulator)), Nintendo DS
+(NdsEmulator), Xbox (XboxEmulator), and Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Nintendo 64,
+PlayStation and GameCube (PX86). Studio drives every emulator through the same debug protocol.
+
+It replaces the Code Designer VS Code extension one feature at a time. The extension carries a lot that only made
+sense for PCSX2; here each feature is rebuilt cleanly against the emulators' own debug servers.
 
 ## What works
 
@@ -24,7 +28,8 @@ debugger and its memory regions.
 - **AI chat** (secondary side bar, Ctrl+Alt+I): Claude works in the open folder through Claude Code, run on this
   machine with your own Claude Code sign-in, or with an Anthropic API key. Replies stream in as Markdown; each
   tool call is a card (diffs for edits, output for commands); edits and commands ask first (Allow / Always Allow /
-  Deny). With `ps2Emulator.path` set it also gets Ps2Emulator's debugger tools. Chats are saved and resume.
+  Deny). Connected to an emulator with an MCP server (Ps2Emulator, NdsEmulator, XboxEmulator), it also gets that
+  emulator's debugger tools. Chats are saved and resume.
 - **Claude uses the workbench as you do:** every chat gets Studio's own MCP server (`studio`,
   `server/src/mcp/studio.ts`), whose tools run in the Studio window used last: `ui_state` (editors, side bars,
   panel, what is open on top, the emulator), `ui_snapshot` (the visible UI as an outline, every control numbered),
@@ -52,15 +57,14 @@ debugger and its memory regions.
   Code's `/context` does: system prompt, tools, each MCP server's tool definitions (loaded or deferred, per
   tool), memory files, skills and the conversation; then this chat's turns, the tools whose results were
   largest, the session's tokens and cost per model, and the Claude plan's rate limits.
-- **Emulators (Run and Debug, Ctrl+Shift+D):** Studio drives any emulator that speaks the Console Debug
-  Protocol (`server/proto/consoledbg`, from the console-debug-protocol repository): Ps2Emulator today, PX86
-  next. Launch configurations (Settings → Emulators, like VS Code's launch.json, with `${config:…}`,
-  `${pickFile:…}` and `${portFile}`) start one; Attach connects to one already running. The Run side bar shows
-  what the target describes (its CPUs and their program counters when paused, every memory space, screens,
-  controller ports, storage) with Pause (F6), Continue (F5), Step Over/Into/Out (F10/F11/Shift+F11) and Stop
-  (Shift+F5). The Game view streams the screen, with the keyboard as the first controller while it has focus
-  (arrows, X C Z S, Q E 1 3, Enter, Right Shift; `console.keyboard` changes them). Emulator output goes to the
-  Emulator output channel.
+- **Emulators (Run and Debug, Ctrl+Shift+D):** Studio drives any emulator that speaks the Console Debug Protocol
+  (`server/proto/consoledbg`, from the console-debug-protocol repository): Ps2Emulator, NdsEmulator, XboxEmulator and
+  PX86. Launch configurations (Settings → Emulators, like VS Code's launch.json, with `${config:…}`, `${pickFile:…}`
+  and `${portFile}`) start one; Attach connects to one already running. The Run side bar shows what the target
+  describes (its CPUs and their program counters when paused, every memory space, screens, controller ports, storage)
+  with Pause (F6), Continue (F5), Step Over/Into/Out (F10/F11/Shift+F11) and Stop (Shift+F5). The Game view streams
+  the screen, with the keyboard as the first controller while it has focus (arrows, X C Z S, Q E 1 3, Enter, Right
+  Shift; `console.keyboard` changes them). Emulator output goes to the Emulator output channel.
 - **Debugger:**
   - **Disassembly editor:** any CPU's code as the emulator disassembles it. It follows the program counter, and you
     can click the margin (or press F9) for breakpoints, click a branch target to go there (with Back), and right-click
@@ -68,7 +72,8 @@ debugger and its memory regions.
     forward at the program counter of the CPU that stopped and follows it again (`debug.focusEditorOnBreak`). Go To,
     Set PC and branch targets refuse an address the CPU cannot have or where its bus maps nothing, before the emulator
     is asked. Search's byte, string and reference modes read the whole range raw in one request
-    (`/api/console/read`); on the DS, RAM and ROM regions are searchable.
+    (`/api/console/read`); on the DS, RAM and ROM regions are searchable. The CodeDesigner dragon shows faintly
+    behind the listing, as in Code Designer.
   - **Memory editor:** any memory space as hex and text, including 4 GiB address spaces. It has Go to, Live refresh
     while running, typed edits in writable spaces, highlights for changed bytes, u8/u16/u32 at the cursor, and
     break-on-read/write from the context menu.
@@ -99,25 +104,38 @@ debugger and its memory regions.
   those messages into a captured frame (fields by name, encrypted with a session key if you like, checksums fixed)
   and injects it to the PS2 or sends it from the PS2. The server ports follow `network.serverPorts`; the Medius
   tables are generated from Code Designer's multiplayer server (`web/scripts/gen-medius-tables.mjs`).
+- **PS2 Online:** Ps2Emulator's private online servers (DNS, DNAS, patch, MUIS, MAS, MLS, NAT, DME), set up under
+  Settings → Consoles → PlayStation 2 → PS2 Online: DNAS certificates and captured packets, the data folder (Code
+  Designer's multiplayer server's `server-data.json` carries over), the universe's name and news, and its rooms and
+  games. The Online Servers screen shows each server's state and traffic and who is online; their log is the PS2
+  Online output channel.
+- **Debug Commands** (the Debug Commands command), as Code Designer's Debug page: the scripts in your Mods folder's
+  `debug-commands.json` (bots, lobby tools, memory pokes, mod installers) as cards, each run in a new terminal with
+  one click; search, categories, add, edit, import and export. Scripts reach the game through the Code Designer
+  Bridge (`127.0.0.1:8765`, Code Designer's PCSX2 bridge protocol), which Studio serves for the emulator it is
+  connected to, so they run unchanged.
 - **Console Setup** (gear in the Run side bar or the Game view), built from what the emulator describes:
   - **Controllers:** each port's device, and every control bound to a key or a gamepad button/stick (click, then
     press). A live test lights up as you press. Bindings are kept per console and port; the defaults fit every pad.
-    When the console's pack has a picture of the controller (PS2, N64, SNES), each control is a dot on it that
-    lights up while pressed (sticks move); click one, then press a key to bind it.
+    When the console's pack has a picture of the controller (PS2, Xbox, DS, N64, SNES), each control is a dot on it
+    that lights up while pressed (sticks move); click one, then press a key to bind it.
     In the Game view the keyboard plays port 1, and gamepad n plays port n.
   - **Memory Cards & Storage:** each slot's medium, with New (a fresh card), Insert, Eject and Save Now, swappable
     while playing. Ejecting saves a card to its own file, and Stop saves every card before ending the emulator.
     Where the emulator keeps cards as folders (Ps2Emulator, as PCSX2's folder cards), New Folder… and Insert
     Folder… use a folder of saves instead; a workspace's card without a file extension is created as one. A hard
     disk slot's New… asks the size (images are sparse: they take room as written).
-  - **Accessories** (expansion paks and add-ons) for emulators that report them. Ps2Emulator's expansion bay takes the network adapter, with or without its hard disk; the
-    disk's image is then chosen under Memory Cards & Storage. Changes apply when the game next starts.
+  - **Accessories** (expansion paks and add-ons) for emulators that report them. Ps2Emulator's expansion bay takes the
+    network adapter, with or without its hard disk; the disk's image is then chosen under Memory Cards & Storage.
+    Changes apply when the game next starts.
 - **Settings per console:** Settings has a section for each console under Consoles (Game Boy … PlayStation 2, Super
-  Nintendo): where its emulators are, and everything set for that console before it starts. PlayStation 2 holds
-  Ps2Emulator, PS2 Online and the Packet Viewer's ports.
+  Nintendo, Xbox): where its emulators are, and everything set for that console before it starts. PlayStation 2
+  holds Ps2Emulator, PS2 Online and the Packet Viewer's ports; Xbox holds XboxEmulator's.
 - **Ps2Emulator settings:** Memory Card 1 and 2 (an image or a folder card, as PCSX2's), Network (plugs in the
   network adapter, `--network`) and Hard Disk (an image for it, `--hdd`) go on every launch. Launch arguments
   take `${configFlag:<setting>:<flag>}`, the flag when a checkbox setting is on.
+- **XboxEmulator settings:** the flash BIOS (needed to boot), the MCPX boot ROM, the EEPROM (needed with a retail
+  BIOS), the hard disk (an `.img`, or xemu's `.qcow2`) and how much RAM the console has.
 - **Consoles (console packs):** each console comes from a pack (`packs/<id>/console.json`, see
   `docs/console-packs.md`): its game files, firmware, the emulators that run it and how they start. The Consoles
   view lists them with each emulator's state; a pack's page has Use Existing… (where its emulator is on this
@@ -176,27 +194,32 @@ debugger and its memory regions.
   asks its API, `PX86_GAMEDB_URL` to point it elsewhere), else from the pack's cover source; downloaded covers are
   fetched once and kept.
 - **Code Designer Script** (`.cds` files, the Cheat Manager and code entry): scripts compile with the emulator of
-  their console (`<program> cds check|compile - --json`, through `/api/console/cds`), so the editor's diagnostics
-  and Apply match what the emulator builds. Two dialects, each with its own highlighting and completion: the PS2's
-  (R5900, Ps2Emulator's `ps2 cds`) and the DS's (ARM and Thumb, `cpu arm9|arm7`, `freeze`/`cond`/`timer` cheats,
-  NdsEmulator's `nds cds`, from Code Designer NDS). A script's own lines pick its dialect (`thumb`, `cpu arm7`,
-  `$v0`), else the open workspace's or the connected console. Apply checks the asserts (`== != < >`), sends the
-  codes to the emulator's cheat engine (`ps2-raw`, or Action Replay DS codes as `nds-ar`) and sets breakpoints and
-  watchpoints on the script's CPU. On the DS a cheat may be a script or plain codes in any of the pack's formats.
+  their console (`<program> cds check|compile - --json`, through `/api/console/cds`), so the editor's diagnostics and
+  Apply match what the emulator builds. A `.cds` file opens in the script editor. Three dialects, each with its own
+  highlighting and completion: the PS2's (R5900, Ps2Emulator's `ps2 cds`), the DS's (ARM and Thumb, `cpu arm9|arm7`,
+  `freeze`/`cond`/`timer` cheats, NdsEmulator's `nds cds`, from Code Designer NDS) and the Xbox's (x86 in Intel
+  syntax, `dword ptr` sizes, `setreg`, `mem`, `pointer`, `if`/`while`/`repeat`, functions, `freeze`/`cond`/`timer`;
+  XboxEmulator's `xbox cds`). A script's own lines pick its dialect (`thumb`, `cpu arm7`, `$v0`, a 32-bit register or
+  a `ptr` size), else the open workspace's or the connected console. Apply checks the asserts (`== != < >`), sends the
+  codes to the emulator's cheat engine (`ps2-raw`, Action Replay DS codes as `nds-ar`, or `xbox-raw` on the Xbox's
+  `x86` CPU) and sets breakpoints and watchpoints on the script's CPU. On the DS a cheat may be a script or plain
+  codes in any of the pack's formats.
 - **Convert Cheat Codes** (command palette): paste a code list, and it is converted between the console's formats,
   keeping titles and descriptions; Auto-detect recognises the format, Swap converts back, and formats that need it
   ask for options (AR MAX game id and region, GameShark key, Action Replay seed). The PS2 pack converts device to
   device between every format omniconvert knows: raw codes for each device, Action Replay v1/v2 and MAX,
   CodeBreaker v1+ and v7 (with or without the key line), GameShark/Xploder v3-v5. It is ported from omniconvert and
   cb2util and checked against both: 144 conversions made by omniconvert's own code, and cb2util's test lists.
+  The Xbox pack's raw codes (`xbox.raw`: CodeBreaker's raw layout on the CPU's linear addresses) are recognised by
+  Auto-detect, and Memory Diff's Copy as Codes writes them for the `x86` space.
 - **Opening workspaces from Windows:** with Open workspace files with Studio (bottom of the Consoles view, or
   `console.fileAssociations`), every enabled console's workspace type (.cdps2, .cdn64 …) opens in Studio when
   double-clicked. It is registered for your Windows account only (no administrator), follows packs being enabled or
   disabled, and is taken back when turned off. The file goes to the Studio tab used last; if Studio is not running,
   `server/src/open.ts` starts the server and opens Studio in the default browser.
 - **Console workspaces:** one file per game, with an extension per console (`.cdps2`, `.cdn64`, `.cdsnes`,
-  `.cdnes`, `.cdgba`, `.cdgbc`, `.cdgb`, `.cdnds`, `.cdps1`, `.cdgc`). Each holds how the emulator starts,
-  the game, BIOS and firmware, the memory cards and other media, controller bindings, and the editors to open.
+  `.cdnes`, `.cdgba`, `.cdgbc`, `.cdgb`, `.cdnds`, `.cdps1`, `.cdgc`, `.cdxbox`). Each holds how the emulator
+  starts, the game, BIOS and firmware, the memory cards and other media, controller bindings, and the editors to open.
   Paths inside the workspace's folder are kept relative, so a workspace can live in git with its cards.
   - New Console Workspace… (Run side bar) asks for the console, the name, the game and the firmware.
   - Opening one shows it as a form (Edit as JSON for the text) and makes it the workspace F5 starts.
@@ -210,9 +233,9 @@ debugger and its memory regions.
 - **Models:** the chat's picker lists Claude Code's models with the exact model each runs (Opus ·
   claude-opus-5-5), and only the effort levels that model supports; the chat header shows the model in use and
   its MCP servers' status.
-- **MCP Servers:** Claude Code's servers by scope (user, this folder private, this folder shared) plus
-  Code Designer's own (Ps2Emulator), each checked live (connected with its tools, failed with why, needs sign-in);
-  Add Server registers a local command or a URL in Claude Code's configuration; Remove.
+- **MCP Servers:** Claude Code's servers by scope (user, this folder private, this folder shared) plus the connected
+  emulator's own (Ps2Emulator, NdsEmulator, XboxEmulator), each checked live (connected with its tools, failed with
+  why, needs sign-in); Add Server registers a local command or a URL in Claude Code's configuration; Remove.
 - **Agents & Skills:** Claude Code's agents, skills, slash commands and CLAUDE.md files for you and the open
   folder (built-in and plugin ones read-only), new ones from a template, edited in the editor; the chat runs as an
   agent and offers skills and commands as `/name`. The Hooks tab lists and adds Claude Code hooks (event, tool
@@ -235,8 +258,12 @@ debugger and its memory regions.
 
 ```
 web/      React 18 + TypeScript + Vite: the workbench (no UI framework; VS Code's codicons and theme tokens)
-server/   Node: the local host. Integrated terminals (node-pty over WebSockets) and, after a build, the app
+server/   Node: the local host. Files, terminals (node-pty over WebSockets), the chat (Claude Code), Studio's MCP
+          server, the emulators (launch, the debug protocol, the Code Designer Bridge), packs, artwork, and the app
 desktop/  Rust: CodeDesignerStudio.exe, the workbench in a WebView2 window (wry + tao), starting the server
+packs/    Console packs: one folder per console (console.json, its script, art, game list); see docs/console-packs.md
+catalog/  Where each emulator is released, for Install and Update
+docs/     The console pack format and the multi-console plan
 ```
 
 ### web/src
@@ -246,7 +273,7 @@ desktop/  Rust: CodeDesignerStudio.exe, the workbench in a WebView2 window (wry 
 | `base/` | Signals (state), storage, icons (`Codicon` for the chrome, `LucideIcon`: Code Designer's own icon table) |
 | `platform/` | The registries features plug into: commands, keybindings, contributions (view containers, views, editor types, menus, status items), output channels, notifications, quick input, context menus |
 | `workbench/` | The parts (title bar, activity bar, side bar, editor area, panel, status bar), the layout and the editor-group model |
-| `contrib/` | Features. Each registers itself in `contrib/index.ts`: Explorer, Files (Monaco editors, saving, the hex view), Markdown, Settings, Output, Terminal, Keyboard Shortcuts, Welcome |
+| `contrib/` | Features. Each registers itself in `contrib/index.ts`: Explorer, Files (Monaco editors, saving, the hex view), Markdown, Settings, Output, Terminal, Keyboard Shortcuts, Welcome, Console (Run and Debug, the debugger's editors, cheats, CDS), Packs, Network (Packet Viewer), Online, Debug Commands, Cheats (Convert Cheat Codes), Chat, UI Control (Studio's MCP tools, Follow AI), MCP, Agents & Skills, Accounts, Presence (Discord) |
 
 ### Adding a feature
 
@@ -292,8 +319,8 @@ It finds Studio from where it is (inside the checkout, any folder below it), els
 `CODE_DESIGNER_STUDIO_ROOT` when set.
 `CodeDesignerStudio.exe [--port 5181] [file]` opens a workspace file in it. Browser keys are off, so F5, Ctrl+P
 and the rest reach the workbench; links that open a window go to the default browser. Its browser profile is in
-`%LOCALAPPDATA%\CodeDesignerStudio\WebView2`. While it is open it sets your Discord presence (`desktop/src/presence.rs`, over
-Discord's local pipe) from what the workbench reports (`web/src/contrib/presence`).
+`%LOCALAPPDATA%\CodeDesignerStudio\WebView2`. While it is open it sets your Discord presence
+(`desktop/src/presence.rs`, over Discord's local pipe) from what the workbench reports (`web/src/contrib/presence`).
 
 The server listens on loopback only and refuses requests whose `Host` or browser `Origin` is not the workbench's
 own (a terminal is a shell; another web page must not be able to open one).
