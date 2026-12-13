@@ -8,8 +8,12 @@
 //!   CodeDesignerStudio.exe [--port 5181] [file]
 //!
 //! A file (a double-clicked console workspace) opens in the workbench, as `server/src/open.ts` does in a browser.
+//!
+//! While it is open, Discord shows what you are debugging (`presence.rs`).
 
 #![windows_subsystem = "windows"]
+
+mod presence;
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -48,6 +52,9 @@ fn main() {
     let profile = std::env::var_os("LOCALAPPDATA")
         .map(|d| PathBuf::from(d).join("CodeDesignerStudio").join("WebView2"));
     let mut context = WebContext::new(profile);
+    // Only the workbench this program serves may set the Discord presence.
+    let origin = format!("http://127.0.0.1:{}/", options.port);
+    let (presence, _presence_thread) = presence::start();
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(message_page("Opening Code Designer Studio…", false))
         .with_background_color(BACKGROUND)
@@ -57,6 +64,14 @@ fn main() {
         .with_new_window_req_handler(|url, _| {
             open_in_browser(&url);
             NewWindowResponse::Deny
+        })
+        .with_ipc_handler(move |request| {
+            if !request.uri().to_string().starts_with(&origin) {
+                return;
+            }
+            if let Some(p) = presence::parse(request.body()) {
+                let _ = presence.send(p);
+            }
         })
         .build(&window)
         .expect("WebView2 starts (install the Microsoft Edge WebView2 Runtime if it does not)");
