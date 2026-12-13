@@ -66,10 +66,26 @@
         "0",
         "--port-file",
         "${portFile}"
-      ]
+      ],
+      "mcp": {
+        "args": [
+          "mcp",
+          "--attach",
+          "${debugServer}"
+        ],
+        "debugServer": "127.0.0.1:28300",
+        "hello": "XboxEmulator",
+        "description": "XboxEmulator's debugger: pause and step, memory, every x86 register, disassembly from any memory, code search, breakpoints, the kernel's threads and call stacks, value searches and pointer chains, snapshots, cheats, the controller and screenshots."
+      }
     }
   ],
   "contributes": {
+    "cheatFormats": [
+      {
+        "id": "xbox.raw",
+        "name": "Raw"
+      }
+    ],
     "configuration": {
       "title": "Xbox",
       "properties": {
@@ -364,5 +380,6 @@
   "activationEvents": [
     "onConsole:xbox",
     "onWorkspace:xbox"
-  ]
+  ],
+  "main": "main.js"
 }
