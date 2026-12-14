@@ -75,6 +75,25 @@ pub fn is_connected(cx: &App) -> bool {
     console(cx).is_some_and(|c| c.state == State::Connected && c.description.is_some())
 }
 
+/// The connected target's services, for streams (frames) that outlive one call.
+pub fn connection(cx: &App) -> Option<Cdp> {
+    console(cx).and_then(|c| c.cdp.clone())
+}
+
+/// Runs one frame and stops again (the game view's Advance one frame).
+pub fn frame_advance(cx: &mut App) {
+    call(
+        cx,
+        "Execution.FrameAdvance",
+        |c| async move {
+            c.execution_client()
+                .frame_advance(pb::FrameAdvanceRequest { count: 1 })
+                .await
+        },
+        |_, cx| refresh_status(cx),
+    );
+}
+
 pub fn is_paused(cx: &App) -> bool {
     console(cx).is_some_and(|c| c.paused.is_some())
 }
@@ -329,6 +348,7 @@ fn connect(address: String, name: String, launched: bool, generation: u64, cx: &
                         c.cdp = Some(cdp.clone());
                     });
                     follow_events(cdp, generation, cx);
+                    super::open_game_on_connect(cx);
                     refresh_description(cx);
                     refresh_status(cx);
                     refresh_breakpoints(cx);

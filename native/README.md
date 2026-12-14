@@ -40,8 +40,12 @@ The same split as `web/src`:
   target goes there; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
 - Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
   bytes highlighted; Live refreshes while running.
+- Game: the emulator's screens streamed (Media.Frames), opened when an emulator connects; played with the
+  keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
+  bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
+  frame.
 
-The game view, the memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
+The memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
 over yet.
 
 For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for
