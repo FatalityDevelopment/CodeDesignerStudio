@@ -202,12 +202,15 @@ fn start_with(
             ),
         ),
         Resolve::NeedsFile(title) => {
-            let answer = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some(title.clone().into()),
-            });
+            let answer = crate::platform::dialogs::prompt_for_paths(
+                cx,
+                PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some(title.clone().into()),
+                },
+            );
             window
                 .spawn(cx, async move |cx| {
                     let Ok(Ok(Some(paths))) = answer.await else {

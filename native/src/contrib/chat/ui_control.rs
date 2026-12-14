@@ -231,7 +231,9 @@ async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
                         png: Some(png),
                     }
                 }
-                None => Reply::err("The window could not be captured (is it minimised?)."),
+                None => Reply::err(
+                    "The window could not be captured: it is minimised (ui_window restore brings it back).",
+                ),
             }
         }
         "ui_click" | "ui_scroll" => {
@@ -323,6 +325,149 @@ async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
                 in_window!(|window: &mut Window, cx: &mut App| brief(window, cx))
             ))
         }
+        "ui_hover" | "ui_drag" => {
+            let (Some(x), Some(y)) = (f(args, "x"), f(args, "y")) else {
+                return Reply::err("Pass x and y.");
+            };
+            let scale = cx.update(|cx| server(cx).map(|s| s.scale).unwrap_or(1.));
+            let at = point(px(x * scale), px(y * scale));
+            let to = (f(args, "to_x"), f(args, "to_y"));
+            let drag = tool == "ui_drag";
+            if drag && to.0.is_none() {
+                return Reply::err("Pass to_x and to_y.");
+            }
+            let end = point(px(to.0.unwrap_or(x) * scale), px(to.1.unwrap_or(y) * scale));
+            in_window!(|window: &mut Window, cx: &mut App| {
+                let none = Modifiers::default();
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: at,
+                        pressed_button: None,
+                        modifiers: none,
+                    }),
+                    cx,
+                );
+                if drag {
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Left,
+                            position: at,
+                            modifiers: none,
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    // In steps, as a hand moves, so what follows the pointer sees it move.
+                    for step in 1..=8 {
+                        let t = step as f32 / 8.;
+                        let p = point(at.x + (end.x - at.x) * t, at.y + (end.y - at.y) * t);
+                        window.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: p,
+                                pressed_button: Some(MouseButton::Left),
+                                modifiers: none,
+                            }),
+                            cx,
+                        );
+                    }
+                    window.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button: MouseButton::Left,
+                            position: end,
+                            modifiers: none,
+                            click_count: 1,
+                        }),
+                        cx,
+                    );
+                }
+            });
+            if drag {
+                log(
+                    cx,
+                    format!(
+                        "Claude dragged from ({x:.0}, {y:.0}) to ({:.0}, {:.0}).",
+                        to.0.unwrap_or(x),
+                        to.1.unwrap_or(y)
+                    ),
+                );
+            }
+            // Tooltips show after a pause.
+            cx.background_executor()
+                .timer(Duration::from_millis(if drag { 250 } else { 800 }))
+                .await;
+            Reply::ok(format!(
+                "Done. {}",
+                in_window!(|window: &mut Window, cx: &mut App| brief(window, cx))
+            ))
+        }
+        "ui_dialog_answer" => {
+            use crate::platform::dialogs::{self, Answer};
+            let answer = if args.get("cancel").and_then(Value::as_bool).unwrap_or(false) {
+                Answer::Cancel
+            } else if let Some(p) = s(args, "path") {
+                Answer::Path(p.into())
+            } else if let Some(b) = s(args, "button") {
+                Answer::Button(b)
+            } else {
+                return Reply::err("Pass path, button or cancel: true.");
+            };
+            let text = format!(
+                "The next dialog (within a minute) takes {answer:?}: now click what opens it."
+            );
+            cx.update(|cx| dialogs::preset(cx, answer));
+            log(cx, text.clone());
+            Reply::ok(text)
+        }
+        "ui_window" => {
+            let action = s(args, "action").unwrap_or_default();
+            if !matches!(action.as_str(), "minimize" | "maximize" | "restore") {
+                return Reply::err("action is minimize, maximize or restore.");
+            }
+            let a = action.clone();
+            in_window!(
+                |window: &mut Window, _: &mut App| workbench::title_bar::set_window_state(
+                    window, &a
+                )
+            );
+            log(cx, format!("Claude: {action} the window."));
+            settle(cx).await;
+            Reply::ok(format!("Done: {action}."))
+        }
+        "ui_read_output" => Reply::ok(cx.update(|cx| {
+            let channels = cx
+                .try_global::<output::Channels>()
+                .map(|c| c.channels.clone())
+                .unwrap_or_default();
+            let names = channels
+                .iter()
+                .map(|c| c.0.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            match s(args, "channel") {
+                None => format!("Output channels: {names}"),
+                Some(name) => match channels.iter().find(|c| c.0.eq_ignore_ascii_case(&name)) {
+                    None => format!("No channel {name}. There are: {names}"),
+                    Some((_, lines)) => {
+                        let last = args
+                            .get("last")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize)
+                            .unwrap_or(lines.len());
+                        let from = lines.len().saturating_sub(last);
+                        if lines.is_empty() {
+                            format!("{name} is empty.")
+                        } else {
+                            lines[from..]
+                                .iter()
+                                .map(|l| l.to_string())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }
+                    }
+                },
+            }
+        })),
         "ui_type" => {
             let Some(text) = args.get("text").and_then(Value::as_str).map(str::to_owned) else {
                 return Reply::err("Pass text.");
@@ -663,6 +808,12 @@ fn state(window: &mut Window, cx: &mut App) -> String {
         l
     }) {
         lines.extend(layout);
+    }
+    if let Some(a) = crate::platform::dialogs::pending(cx) {
+        lines.push(format!("the next dialog will take {a:?}"));
+    }
+    if let Some(d) = crate::platform::dialogs::last(cx) {
+        lines.push(format!("last Windows dialog: {d}"));
     }
     lines.push(console::summary(cx));
     lines.join("\n")

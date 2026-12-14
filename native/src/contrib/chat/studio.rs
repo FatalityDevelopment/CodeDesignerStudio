@@ -56,6 +56,27 @@ pub fn tools() -> Value {
             )
         ),
         tool(
+            "ui_hover",
+            "Moves the pointer to a position (the screenshot's pixels): tooltips and hover states show.",
+            schema(
+                json!({
+                    "x": num_prop("Pixels from the left."), "y": num_prop("Pixels from the top."),
+                }),
+                &["x", "y"]
+            )
+        ),
+        tool(
+            "ui_drag",
+            "Drags with the left button held from one position to another (the screenshot's pixels): sashes between parts, scroll bars.",
+            schema(
+                json!({
+                    "x": num_prop("Start, from the left."), "y": num_prop("Start, from the top."),
+                    "to_x": num_prop("End, from the left."), "to_y": num_prop("End, from the top."),
+                }),
+                &["x", "y", "to_x", "to_y"]
+            )
+        ),
+        tool(
             "ui_type",
             "Types text where the keyboard focus is (click a field first). submit: true presses Enter after.",
             schema(
@@ -123,6 +144,38 @@ pub fn tools() -> Value {
             "ui_close",
             "Closes the active editor, or every editor (all: true).",
             schema(json!({ "all": bool_prop("Close every editor.") }), &[])
+        ),
+        tool(
+            "ui_dialog_answer",
+            "Windows' own dialogs (file pickers, save-as, questions such as \"Save changes?\") cannot be clicked: answer the next one ahead, then click what opens it. Within a minute, the next dialog takes path (a file or folder), or button (a question's button by its label), or cancel.",
+            schema(
+                json!({
+                    "path": str_prop("For a file picker or save-as: the file or folder."),
+                    "button": str_prop("For a question: the button's label (Save, Don't Save, Delete...)."),
+                    "cancel": bool_prop("Cancel the next dialog."),
+                }),
+                &[]
+            )
+        ),
+        tool(
+            "ui_window",
+            "Minimises, maximises or restores the Studio window.",
+            schema(
+                json!({
+                    "action": { "type": "string", "enum": ["minimize", "maximize", "restore"], "description": "What to do." },
+                }),
+                &["action"]
+            )
+        ),
+        tool(
+            "ui_read_output",
+            "The text of an Output channel (the whole of it, beyond what a screenshot shows): Emulator, Code Designer, Claude... Without channel, lists the channels.",
+            schema(
+                json!({
+                    "channel": str_prop("The channel's name."), "last": num_prop("Only the last this many lines."),
+                }),
+                &[]
+            )
         ),
         tool(
             "ui_wait",

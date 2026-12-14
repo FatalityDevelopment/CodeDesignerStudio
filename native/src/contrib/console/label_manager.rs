@@ -485,7 +485,9 @@ impl LabelManager {
             label_sets::delete_entry(cx, &set_name, &address);
             return;
         }
-        let answer = window.prompt(
+        let answer = crate::platform::dialogs::prompt(
+            window,
+            cx,
             PromptLevel::Warning,
             &format!(
                 "Delete {} and its {members} member{}?",
@@ -494,7 +496,6 @@ impl LabelManager {
             ),
             None,
             &["Delete", "Cancel"],
-            cx,
         );
         cx.spawn(async move |_, cx| {
             if answer.await == Ok(0) {
@@ -640,12 +641,13 @@ impl LabelManager {
 
     fn delete_set(set: &LabelSetData, window: &mut Window, cx: &mut App) {
         let name = set.set_name.clone();
-        let answer = window.prompt(
+        let answer = crate::platform::dialogs::prompt(
+            window,
+            cx,
             PromptLevel::Warning,
             &format!("Delete the label set {name}?"),
             Some(&format!("Its {} labels are deleted.", set.entries.len())),
             &["Delete", "Cancel"],
-            cx,
         );
         cx.spawn(async move |cx| {
             if answer.await == Ok(0) {
@@ -656,12 +658,15 @@ impl LabelManager {
     }
 
     fn import(window: &mut Window, cx: &mut App) {
-        let answer = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
+        let answer = crate::platform::dialogs::prompt_for_paths(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import".into()),
+            },
+        );
         window
             .spawn(cx, async move |cx| {
                 let Ok(Ok(Some(paths))) = answer.await else {
@@ -694,7 +699,11 @@ impl LabelManager {
         let dir = std::env::var_os("USERPROFILE")
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
-        let answer = cx.prompt_for_new_path(&dir, Some(&format!("{}.json", set.set_name)));
+        let answer = crate::platform::dialogs::prompt_for_new_path(
+            cx,
+            &dir,
+            Some(&format!("{}.json", set.set_name)),
+        );
         let text = label_sets::serialize_label_set(set);
         window
             .spawn(cx, async move |cx| {
@@ -741,9 +750,8 @@ fn cell(width: Option<f32>) -> gpui_kit::Div {
 }
 
 const VIS: f32 = 30.;
-const TYPE: f32 = 150.;
-const ADDRESS: f32 = 140.;
-const LIVE_COL: f32 = 200.;
+const TYPE: f32 = 120.;
+const ADDRESS: f32 = 110.;
 const ACTIONS: f32 = 84.;
 
 impl Render for LabelManager {
@@ -1056,7 +1064,7 @@ impl Render for LabelManager {
                 Some(ADDRESS),
                 cx,
             ))
-            .child(header("lm-h-live", "Live Value", None, Some(LIVE_COL), cx))
+            .child(header("lm-h-live", "Live Value", None, None, cx))
             .child(header("lm-h-name", "Name", Some(Column::Name), None, cx))
             .child(header(
                 "lm-h-comment",
@@ -1226,11 +1234,7 @@ impl Render for LabelManager {
                                 })),
                         ),
                     )
-                    .child(
-                        cell(Some(LIVE_COL))
-                            .text_color(live_colour(&kind))
-                            .child(value),
-                    )
+                    .child(cell(None).text_color(live_colour(&kind)).child(value))
                     .child(
                         cell(None)
                             .text_color(c(0x4ec9b0))

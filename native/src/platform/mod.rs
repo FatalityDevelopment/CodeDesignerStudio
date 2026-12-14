@@ -4,6 +4,7 @@
 pub mod commands;
 pub mod configuration;
 pub mod contributions;
+pub mod dialogs;
 pub mod keybindings;
 pub mod menus;
 pub mod output;
