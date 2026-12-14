@@ -82,6 +82,8 @@ codicons! {
     TERMINAL = "terminal",
     TRASH = "trash",
     WARNING = "warning",
+    KEY = "key",
+    GITHUB = "github",
     LAYOUT_SIDEBAR_RIGHT = "layout-sidebar-right",
     COMMENT_DISCUSSION = "comment-discussion",
     COMMENT = "comment",

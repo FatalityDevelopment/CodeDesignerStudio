@@ -59,12 +59,19 @@ The same split as `web/src`:
   ui_read_output, ui_dialog_answer (Windows' own file and question dialogs, answered ahead), and device_list /
   device_storage / device_expansion. What Claude does is written to the Output's Claude channel.
   `STUDIO_TOOLS_INFO=<file>` writes the port and token there, for trying the tools without Claude Code.
+- Accounts (the account button, or the chat's title bar): Claude Code's install and each account's sign-in, Sign In
+  (Claude Code's sign-in in its own window) and Sign Out, added Claude accounts (each in a configuration folder of
+  its own), which one the chat uses (chat.claude.account), an Anthropic API key and a GitHub token, shown masked.
+  Kept in the same files as the web build's.
+- MCP Servers: Code Designer's own servers (studio, and the emulator's debugger once its path is set), then Claude
+  Code's (User, and the open folder's), each checked by connecting to it, with its tools, an In chat switch, and a
+  form to add a local command or a URL (through `claude mcp add-json`) or remove one.
 - Game: the emulator's screens streamed (Media.Frames), opened when an emulator connects; played with the
   keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
   bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
   frame.
 
-Live members in the listing, data formats, search, the chat's accounts, MCP servers, file
+Live members in the listing, data formats, search, the chat's Agents & Skills and hooks, file
 checkpoints and attachments, the memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
 over yet.
 

@@ -741,6 +741,28 @@ pub fn activate(cx: &mut App) {
     commands::register(
         cx,
         Command::with_arg(
+            "workbench.action.terminal.sendSequence",
+            "Send Text to the Terminal",
+            |arg, window, cx| {
+                // As VS Code's: the text goes to the active terminal (a new one when there is none), \r to run it.
+                let Some(text) = arg.map(|a| a.to_string()) else {
+                    return;
+                };
+                if active(cx).is_none() {
+                    new_terminal(None, window, cx);
+                }
+                if let Some(t) = active(cx) {
+                    t.read(cx).write(text.into_bytes());
+                }
+                crate::workbench::update(cx, |wb, cx| wb.show_panel_container("terminal", cx));
+            },
+        )
+        .category("Terminal")
+        .hidden(),
+    );
+    commands::register(
+        cx,
+        Command::with_arg(
             "workbench.action.terminal.newWithProfile",
             "Create New Terminal (With Profile)",
             |arg, window, cx| match arg {

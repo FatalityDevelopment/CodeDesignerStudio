@@ -85,7 +85,13 @@ pub fn activity_bar(wb: &Workbench, cx: &mut Context<Workbench>) -> impl IntoEle
             div()
                 .flex()
                 .flex_col()
-                .child(item("ab-accounts".into(), icons::ACCOUNT, false, cx))
+                .child(
+                    item("ab-accounts".into(), icons::ACCOUNT, false, cx)
+                        .tooltip(command_tooltip("Accounts", "workbench.action.openAccounts"))
+                        .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                            commands::execute("workbench.action.openAccounts", window, cx)
+                        })),
+                )
                 .child(
                     item("ab-manage".into(), icons::SETTINGS_GEAR, false, cx)
                         .tooltip(command_tooltip("Manage", "workbench.action.showCommands"))
