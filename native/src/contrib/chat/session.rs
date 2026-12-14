@@ -1,0 +1,734 @@
+//! A chat session (`server/src/chat/session.ts`, without the server): one Claude Code process in stream-json mode,
+//! launched with the user's own Claude Code login. Messages go in on its stdin; its output becomes transcript items;
+//! approvals it asks for over its control channel are shown in the chat and answered from there. Chats are saved
+//! where the web build saves them (`%APPDATA%\CodeDesignerStudio\chats`), so they come back after a restart, open in
+//! either build, and continue with --resume.
+
+use std::{
+    collections::HashSet,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use futures::{StreamExt, channel::mpsc};
+use gpui_kit::{AsyncApp, Context, EventEmitter, Task, WeakEntity};
+use serde_json::{Value, json};
+
+use super::transcript::{Answer, ChatItem, Transcript};
+
+/// What a message is sent with: the chat's settings when it was sent.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Options {
+    pub cwd: Option<PathBuf>,
+    /// A model alias or name; "default" leaves it to Claude Code.
+    pub model: String,
+    pub effort: String,
+    /// "ask" asks before edits and commands; the others are Claude Code's permission modes.
+    pub permission_mode: String,
+    pub claude_path: Option<PathBuf>,
+}
+
+/// The command-line arguments for a chat's Claude Code process.
+pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        // Approvals come to us over the control channel.
+        "--permission-prompt-tool",
+        "stdio",
+        // Hooks the user configured show in the chat as they run.
+        "--include-hook-events",
+    ]
+    .map(str::to_owned)
+    .into();
+    if options.permission_mode != "ask" && !options.permission_mode.is_empty() {
+        args.extend(["--permission-mode".into(), options.permission_mode.clone()]);
+    }
+    if !options.model.is_empty() && options.model != "default" {
+        args.extend(["--model".into(), options.model.clone()]);
+    }
+    if !options.effort.is_empty() && options.effort != "default" {
+        args.extend(["--effort".into(), options.effort.clone()]);
+    }
+    if let Some(id) = resume {
+        args.extend(["--resume".into(), id.to_owned()]);
+    }
+    args
+}
+
+/// What an "Always allow" covers: a shell command exactly, any other tool by name.
+pub fn permission_key(tool: &str, input: &Value) -> String {
+    match input.get("command").and_then(Value::as_str) {
+        Some(command) if tool == "Bash" || tool == "PowerShell" => format!("{tool}:{command}"),
+        _ => tool.to_owned(),
+    }
+}
+
+/// Where `claude` lives: an explicit path, then PATH, then the npm and native installers' locations.
+pub fn find_claude_cli(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return p.exists().then(|| p.to_owned());
+    }
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            candidates.push(dir.join("claude.exe"));
+            // npm's shim folder: the real executable is in the package beside it.
+            candidates.push(
+                dir.join("node_modules")
+                    .join("@anthropic-ai")
+                    .join("claude-code")
+                    .join("bin")
+                    .join("claude.exe"),
+            );
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        candidates.push(
+            PathBuf::from(appdata)
+                .join("npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
+        );
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        candidates.push(
+            PathBuf::from(home)
+                .join(".local")
+                .join("bin")
+                .join("claude.exe"),
+        );
+    }
+    candidates.into_iter().find(|c| c.exists())
+}
+
+pub fn chats_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("CodeDesignerStudio")
+        .join("chats")
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// A new chat's id (lower-case letters, digits and dashes, as the web build's).
+pub fn new_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{:x}-{:x}",
+        nanos / 1_000_000,
+        (nanos % 1_000_000) ^ std::process::id() as u128
+    )
+}
+
+pub fn is_chat_id(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// A saved chat's title and when it last changed, for the chats list.
+pub struct Summary {
+    pub id: String,
+    pub title: String,
+    pub updated: u64,
+}
+
+/// Saved chats, newest first.
+pub fn list_chats() -> Vec<Summary> {
+    let mut out: Vec<Summary> = std::fs::read_dir(chats_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
+            Some(Summary {
+                id: v.get("id")?.as_str()?.to_owned(),
+                title: v
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Chat")
+                    .to_owned(),
+                updated: v.get("updated").and_then(Value::as_u64).unwrap_or(0),
+            })
+        })
+        .collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.updated));
+    out
+}
+
+enum Line {
+    Out(Value),
+    Exit(Option<i32>),
+}
+
+struct Process {
+    child: Child,
+    stdin: ChildStdin,
+    fingerprint: Options,
+    _reader: Task<()>,
+}
+
+pub struct ChatSession {
+    pub id: String,
+    pub title: String,
+    created: u64,
+    updated: u64,
+    pub transcript: Transcript,
+    pub busy: bool,
+    account: Value,
+    process: Option<Process>,
+    stderr: Arc<Mutex<String>>,
+    always_allow: HashSet<String>,
+    /// Messages sent while a turn ran, waiting for it to end.
+    queue: Vec<(String, String, Options)>,
+    requests: u64,
+}
+
+/// The session changed (items, busy): views draw again.
+pub struct Changed;
+impl EventEmitter<Changed> for ChatSession {}
+
+impl ChatSession {
+    pub fn new(id: String) -> Self {
+        Self {
+            id,
+            title: "New Chat".into(),
+            created: now_ms(),
+            updated: now_ms(),
+            transcript: Transcript::default(),
+            busy: false,
+            account: Value::Null,
+            process: None,
+            stderr: Arc::new(Mutex::new(String::new())),
+            always_allow: HashSet::new(),
+            queue: Vec::new(),
+            requests: 0,
+        }
+    }
+
+    /// A saved chat (the web build's or this one's), or a new one when there is none.
+    pub fn load(id: &str) -> Self {
+        let mut session = Self::new(id.to_owned());
+        let Some(saved) = std::fs::read_to_string(chats_dir().join(format!("{id}.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        else {
+            return session;
+        };
+        session.title = saved
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("New Chat")
+            .to_owned();
+        session.created = saved
+            .get("created")
+            .and_then(Value::as_u64)
+            .unwrap_or(session.created);
+        session.updated = saved
+            .get("updated")
+            .and_then(Value::as_u64)
+            .unwrap_or(session.updated);
+        session.account = saved.get("account").cloned().unwrap_or(Value::Null);
+        let items = saved
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(ChatItem::from_json).collect())
+            .unwrap_or_default();
+        session.transcript = Transcript::new(items);
+        session.transcript.session_id = saved
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        session
+    }
+
+    pub fn save(&self) {
+        if self.transcript.items.is_empty() {
+            return;
+        }
+        let saved = json!({
+            "id": self.id, "title": self.title, "created": self.created, "updated": self.updated,
+            "sessionId": self.transcript.session_id,
+            "items": self.transcript.items.iter().map(ChatItem::to_json).collect::<Vec<_>>(),
+            "account": self.account,
+        });
+        let dir = chats_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(format!("{}.json", self.id)), saved.to_string());
+    }
+
+    pub fn delete_saved(id: &str) {
+        let _ = std::fs::remove_file(chats_dir().join(format!("{id}.json")));
+    }
+
+    fn notice(&mut self, error: bool, text: impl Into<String>, cx: &mut Context<Self>) {
+        let id = self.transcript.next_id("notice");
+        self.transcript.upsert(ChatItem::Notice {
+            id,
+            error,
+            text: text.into(),
+        });
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    fn write(&mut self, message: &Value) {
+        if let Some(p) = &mut self.process {
+            let _ = writeln!(p.stdin, "{message}");
+            let _ = p.stdin.flush();
+        }
+    }
+
+    fn request_id(&mut self) -> String {
+        self.requests += 1;
+        format!("cds-{:x}", self.requests)
+    }
+
+    /// Starts Claude Code for these options (again, if they changed), resuming the conversation.
+    fn start(&mut self, options: &Options, cx: &mut Context<Self>) -> bool {
+        if self
+            .process
+            .as_ref()
+            .is_some_and(|p| p.fingerprint == *options)
+        {
+            return true;
+        }
+        self.stop();
+        let Some(path) = find_claude_cli(options.claude_path.as_deref()) else {
+            self.notice(
+                true,
+                "Claude Code is not installed (or not where the chat.claude.path setting says). Install it and sign in \
+                 with `claude auth login`, then send again.",
+                cx,
+            );
+            return false;
+        };
+        let cwd = options
+            .cwd
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut command = Command::new(&path);
+        command
+            .args(claude_args(options, self.transcript.session_id.as_deref()))
+            .current_dir(&cwd)
+            .env("CLAUDE_CODE_ENTRYPOINT", "code-designer")
+            // The subscription login is used only when no key is in the environment.
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = match command.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.notice(true, format!("Claude Code could not start: {e}"), cx);
+                return false;
+            }
+        };
+        let (Some(stdin), Some(stdout), Some(mut stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            self.notice(true, "Claude Code could not start: no pipes.", cx);
+            return false;
+        };
+        let (tx, mut rx) = mpsc::unbounded::<Line>();
+        // Output is read on threads of its own: a line at a time, each line one JSON message.
+        let out_tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(v) = serde_json::from_str::<Value>(line.trim())
+                    && out_tx.unbounded_send(Line::Out(v)).is_err()
+                {
+                    return;
+                }
+            }
+            let _ = out_tx.unbounded_send(Line::Exit(None));
+        });
+        let errors = self.stderr.clone();
+        if let Ok(mut e) = errors.lock() {
+            e.clear();
+        }
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut e) = errors.lock() {
+                    e.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    let len = e.len();
+                    if len > 4000 {
+                        e.drain(..len - 4000);
+                    }
+                }
+            }
+        });
+        let reader = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            while let Some(line) = rx.next().await {
+                let alive = this.update(cx, |this, cx| match line {
+                    Line::Out(v) => this.handle(v, cx),
+                    Line::Exit(code) => this.exited(code, cx),
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        self.process = Some(Process {
+            child,
+            stdin,
+            fingerprint: options.clone(),
+            _reader: reader,
+        });
+        let id = self.request_id();
+        self.write(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "initialize" } }));
+        true
+    }
+
+    fn exited(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
+        let Some(mut p) = self.process.take() else {
+            return;
+        };
+        let code = code.or_else(|| p.child.wait().ok().and_then(|s| s.code()));
+        if self.busy {
+            let detail: String = self
+                .stderr
+                .lock()
+                .map(|e| {
+                    e.trim()
+                        .lines()
+                        .rev()
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            let code = code.map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+            self.notice(
+                true,
+                format!(
+                    "Claude Code stopped (exit code {code}).{}",
+                    if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n{detail}")
+                    }
+                ),
+                cx,
+            );
+            self.set_busy(false, cx);
+            self.next_in_queue(cx);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(mut p) = self.process.take() {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
+    }
+
+    fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.busy = busy;
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    fn handle(&mut self, line: Value, cx: &mut Context<Self>) {
+        match line.get("type").and_then(Value::as_str) {
+            Some("control_request") => {
+                let id = line
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.control_request(id, line.get("request").cloned().unwrap_or(Value::Null), cx);
+                return;
+            }
+            Some("control_response" | "control_cancel_request") => return,
+            _ => {}
+        }
+        self.transcript.ingest(&line);
+        if line.get("type").and_then(Value::as_str) == Some("result") {
+            self.updated = now_ms();
+            self.busy = false;
+            self.save();
+            self.next_in_queue(cx);
+        }
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    fn respond(&mut self, request_id: &str, response: Value) {
+        self.write(&json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } }));
+    }
+
+    fn control_request(&mut self, request_id: String, request: Value, cx: &mut Context<Self>) {
+        match request.get("subtype").and_then(Value::as_str) {
+            // Hooks we did not ask for: an empty answer lets the tool run.
+            Some("hook_callback") => self.respond(&request_id, json!({})),
+            Some("can_use_tool") => {
+                let tool = request
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_owned();
+                let input = request.get("input").cloned().unwrap_or(json!({}));
+                if self.always_allow.contains(&permission_key(&tool, &input)) {
+                    self.respond(
+                        &request_id,
+                        json!({ "behavior": "allow", "updatedInput": input }),
+                    );
+                    return;
+                }
+                self.transcript.upsert(ChatItem::Permission {
+                    id: request_id,
+                    tool_name: tool,
+                    input,
+                    status: Answer::Pending,
+                });
+                cx.emit(Changed);
+                cx.notify();
+            }
+            other => {
+                let error = format!("Unsupported request: {}", other.unwrap_or("?"));
+                self.write(&json!({ "type": "control_response", "response": { "subtype": "error", "request_id": request_id, "error": error } }));
+            }
+        }
+    }
+
+    /// The user's answer to an approval request. A question (AskUserQuestion) is answered with `answers` (question →
+    /// the chosen label); an approved plan (ExitPlanMode) may move the session to `mode`; a denial may say why.
+    pub fn answer(
+        &mut self,
+        request_id: &str,
+        decision: Decision,
+        answers: Option<serde_json::Map<String, Value>>,
+        mode: Option<&str>,
+        message: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ChatItem::Permission {
+            tool_name,
+            input,
+            status: Answer::Pending,
+            ..
+        }) = self.transcript.get(request_id).cloned()
+        else {
+            return;
+        };
+        if decision == Decision::Deny {
+            let message = match message.map(str::trim).filter(|m| !m.is_empty()) {
+                Some(m) => format!("The user declined this and said: {m}"),
+                None if tool_name == "ExitPlanMode" => {
+                    "The user wants to keep planning. Ask what to change, or refine the plan."
+                        .into()
+                }
+                None => "The user declined this action.".into(),
+            };
+            self.respond(
+                request_id,
+                json!({ "behavior": "deny", "message": message }),
+            );
+        } else {
+            if decision == Decision::Always {
+                self.always_allow.insert(permission_key(&tool_name, &input));
+            }
+            let mut updated = input.clone();
+            if let (Some(answers), Some(obj)) = (answers, updated.as_object_mut())
+                && tool_name == "AskUserQuestion"
+            {
+                obj.insert("answers".into(), Value::Object(answers));
+            }
+            let mut response = json!({ "behavior": "allow", "updatedInput": updated });
+            if let Some(mode) = mode.filter(|_| tool_name == "ExitPlanMode") {
+                response["updatedPermissions"] =
+                    json!([{ "type": "setMode", "mode": mode, "destination": "session" }]);
+            }
+            self.respond(request_id, response);
+        }
+        self.transcript.upsert(ChatItem::Permission {
+            id: request_id.to_owned(),
+            tool_name,
+            input,
+            status: if decision == Decision::Deny {
+                Answer::Denied
+            } else {
+                Answer::Allowed
+            },
+        });
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Sends a message. While a turn runs it waits in a queue and goes when the turn ends.
+    pub fn send(&mut self, text: String, options: Options, cx: &mut Context<Self>) {
+        if self.title == "New Chat" {
+            let title: String = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(60)
+                .collect();
+            if !title.is_empty() {
+                self.title = title;
+            }
+        }
+        let queued = self.busy || !self.queue.is_empty();
+        let id = self.transcript.next_id("user");
+        self.transcript.upsert(ChatItem::User {
+            id: id.clone(),
+            text: text.clone(),
+            queued,
+        });
+        cx.emit(Changed);
+        cx.notify();
+        if queued {
+            self.queue.push((id, text, options));
+            return;
+        }
+        self.deliver(id, text, options, cx);
+    }
+
+    /// Withdraws a message still waiting in the queue.
+    pub fn unqueue(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        let Some(i) = self.queue.iter().position(|q| q.0 == item_id) else {
+            return;
+        };
+        self.queue.remove(i);
+        self.transcript.remove(item_id);
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    fn next_in_queue(&mut self, cx: &mut Context<Self>) {
+        if !self.queue.is_empty() {
+            let (id, text, options) = self.queue.remove(0);
+            self.deliver(id, text, options, cx);
+        }
+    }
+
+    fn deliver(&mut self, item_id: String, text: String, options: Options, cx: &mut Context<Self>) {
+        // A queued message moves to where it is sent: after the turn it waited for.
+        if let Some(ChatItem::User { queued: true, .. }) = self.transcript.get(&item_id) {
+            self.transcript.remove(&item_id);
+            self.transcript.upsert(ChatItem::User {
+                id: item_id,
+                text: text.clone(),
+                queued: false,
+            });
+        }
+        self.set_busy(true, cx);
+        if !self.start(&options, cx) {
+            self.set_busy(false, cx);
+            self.save();
+            return;
+        }
+        let session = self.transcript.session_id.clone().unwrap_or_default();
+        self.write(&json!({
+            "type": "user", "message": { "role": "user", "content": text }, "parent_tool_use_id": null, "session_id": session,
+        }));
+    }
+
+    pub fn interrupt(&mut self) {
+        if self.process.is_some() && self.busy {
+            let id = self.request_id();
+            self.write(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }));
+        }
+    }
+}
+
+impl Drop for ChatSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Decision {
+    Allow,
+    Always,
+    Deny,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_claude_code_as_the_web_build_does() {
+        let options = Options {
+            model: "opus".into(),
+            effort: "default".into(),
+            permission_mode: "plan".into(),
+            ..Default::default()
+        };
+        let args = claude_args(&options, Some("s1"));
+        assert_eq!(
+            &args[..5],
+            [
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json"
+            ]
+        );
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]));
+        assert!(args.windows(2).any(|w| w == ["--model", "opus"]));
+        assert!(!args.iter().any(|a| a == "--effort"));
+        assert!(args.windows(2).any(|w| w == ["--resume", "s1"]));
+        let ask = Options {
+            permission_mode: "ask".into(),
+            ..Default::default()
+        };
+        assert!(
+            !claude_args(&ask, None)
+                .iter()
+                .any(|a| a == "--permission-mode")
+        );
+    }
+
+    #[test]
+    fn always_allows_a_command_exactly_and_other_tools_by_name() {
+        assert_eq!(
+            permission_key("Bash", &json!({"command": "npm test"})),
+            "Bash:npm test"
+        );
+        assert_eq!(permission_key("Edit", &json!({"file_path": "a"})), "Edit");
+        assert!(is_chat_id(&new_id()));
+        assert!(!is_chat_id("../x"));
+    }
+}

@@ -21,6 +21,8 @@ pub type WindowAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub enum Location {
     Sidebar,
     Panel,
+    /// The secondary side bar, on the right (the chat).
+    AuxiliaryBar,
 }
 
 pub struct ViewContainer {

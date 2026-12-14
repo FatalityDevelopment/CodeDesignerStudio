@@ -46,12 +46,19 @@ The same split as `web/src`:
   Code Designer keeps them (members under their pointers and structs, live values, Live to poll), with the form
   to add and edit labels, New Set, Rename, Delete, and Import / Export of Code Designer's label-set JSON. With no
   console workspace yet, sets are kept in the state file.
+- Chat: Claude in the secondary side bar (Ctrl+Alt+I; Ctrl+Alt+B shows the bar), running the Claude Code CLI
+  directly in stream-json mode with your own sign-in, in the open folder. Replies stream in as Markdown; tool
+  calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,
+  Always Allow, Deny), with cards for Claude's questions and plans; a turn ends with its time, tokens and cost.
+  Model, effort and permission mode pickers; messages sent while Claude works wait in a queue; Stop interrupts.
+  Chats are saved where the web build saves them and continue with --resume (Show Chats..., New Chat).
 - Game: the emulator's screens streamed (Media.Frames), opened when an emulator connects; played with the
   keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
   bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
   frame.
 
-Live members in the listing, data formats, search, the memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
+Live members in the listing, data formats, search, the chat's accounts, MCP servers (Code Designer's own studio server included), file
+checkpoints and attachments, the memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
 over yet.
 
 For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for

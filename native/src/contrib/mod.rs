@@ -1,6 +1,7 @@
 //! Every feature registers itself here, in order (`web/src/contrib/index.ts`). A feature moved over from the web
 //! build becomes one more `activate` call.
 
+pub mod chat;
 pub mod console;
 pub mod explorer;
 pub mod files;
@@ -22,6 +23,7 @@ pub fn activate_contributions(cx: &mut App) {
     terminal::activate(cx);
     console::activate(cx);
     welcome::activate(cx);
+    chat::activate(cx);
     // After every container is registered.
     workbench_actions::activate_container_commands(cx);
     crate::platform::output::log(cx, "Code Designer started");
