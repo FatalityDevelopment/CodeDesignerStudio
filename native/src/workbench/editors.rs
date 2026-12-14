@@ -173,8 +173,14 @@ pub fn focus_active(window: &mut Window, cx: &mut App) {
         wb.active_editor().and_then(|e| e.instance.focus.clone())
     })
     .flatten();
-    if let Some(focus) = focus {
-        window.defer(cx, move |window, cx| focus(window, cx));
+    match focus {
+        Some(focus) => window.defer(cx, move |window, cx| focus(window, cx)),
+        // An editor that takes no keyboard (Welcome): the workbench keeps it, so its shortcuts still work.
+        None => {
+            if let Some(handle) = read(cx, |wb, _| wb.focus.clone()) {
+                window.defer(cx, move |window, cx| handle.focus(window, cx));
+            }
+        }
     }
 }
 

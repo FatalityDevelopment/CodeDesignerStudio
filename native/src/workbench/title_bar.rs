@@ -160,7 +160,7 @@ fn is_maximized(window: &Window) -> bool {
 }
 
 #[cfg(windows)]
-fn hwnd(window: &Window) -> Option<isize> {
+pub fn hwnd(window: &Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     // The trait's window_handle (Window has an inherent one of the same name for GPUI's handle).
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {

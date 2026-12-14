@@ -3,6 +3,7 @@
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
 pub mod cdp;
+pub mod devices;
 mod disassembly;
 mod game;
 mod label_manager;
@@ -669,6 +670,68 @@ pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
             });
         }
     });
+}
+
+/// Opens Disassembly on a CPU at an address (the chat's ui_open).
+pub fn show_disassembly(cpu: &str, address: u64, window: &mut Window, cx: &mut App) {
+    disassembly::show(cpu, address, window, cx)
+}
+
+/// Opens Memory in a space at an address (the chat's ui_open).
+pub fn show_memory(space: String, address: u64, window: &mut Window, cx: &mut App) {
+    memory::show(space, address, window, cx)
+}
+
+pub fn refresh_description(cx: &mut App) {
+    target::refresh_description(cx)
+}
+
+/// The emulator's state in a line or two (the chat's ui_state).
+pub fn summary(cx: &App) -> String {
+    let Some(c) = target::console(cx) else {
+        return "emulator: none started".into();
+    };
+    let mut line = format!("emulator: {:?}", c.state).to_lowercase();
+    if let Some(d) = &c.description {
+        let system = d
+            .system
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let game = d
+            .game
+            .as_ref()
+            .map(|g| {
+                if g.title.is_empty() {
+                    g.serial.clone()
+                } else {
+                    g.title.clone()
+                }
+            })
+            .unwrap_or_default();
+        line.push_str(&format!(
+            " · {system}{}",
+            if game.is_empty() {
+                String::new()
+            } else {
+                format!(" · {game}")
+            }
+        ));
+    }
+    if let Some(address) = &c.address {
+        line.push_str(&format!(" at {address}"));
+    }
+    match &c.paused {
+        Some(p) => line.push_str(&format!(
+            "\npaused: {} at {:08X} ({:?})",
+            p.cpu,
+            p.pcs.get(&p.cpu).copied().unwrap_or(0),
+            pb::PauseReason::try_from(p.reason).unwrap_or(pb::PauseReason::Unspecified)
+        )),
+        None if c.state == target::State::Connected => line.push_str("\nrunning"),
+        None => {}
+    }
+    line
 }
 
 /// Shows the game once an emulator connects, as the web build does.

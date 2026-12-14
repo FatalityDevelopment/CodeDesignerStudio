@@ -78,6 +78,7 @@ clients! {
     media_client => MediaClient,
     input_client => InputClient,
     symbols_client => SymbolsClient,
+    expansions_client => ExpansionsClient,
 }
 
 impl Cdp {
