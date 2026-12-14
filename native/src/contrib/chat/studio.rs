@@ -46,11 +46,13 @@ pub fn tools() -> Value {
         ),
         tool(
             "ui_click",
-            "Clicks at a position in the last screenshot's pixels, as the user would (mouse down, up). right: true opens a context menu; double: true double-clicks.",
+            "Clicks at a position in the last screenshot's pixels, as the user would (mouse down, up). right: true opens a context menu; double: true double-clicks; shift, ctrl and alt hold those keys during the click.",
             schema(
                 json!({
                     "x": num_prop("Pixels from the screenshot's left edge."), "y": num_prop("Pixels from its top edge."),
                     "right": bool_prop("A right click (context menu)."), "double": bool_prop("A double click."),
+                    "shift": bool_prop("Hold Shift (Shift-click)."), "ctrl": bool_prop("Hold Ctrl (Ctrl-click)."),
+                    "alt": bool_prop("Hold Alt (Alt-click)."),
                 }),
                 &["x", "y"]
             )

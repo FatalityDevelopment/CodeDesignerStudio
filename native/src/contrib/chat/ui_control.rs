@@ -269,6 +269,13 @@ async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
             } else {
                 let right = args.get("right").and_then(Value::as_bool).unwrap_or(false);
                 let double = args.get("double").and_then(Value::as_bool).unwrap_or(false);
+                let held = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
+                let modifiers = Modifiers {
+                    shift: held("shift"),
+                    control: held("ctrl"),
+                    alt: held("alt"),
+                    ..Default::default()
+                };
                 let button = if right {
                     MouseButton::Right
                 } else {
@@ -288,7 +295,7 @@ async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
                             PlatformInput::MouseDown(MouseDownEvent {
                                 button,
                                 position: at,
-                                modifiers: Modifiers::default(),
+                                modifiers,
                                 click_count: count,
                                 first_mouse: false,
                             }),
@@ -298,7 +305,7 @@ async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
                             PlatformInput::MouseUp(MouseUpEvent {
                                 button,
                                 position: at,
-                                modifiers: Modifiers::default(),
+                                modifiers,
                                 click_count: count,
                             }),
                             cx,

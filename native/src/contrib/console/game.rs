@@ -26,6 +26,7 @@ use gpui_kit::{
 use super::{
     cdp::{self, pb},
     input_map::{Pads, bindings_for, control_values, key_code},
+    input_mix,
     target::{self, State},
 };
 use crate::{
@@ -277,17 +278,7 @@ impl GameView {
                 continue;
             }
             self.sent.insert(port.id.clone(), values.clone());
-            let request = pb::SetInputRequest {
-                port: port.id.clone(),
-                controls: values,
-                ..Default::default()
-            };
-            target::call(
-                cx,
-                "Input.Set",
-                |c| async move { c.input_client().set(request).await },
-                |_, _| {},
-            );
+            input_mix::send(cx, &port.id, values, input_mix::Source::Devices);
         }
     }
 

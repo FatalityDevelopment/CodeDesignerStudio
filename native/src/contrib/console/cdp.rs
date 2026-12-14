@@ -79,6 +79,7 @@ clients! {
     input_client => InputClient,
     symbols_client => SymbolsClient,
     expansions_client => ExpansionsClient,
+    snapshots_client => SnapshotsClient,
 }
 
 impl Cdp {
