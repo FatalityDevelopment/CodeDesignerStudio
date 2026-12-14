@@ -68,11 +68,15 @@ pub fn activate(cx: &mut App) {
         ),
         (
             Command::new("workbench.action.toggleAuxiliaryBar", "Toggle Secondary Side Bar Visibility", |_, cx| {
-                output::log(cx, "The secondary side bar (Chat) has not moved to the native workbench yet.")
+                layout(cx, |wb| wb.auxiliary_bar_visible = !wb.auxiliary_bar_visible)
             })
             .category("View"),
             &["ctrl+alt+b"],
-            None,
+            Some(
+                MenuEntry::new("view", "2_appearance", 1.5, "workbench.action.toggleAuxiliaryBar")
+                    .title("Secondary Side Bar")
+                    .checked(|cx| flag(cx, |wb| wb.auxiliary_bar_visible)),
+            ),
         ),
         (
             Command::new("workbench.action.toggleMaximizedPanel", "Toggle Maximized Panel", |_, cx| {
@@ -250,6 +254,7 @@ pub fn activate_container_commands(cx: &mut App) {
                     workbench::update(cx, |wb, cx| match location {
                         Location::Sidebar => wb.show_sidebar_container(id, cx),
                         Location::Panel => wb.show_panel_container(id, cx),
+                        Location::AuxiliaryBar => wb.show_auxiliary_container(id, cx),
                     });
                 })
                 .category("View"),

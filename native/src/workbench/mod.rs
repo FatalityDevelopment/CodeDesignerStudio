@@ -34,12 +34,16 @@ pub const ACTIVITY_BAR_WIDTH: f32 = 48.;
 pub enum Sash {
     Sidebar,
     Panel,
+    AuxiliaryBar,
 }
 
 pub struct Workbench {
     pub focus: FocusHandle,
     pub sidebar_visible: bool,
     pub panel_visible: bool,
+    pub auxiliary_bar_visible: bool,
+    pub auxiliary_bar_container: &'static str,
+    pub auxiliary_bar_width: f32,
     pub panel_maximized: bool,
     pub status_bar_visible: bool,
     pub sidebar_container: &'static str,
@@ -103,11 +107,16 @@ impl Workbench {
         };
         let sidebar_container = pick("layout.sideBarContainer", Location::Sidebar, cx);
         let panel_container = pick("layout.panelContainer", Location::Panel, cx);
+        let auxiliary_bar_container =
+            pick("layout.auxiliaryBarContainer", Location::AuxiliaryBar, cx);
         let menu_bar = title_bar::MenuBar::new(window, cx);
         Self {
             focus: cx.focus_handle(),
             sidebar_visible: storage::get_bool("layout.sideBarVisible", true),
             panel_visible: storage::get_bool("layout.panelVisible", true),
+            auxiliary_bar_visible: storage::get_bool("layout.auxiliaryBarVisible", false),
+            auxiliary_bar_container,
+            auxiliary_bar_width: storage::get_f32("layout.auxiliaryBarWidth", 380.),
             panel_maximized: false,
             status_bar_visible: crate::platform::configuration::get_bool(
                 cx,
@@ -132,6 +141,9 @@ impl Workbench {
     pub fn save_layout(&self) {
         storage::set("layout.sideBarVisible", self.sidebar_visible);
         storage::set("layout.panelVisible", self.panel_visible);
+        storage::set("layout.auxiliaryBarVisible", self.auxiliary_bar_visible);
+        storage::set("layout.auxiliaryBarContainer", self.auxiliary_bar_container);
+        storage::set("layout.auxiliaryBarWidth", self.auxiliary_bar_width as f64);
         storage::set("layout.sideBarContainer", self.sidebar_container);
         storage::set("layout.panelContainer", self.panel_container);
         storage::set("layout.sideBarWidth", self.sidebar_width as f64);
@@ -141,6 +153,13 @@ impl Workbench {
     pub fn show_sidebar_container(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.sidebar_container = id;
         self.sidebar_visible = true;
+        self.save_layout();
+        cx.notify();
+    }
+
+    pub fn show_auxiliary_container(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.auxiliary_bar_container = id;
+        self.auxiliary_bar_visible = true;
         self.save_layout();
         cx.notify();
     }
@@ -192,6 +211,10 @@ impl Workbench {
                 let x = f32::from(event.position.x) - ACTIVITY_BAR_WIDTH;
                 self.sidebar_width = x.clamp(170., 800.);
             }
+            Sash::AuxiliaryBar => {
+                let width = f32::from(window.viewport_size().width);
+                self.auxiliary_bar_width = (width - f32::from(event.position.x)).clamp(220., 900.);
+            }
             Sash::Panel => {
                 let height = f32::from(window.viewport_size().height);
                 let h = height - STATUS_BAR_HEIGHT - f32::from(event.position.y);
@@ -230,10 +253,15 @@ impl Render for Workbench {
             .child(parts::activity_bar(self, cx));
         if self.sidebar_visible {
             body = body
-                .child(parts::sidebar(self, window, cx))
+                .child(parts::sidebar(self, Location::Sidebar, window, cx))
                 .child(parts::sash(Sash::Sidebar, dragging, cx));
         }
         body = body.child(main);
+        if self.auxiliary_bar_visible && !self.auxiliary_bar_container.is_empty() {
+            body = body
+                .child(parts::sash(Sash::AuxiliaryBar, dragging, cx))
+                .child(parts::sidebar(self, Location::AuxiliaryBar, window, cx));
+        }
 
         div()
             .id("workbench")
@@ -252,7 +280,10 @@ impl Render for Workbench {
                     }
                 }),
             )
-            .when(dragging == Some(Sash::Sidebar), |d| d.cursor_col_resize())
+            .when(
+                matches!(dragging, Some(Sash::Sidebar | Sash::AuxiliaryBar)),
+                |d| d.cursor_col_resize(),
+            )
             .when(dragging == Some(Sash::Panel), |d| d.cursor_row_resize())
             .relative()
             .size_full()

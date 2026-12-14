@@ -129,13 +129,18 @@ fn view_actions(
         )
 }
 
+/// A side bar: the primary one (left) or the secondary one (right, the chat), showing its container's views.
 pub fn sidebar(
     wb: &mut Workbench,
+    location: Location,
     _: &mut Window,
     cx: &mut Context<Workbench>,
 ) -> impl IntoElement {
-    let container = wb.sidebar_container;
-    let title = contributions::containers(cx, Location::Sidebar)
+    let (container, width) = match location {
+        Location::AuxiliaryBar => (wb.auxiliary_bar_container, wb.auxiliary_bar_width),
+        _ => (wb.sidebar_container, wb.sidebar_width),
+    };
+    let title = contributions::containers(cx, location)
         .into_iter()
         .find(|c| c.0 == container)
         .map(|c| c.1)
@@ -191,7 +196,7 @@ pub fn sidebar(
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let now = this.collapsed.get(id).copied();
-                        let default = contributions::views(cx, this.sidebar_container)
+                        let default = contributions::views(cx, container)
                             .iter()
                             .find(|v| v.id == id)
                             .map(|v| v.collapsed)
@@ -212,14 +217,19 @@ pub fn sidebar(
         content = content.child(pane);
     }
 
-    let title_group: SharedString = "sidebar-title".into();
+    // The secondary side bar names its one view (the chat's title), as VS Code's does.
+    let title: SharedString = match (location, views.first()) {
+        (Location::AuxiliaryBar, Some(view)) if single => view.name(cx),
+        _ => title.into(),
+    };
+    let title_group: SharedString = format!("sidebar-title-{container}").into();
     let title_actions = if single {
         Some(view_actions(&views[0], title_group.clone(), cx))
     } else {
         None
     };
     div()
-        .w(px(wb.sidebar_width))
+        .w(px(width))
         .flex_shrink_0()
         .flex()
         .flex_col()
@@ -227,7 +237,7 @@ pub fn sidebar(
         .bg(theme::side_bar_bg())
         .child(
             div()
-                .id("sidebar-title")
+                .id(title_group.clone())
                 .group(title_group)
                 .h(px(35.))
                 .flex_shrink_0()
@@ -254,6 +264,7 @@ pub fn sash(which: Sash, dragging: Option<Sash>, cx: &mut Context<Workbench>) ->
     let hit = div()
         .id(match which {
             Sash::Sidebar => "sash-sidebar",
+            Sash::AuxiliaryBar => "sash-auxiliary-bar",
             Sash::Panel => "sash-panel",
         })
         .absolute()
@@ -267,7 +278,7 @@ pub fn sash(which: Sash, dragging: Option<Sash>, cx: &mut Context<Workbench>) ->
             }),
         );
     match which {
-        Sash::Sidebar => div()
+        Sash::Sidebar | Sash::AuxiliaryBar => div()
             .relative()
             .w(px(1.))
             .flex_shrink_0()

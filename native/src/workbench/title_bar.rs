@@ -274,7 +274,11 @@ pub fn render(
                 ))
                 .child(title_action(
                     "toggle-aux",
-                    icons::LAYOUT_SIDEBAR_RIGHT_OFF,
+                    if wb.auxiliary_bar_visible {
+                        icons::LAYOUT_SIDEBAR_RIGHT
+                    } else {
+                        icons::LAYOUT_SIDEBAR_RIGHT_OFF
+                    },
                     "Toggle Secondary Side Bar",
                     "workbench.action.toggleAuxiliaryBar",
                     cx,
