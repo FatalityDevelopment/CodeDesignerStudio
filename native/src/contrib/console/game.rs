@@ -25,291 +25,17 @@ use gpui_kit::{
 
 use super::{
     cdp::{self, pb},
+    input_map::{Pads, bindings_for, control_values, key_code},
     target::{self, State},
 };
 use crate::{
     base::icons::{self, icon},
-    platform::{commands, configuration},
+    platform::commands,
     theme,
     workbench::parts,
 };
 
 pub const GAME_VIEW: &str = "console.game";
-
-// ── Bindings (`inputMap.ts`) ─────────────────────────────────────────────────
-
-/// Keys (as the web build names them, `KeyboardEvent.code`) to candidate control ids: the first the device has.
-const DEFAULT_KEYS: &[(&str, &[&str])] = &[
-    ("ArrowUp", &["up", "dpad-up"]),
-    ("ArrowDown", &["down", "dpad-down"]),
-    ("ArrowLeft", &["left", "dpad-left"]),
-    ("ArrowRight", &["right", "dpad-right"]),
-    ("KeyX", &["cross", "a"]),
-    ("KeyC", &["circle", "b"]),
-    ("KeyZ", &["square", "y"]),
-    ("KeyS", &["triangle", "x"]),
-    ("KeyQ", &["l1", "l"]),
-    ("KeyE", &["r1", "r"]),
-    ("Digit1", &["l2", "zl", "z"]),
-    ("Digit3", &["r2", "zr"]),
-    ("Enter", &["start"]),
-    ("ShiftRight", &["select"]),
-    ("Backspace", &["select"]),
-    ("KeyA", &["l3"]),
-    ("KeyD", &["r3"]),
-];
-
-/// The standard gamepad layout's buttons (`b<n>`) and sticks (`a<n>`) to candidate control ids.
-const DEFAULT_GAMEPAD: &[(&str, &[&str])] = &[
-    ("b0", &["cross", "a"]),
-    ("b1", &["circle", "b"]),
-    ("b2", &["square", "y"]),
-    ("b3", &["triangle", "x"]),
-    ("b4", &["l1", "l"]),
-    ("b5", &["r1", "r"]),
-    ("b6", &["l2", "zl", "z"]),
-    ("b7", &["r2", "zr"]),
-    ("b8", &["select"]),
-    ("b9", &["start"]),
-    ("b10", &["l3"]),
-    ("b11", &["r3"]),
-    ("b12", &["up", "dpad-up"]),
-    ("b13", &["down", "dpad-down"]),
-    ("b14", &["left", "dpad-left"]),
-    ("b15", &["right", "dpad-right"]),
-    ("a0", &["l-stick-x", "stick-x"]),
-    ("a1", &["l-stick-y", "stick-y"]),
-    ("a2", &["r-stick-x", "c-stick-x"]),
-    ("a3", &["r-stick-y", "c-stick-y"]),
-];
-
-const DEAD_ZONE: f64 = 0.2;
-
-fn is_axis(c: &pb::InputControl) -> bool {
-    c.kind == pb::InputControlKind::Axis as i32 || c.kind == pb::InputControlKind::Trigger as i32
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Bindings {
-    pub keyboard: HashMap<String, String>,
-    pub gamepad: HashMap<String, String>,
-}
-
-/// The defaults resolved against a device: each input bound to the first candidate the device has.
-pub fn default_bindings(device: &pb::InputDevice) -> Bindings {
-    let has = |id: &str, axis: bool| {
-        device
-            .controls
-            .iter()
-            .any(|c| c.id == id && is_axis(c) == axis)
-    };
-    let pick = |table: &[(&str, &[&str])], axis_inputs: bool| -> HashMap<String, String> {
-        table
-            .iter()
-            .filter_map(|(input, ids)| {
-                let axis = axis_inputs && input.starts_with('a');
-                ids.iter()
-                    .find(|id| has(id, axis))
-                    .map(|id| (input.to_string(), id.to_string()))
-            })
-            .collect()
-    };
-    Bindings {
-        keyboard: pick(DEFAULT_KEYS, false),
-        gamepad: pick(DEFAULT_GAMEPAD, true),
-    }
-}
-
-/// A port's bindings: what `console.controllers` saved for this console and port, else the defaults.
-fn bindings_for(
-    cx: &App,
-    system: &str,
-    port: &pb::InputPort,
-    device: &pb::InputDevice,
-) -> Bindings {
-    let defaults = default_bindings(device);
-    let saved = configuration::get(cx, "console.controllers");
-    let table = |kind: &str| -> Option<HashMap<String, String>> {
-        let t = saved.get(system)?.get(&port.id)?.get(kind)?.as_object()?;
-        Some(
-            t.iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                .collect(),
-        )
-    };
-    Bindings {
-        keyboard: table("keyboard").unwrap_or(defaults.keyboard),
-        gamepad: table("gamepad").unwrap_or(defaults.gamepad),
-    }
-}
-
-/// A gamepad's state as bindings name its inputs: pressed buttons, and axes -1..1 (down and right positive).
-#[derive(Default, Clone)]
-pub struct PadState {
-    pub buttons: HashSet<u32>,
-    pub axes: Vec<f64>,
-}
-
-/// The control values a device gets from held keys and a gamepad (`controlValues`): buttons 0 or 1, axes scaled into
-/// the control's range (centre when untouched). Every control is included, so a state replaces the last.
-pub fn control_values(
-    device: &pb::InputDevice,
-    bindings: &Bindings,
-    keys: &HashSet<String>,
-    pad: Option<&PadState>,
-) -> HashMap<String, f64> {
-    let mut values = HashMap::new();
-    for c in &device.controls {
-        if is_axis(c) {
-            let rest = if c.kind == pb::InputControlKind::Trigger as i32 {
-                c.min
-            } else {
-                ((c.min + c.max) / 2.).floor()
-            };
-            values.insert(c.id.clone(), rest);
-        } else if c.kind == pb::InputControlKind::Button as i32 {
-            values.insert(c.id.clone(), 0.);
-        }
-    }
-    let control = |id: &str| device.controls.iter().find(|c| c.id == id);
-    for (code, id) in &bindings.keyboard {
-        if keys.contains(code)
-            && values.contains_key(id)
-            && let Some(c) = control(id)
-        {
-            values.insert(id.clone(), if is_axis(c) { c.max } else { 1. });
-        }
-    }
-    if let Some(pad) = pad {
-        for (input, id) in &bindings.gamepad {
-            let Some(c) = control(id) else { continue };
-            let (kind, rest) = input.split_at(1);
-            let (num, half) = match rest.strip_suffix('+') {
-                Some(n) => (n, Some(true)),
-                None => match rest.strip_suffix('-') {
-                    Some(n) => (n, Some(false)),
-                    None => (rest, None),
-                },
-            };
-            let Ok(n) = num.parse::<u32>() else { continue };
-            if kind == "b" {
-                if pad.buttons.contains(&n) {
-                    values.insert(id.clone(), if is_axis(c) { c.max } else { 1. });
-                }
-            } else if kind == "a" {
-                let v = pad.axes.get(n as usize).copied().unwrap_or(0.);
-                match half {
-                    Some(positive) => {
-                        let amount = if positive { v.max(0.) } else { (-v).max(0.) };
-                        if amount > 0. {
-                            values.insert(
-                                id.clone(),
-                                if is_axis(c) {
-                                    c.min + amount * (c.max - c.min)
-                                } else {
-                                    1.
-                                },
-                            );
-                        }
-                    }
-                    None if is_axis(c) => {
-                        values.insert(
-                            id.clone(),
-                            (c.min + (v + 1.) / 2. * (c.max - c.min)).round(),
-                        );
-                    }
-                    None => {}
-                }
-            }
-        }
-    }
-    values
-}
-
-/// A GPUI key as the web build's `KeyboardEvent.code` (what bindings are saved as).
-fn key_code(key: &str) -> Option<String> {
-    Some(match key {
-        "up" => "ArrowUp".into(),
-        "down" => "ArrowDown".into(),
-        "left" => "ArrowLeft".into(),
-        "right" => "ArrowRight".into(),
-        "enter" => "Enter".into(),
-        "backspace" => "Backspace".into(),
-        "space" => "Space".into(),
-        "tab" => "Tab".into(),
-        k if k.len() == 1 && k.chars().all(|c| c.is_ascii_alphabetic()) => {
-            format!("Key{}", k.to_uppercase())
-        }
-        k if k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()) => format!("Digit{k}"),
-        _ => return None,
-    })
-}
-
-// ── Gamepads ─────────────────────────────────────────────────────────────────
-
-/// Gamepads through gilrs (XInput on Windows), read as the standard layout the bindings name.
-struct Pads {
-    gilrs: Option<gilrs::Gilrs>,
-}
-
-impl Pads {
-    fn new() -> Self {
-        Self {
-            gilrs: gilrs::Gilrs::new().ok(),
-        }
-    }
-
-    /// Each connected pad's state, in order (pad n plays port n).
-    fn read(&mut self) -> Vec<PadState> {
-        use gilrs::{Axis, Button};
-        let Some(g) = self.gilrs.as_mut() else {
-            return Vec::new();
-        };
-        while g.next_event().is_some() {}
-        const BUTTONS: [Button; 16] = [
-            Button::South,
-            Button::East,
-            Button::West,
-            Button::North,
-            Button::LeftTrigger,
-            Button::RightTrigger,
-            Button::LeftTrigger2,
-            Button::RightTrigger2,
-            Button::Select,
-            Button::Start,
-            Button::LeftThumb,
-            Button::RightThumb,
-            Button::DPadUp,
-            Button::DPadDown,
-            Button::DPadLeft,
-            Button::DPadRight,
-        ];
-        g.gamepads()
-            .map(|(_, pad)| {
-                let buttons = BUTTONS
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| pad.is_pressed(**b))
-                    .map(|(i, _)| i as u32)
-                    .collect();
-                // The standard layout's Y axes point down; gilrs's point up.
-                let axis = |a: Axis, flip: bool| {
-                    let v = pad.value(a) as f64 * if flip { -1. } else { 1. };
-                    if v.abs() < DEAD_ZONE { 0. } else { v }
-                };
-                PadState {
-                    buttons,
-                    axes: vec![
-                        axis(Axis::LeftStickX, false),
-                        axis(Axis::LeftStickY, true),
-                        axis(Axis::RightStickX, false),
-                        axis(Axis::RightStickY, true),
-                    ],
-                }
-            })
-            .collect()
-    }
-}
 
 // ── Frames ───────────────────────────────────────────────────────────────────
 
@@ -649,34 +375,102 @@ impl Render for GameView {
             .border_b_1()
             .border_color(theme::widget_border())
             .text_size(px(12.))
-            .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
             .when_some(renderer.filter(|_| connected), |d, r| d.child(muted(r)))
             .when(connected, |d| {
-                let fps = if paused { "paused".to_owned() } else { self.fps.map(|f| if f < 10. { format!("{f:.1} FPS") } else { format!("{f:.0} FPS") }).unwrap_or_default() };
+                let fps = if paused {
+                    "paused".to_owned()
+                } else {
+                    self.fps
+                        .map(|f| {
+                            if f < 10. {
+                                format!("{f:.1} FPS")
+                            } else {
+                                format!("{f:.0} FPS")
+                            }
+                        })
+                        .unwrap_or_default()
+                };
                 d.child(muted(fps))
             })
             .child(muted(if connected {
-                format!("{}frame {}", size.map(|(w, h)| format!("{w}×{h} · ")).unwrap_or_default(), self.frame)
+                format!(
+                    "{}frame {}",
+                    size.map(|(w, h)| format!("{w}×{h} · ")).unwrap_or_default(),
+                    self.frame
+                )
             } else {
                 format!("{state:?}").to_lowercase()
             }))
-            .when(self.pad_count > 0, |d| d.child(div().flex().items_center().gap(px(4.)).text_color(theme::description_foreground()).child(icon(icons::GAME, px(14.)).text_color(theme::description_foreground())).child(self.pad_count.to_string())))
+            .when(self.pad_count > 0, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_color(theme::description_foreground())
+                        .child(
+                            icon(icons::GAME, px(14.)).text_color(theme::description_foreground()),
+                        )
+                        .child(self.pad_count.to_string()),
+                )
+            })
             .child(div().flex_1())
             .when(connected, |d| {
                 d.child(
                     parts::action_button("game-controllers", icons::SETTINGS_GEAR)
-                        .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Controllers…").build(w, cx))
-                        .on_click(|_, _, cx| crate::platform::output::log(cx, "Console Setup (controllers) has not moved to the native workbench yet; bindings come from console.controllers in settings.json.")),
+                        .tooltip(|w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Controllers…").build(w, cx)
+                        })
+                        .on_click(|_, window, cx| {
+                            commands::execute_with(
+                                "console.setup",
+                                Some("controllers".into()),
+                                window,
+                                cx,
+                            )
+                        }),
                 )
                 .child(
-                    parts::action_button("game-pause", if paused { icons::DEBUG_CONTINUE } else { icons::DEBUG_PAUSE })
-                        .tooltip(parts::command_tooltip(if paused { "Continue" } else { "Pause" }, if paused { "console.resume" } else { "console.pause" }))
-                        .on_click(move |_, window, cx| commands::execute(if paused { "console.resume" } else { "console.pause" }, window, cx)),
+                    parts::action_button(
+                        "game-pause",
+                        if paused {
+                            icons::DEBUG_CONTINUE
+                        } else {
+                            icons::DEBUG_PAUSE
+                        },
+                    )
+                    .tooltip(parts::command_tooltip(
+                        if paused { "Continue" } else { "Pause" },
+                        if paused {
+                            "console.resume"
+                        } else {
+                            "console.pause"
+                        },
+                    ))
+                    .on_click(move |_, window, cx| {
+                        commands::execute(
+                            if paused {
+                                "console.resume"
+                            } else {
+                                "console.pause"
+                            },
+                            window,
+                            cx,
+                        )
+                    }),
                 )
                 .when(frame_advance, |d| {
                     d.child(
                         parts::action_button("game-advance", icons::DEBUG_STEP_OVER)
-                            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Advance one frame").build(w, cx))
+                            .tooltip(|w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Advance one frame")
+                                    .build(w, cx)
+                            })
                             .on_click(|_, _, cx| target::frame_advance(cx)),
                     )
                 })
@@ -826,69 +620,5 @@ impl Render for GameView {
             .bg(rgb(0x000000))
             .child(toolbar)
             .child(body)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn control(id: &str, kind: pb::InputControlKind, min: f64, max: f64) -> pb::InputControl {
-        pb::InputControl {
-            id: id.into(),
-            name: id.into(),
-            kind: kind as i32,
-            min,
-            max,
-            pressure: false,
-        }
-    }
-
-    fn dualshock() -> pb::InputDevice {
-        pb::InputDevice {
-            id: "dualshock2".into(),
-            name: "DualShock 2".into(),
-            controls: vec![
-                control("cross", pb::InputControlKind::Button, 0., 1.),
-                control("up", pb::InputControlKind::Button, 0., 1.),
-                control("start", pb::InputControlKind::Button, 0., 1.),
-                control("l-stick-x", pb::InputControlKind::Axis, 0., 255.),
-                control("l2", pb::InputControlKind::Button, 0., 1.),
-            ],
-        }
-    }
-
-    #[test]
-    fn binds_defaults_to_the_controls_a_device_has() {
-        let b = default_bindings(&dualshock());
-        assert_eq!(b.keyboard.get("KeyX").map(String::as_str), Some("cross"));
-        assert_eq!(b.keyboard.get("ArrowUp").map(String::as_str), Some("up"));
-        assert_eq!(b.keyboard.get("Digit1").map(String::as_str), Some("l2"));
-        assert_eq!(b.gamepad.get("a0").map(String::as_str), Some("l-stick-x"));
-        assert!(!b.keyboard.contains_key("KeyC"), "no circle on this device");
-    }
-
-    #[test]
-    fn turns_keys_and_pads_into_control_values() {
-        let device = dualshock();
-        let bindings = default_bindings(&device);
-        let keys: HashSet<String> = ["KeyX".to_owned()].into();
-        let v = control_values(&device, &bindings, &keys, None);
-        assert_eq!(v["cross"], 1.);
-        assert_eq!(v["start"], 0.);
-        assert_eq!(
-            v["l-stick-x"], 127.,
-            "a stick rests in the middle, rounded down"
-        );
-        let pad = PadState {
-            buttons: [9].into(),
-            axes: vec![1.0],
-        };
-        let v = control_values(&device, &bindings, &HashSet::new(), Some(&pad));
-        assert_eq!(v["start"], 1.);
-        assert_eq!(v["l-stick-x"], 255.);
-        assert_eq!(key_code("x").as_deref(), Some("KeyX"));
-        assert_eq!(key_code("1").as_deref(), Some("Digit1"));
-        assert_eq!(key_code("up").as_deref(), Some("ArrowUp"));
     }
 }

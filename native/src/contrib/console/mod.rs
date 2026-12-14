@@ -6,12 +6,14 @@ pub mod cdp;
 pub mod devices;
 mod disassembly;
 mod game;
+mod input_map;
 mod label_manager;
 mod label_sets;
 mod labels;
 mod launch;
 mod memory;
 mod placeholder_panes;
+mod setup;
 pub mod target;
 
 use std::rc::Rc;
@@ -54,6 +56,13 @@ fn register_settings(cx: &mut App) {
                 "How emulators are started, as VS Code's launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${configFlag:<setting>:<flag>} (the flag when a checkbox setting is on), ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it. Until you set your own, the console packs' launch configurations are used.",
             )
             .order(1),
+            Setting::new(
+                "console.controllers",
+                Kind::Json,
+                json!({}),
+                "Controller bindings per console and port, as Console Setup > Controllers saves them: {\"<console>\": {\"<port>\": {\"keyboard\": {\"KeyX\": \"cross\"}, \"gamepad\": {\"b0\": \"cross\", \"a0\": \"l-stick-x\"}}}}. Without one a port uses the defaults: arrows, X/C/Z/S, Q/E, 1/3, Enter and Right Shift on the keyboard, and the standard gamepad layout.",
+            )
+            .order(2),
             Setting::new(
                 "debug.focusEditorOnBreak",
                 Kind::Boolean,
@@ -790,6 +799,14 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_editor_type(cx, setup::SETUP, |_, _, cx| {
+        let view = cx.new(setup::Setup::new);
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, memory::MEMORY, |_, window, cx| {
         let view = cx.new(|cx| memory::MemoryEditor::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1046,6 +1063,27 @@ pub fn activate(cx: &mut App) {
                     cx,
                 )
             })
+            .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::with_arg(
+                "console.setup",
+                "Console Setup (Controllers, Memory Cards, Accessories)",
+                |arg, window, cx| {
+                    if let Some(tab) = arg.and_then(|a| setup::Tab::parse(&a)) {
+                        setup::request_tab(cx, tab);
+                    }
+                    open_editor(
+                        setup::SETUP,
+                        "Console Setup",
+                        icons::SETTINGS_GEAR,
+                        window,
+                        cx,
+                    )
+                },
+            )
             .category("Run"),
             &[],
             None,
