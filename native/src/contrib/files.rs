@@ -170,6 +170,22 @@ fn word_wrap(cx: &App) -> bool {
     configuration::get_string(cx, "editor.wordWrap") == "on"
 }
 
+/// What the editor settings ask of a text editor: tab size, line numbers, folding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EditorOptions {
+    tab_size: usize,
+    line_numbers: bool,
+    folding: bool,
+}
+
+fn editor_options(cx: &App) -> EditorOptions {
+    EditorOptions {
+        tab_size: configuration::get_f64(cx, "editor.tabSize").clamp(1., 16.) as usize,
+        line_numbers: configuration::get_string(cx, "editor.lineNumbers") != "off",
+        folding: configuration::get_bool(cx, "editor.folding"),
+    }
+}
+
 pub struct TextFileEditor {
     /// None for an untitled file until Save As gives it one.
     pub path: Option<PathBuf>,
@@ -178,7 +194,9 @@ pub struct TextFileEditor {
     pub language: &'static str,
     dirty: bool,
     /// The word wrap the editor has; it follows `editor.wordWrap` when drawn.
-    wrap: bool,
+    wrap: Option<bool>,
+    /// The tab size, line numbers and folding the editor has; they follow the settings when drawn.
+    options: Option<EditorOptions>,
     /// A binary file's bytes, shown in the hex view until Open as Text.
     binary: Option<std::sync::Arc<Vec<u8>>>,
     error: Option<String>,
@@ -236,7 +254,8 @@ impl TextFileEditor {
             state,
             language,
             dirty: false,
-            wrap: false,
+            wrap: None,
+            options: None,
             binary,
             error,
             _subscription: subscription,
@@ -286,10 +305,25 @@ impl Focusable for TextFileEditor {
 impl Render for TextFileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wrap = word_wrap(cx);
-        if wrap != self.wrap {
-            self.wrap = wrap;
+        if self.wrap != Some(wrap) {
+            self.wrap = Some(wrap);
             self.state
                 .update(cx, |s, cx| s.set_soft_wrap(wrap, window, cx));
+        }
+        let options = editor_options(cx);
+        if self.options != Some(options) {
+            self.options = Some(options);
+            self.state.update(cx, |s, cx| {
+                s.set_tab_size(
+                    gpui_kit::component::input::TabSize {
+                        tab_size: options.tab_size,
+                        hard_tabs: false,
+                    },
+                    cx,
+                );
+                s.set_line_number(options.line_numbers, window, cx);
+                s.set_folding(options.folding, window, cx);
+            });
         }
         if let Some(bytes) = self.binary.clone() {
             let notice = div()

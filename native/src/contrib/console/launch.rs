@@ -117,17 +117,19 @@ fn setting_text(cx: &App, key: &str) -> String {
 pub enum Resolve {
     Done(Launch),
     NeedsFile(String),
-    /// A placeholder this workbench cannot fill yet (the online servers' settings file).
+    /// A settings file (`${settingsFile:...}`) that could not be written.
     Unsupported(String),
 }
 
 /// Fills a configuration's placeholders, as the web build's `resolveConfig`. `picked` holds files already chosen,
-/// by their dialog title. `setting` reads a setting as text, `flag` as a checkbox.
+/// by their dialog title. `setting` reads a setting as text, `flag` as a checkbox, and `section_file` writes a
+/// section's settings to a file for the emulator (`${settingsFile:<section>}`), giving its path.
 pub fn resolve(
     config: &LaunchConfig,
     picked: &[(String, String)],
     setting: &dyn Fn(&str) -> String,
     flag: &dyn Fn(&str) -> bool,
+    section_file: &dyn Fn(&str) -> Option<String>,
     workspace: &str,
 ) -> Resolve {
     let fill = |text: &str| -> Result<String, Resolve> {
@@ -184,7 +186,11 @@ pub fn resolve(
                 }
                 continue;
             }
-            return Resolve::Unsupported(format!("the {section} settings file"));
+            match section_file(section) {
+                Some(path) => args.push(path),
+                None => return Resolve::Unsupported(format!("the {section} settings file")),
+            }
+            continue;
         }
         let value = match fill(a) {
             Ok(v) => v,
@@ -211,6 +217,24 @@ pub fn resolve(
     })
 }
 
+/// Writes a settings section (`ps2Online`) as the JSON file the emulator reads (`--online-settings`), in the
+/// temporary folder, as the web build's server does; the path, or None when it cannot be written.
+fn write_section_file(cx: &App, section: &str) -> Option<String> {
+    let name: String = section
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = std::env::temp_dir().join(format!("cds-{}-{name}.json", std::process::id()));
+    std::fs::write(&path, configuration::section_json(cx, section)).ok()?;
+    Some(path.display().to_string())
+}
+
 /// Resolves `config` (asking for the files it names) and launches it.
 pub fn start(config: LaunchConfig, window: &mut Window, cx: &mut App) {
     start_with(config, Vec::new(), window, cx);
@@ -228,7 +252,8 @@ fn start_with(
     let result = {
         let setting = |k: &str| setting_text(cx, k);
         let flag = |k: &str| configuration::get_bool(cx, k);
-        resolve(&config, &picked, &setting, &flag, &workspace)
+        let section_file = |section: &str| write_section_file(cx, section);
+        resolve(&config, &picked, &setting, &flag, &section_file, &workspace)
     };
     match result {
         Resolve::Done(launch) => {
@@ -247,7 +272,7 @@ fn start_with(
         Resolve::Unsupported(what) => crate::platform::output::log(
             cx,
             format!(
-                "[error] \"{}\" needs {what}, which the native workbench cannot write yet; turn Ps2Emulator: Online off.",
+                "[error] \"{}\" needs {what}, which could not be written to the temporary folder.",
                 config.name
             ),
         ),
@@ -310,7 +335,14 @@ mod tests {
             "--port-file",
             "${portFile}",
         ]);
-        let r = resolve(&c, &[], &settings, &|k| k == "ps2Emulator.fastBoot", "");
+        let r = resolve(
+            &c,
+            &[],
+            &settings,
+            &|k| k == "ps2Emulator.fastBoot",
+            &|_| None,
+            "",
+        );
         let Resolve::Done(launch) = r else {
             panic!("{r:?}")
         };
@@ -328,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_picked_files_and_skips_settings_files_when_off() {
+    fn asks_for_picked_files_and_writes_settings_files() {
         let c = config(&[
             "--online-settings",
             "${settingsFile:ps2Online:ps2Emulator.online}",
@@ -336,18 +368,28 @@ mod tests {
             "${pickFile:Choose a game disc}",
         ]);
         assert_eq!(
-            resolve(&c, &[], &settings, &|_| false, ""),
+            resolve(&c, &[], &settings, &|_| false, &|_| None, ""),
             Resolve::NeedsFile("Choose a game disc".into())
         );
         let picked = [("Choose a game disc".to_owned(), "game.iso".to_owned())];
-        let Resolve::Done(launch) = resolve(&c, &picked, &settings, &|_| false, "") else {
+        let Resolve::Done(launch) = resolve(&c, &picked, &settings, &|_| false, &|_| None, "")
+        else {
             panic!()
         };
         assert_eq!(launch.args, ["--disc", "game.iso"]);
         assert!(matches!(
-            resolve(&c, &picked, &settings, &|_| true, ""),
+            resolve(&c, &picked, &settings, &|_| true, &|_| None, ""),
             Resolve::Unsupported(_)
         ));
+        // On, the section is written to a file and its path passed after the flag.
+        let file = |section: &str| Some(format!("{section}.json"));
+        let Resolve::Done(launch) = resolve(&c, &picked, &settings, &|_| true, &file, "") else {
+            panic!()
+        };
+        assert_eq!(
+            launch.args,
+            ["--online-settings", "ps2Online.json", "--disc", "game.iso"]
+        );
     }
 
     #[test]
