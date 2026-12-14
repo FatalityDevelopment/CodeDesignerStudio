@@ -35,13 +35,18 @@ The same split as `web/src`:
   protox): Start Emulator… from a launch configuration (yours, else the PS2 pack's), Attach…, Stop; Pause,
   Continue, Step Over / Into / Out (F5, F6, F10, F11, Shift+F11); where the CPU stopped; every CPU's registers;
   breakpoints (add, enable, remove); the emulator's output in the Emulator channel.
+- Disassembly: a CPU's code with the PC and breakpoints in the margin, operands coloured by register role, the
+  emulator's hints; Go to, Back, Follow PC, F9 toggles a breakpoint, Ctrl+F10 runs to the line, a branch
+  target goes there; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
+- Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
+  bytes highlighted; Live refreshes while running.
 
-Memory, disassembly, the game view, the memory map, modules, cheats, packs, chat and the rest of
-`web/src/contrib` have not moved over yet.
+The game view, the memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
+over yet.
 
 For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for
-the first one's argument (a path for `workbench.action.files.openPath`, an address for `console.attach`) and
-`STUDIO_RUN_DELAY_MS` between them.
+the first one's argument (a path for `workbench.action.files.openPath`, an address for `console.attach`), `id=argument` for any
+one's, and `STUDIO_RUN_DELAY_MS` between them.
 
 ## Build
 

@@ -71,6 +71,8 @@ clients! {
     registers_client => RegistersClient,
     breakpoints_client => BreakpointsClient,
     storage_client => StorageClient,
+    memory_client => MemoryClient,
+    code_client => CodeClient,
 }
 
 impl Cdp {

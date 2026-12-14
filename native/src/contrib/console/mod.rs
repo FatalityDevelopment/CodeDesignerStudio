@@ -3,15 +3,18 @@
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
 pub mod cdp;
+mod disassembly;
 mod launch;
+mod memory;
 mod placeholder_panes;
 pub mod target;
 
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, rgb,
+    AnyElement, App, AppContext, Focusable, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    relative, rgb,
 };
 
 use crate::{
@@ -45,7 +48,14 @@ fn register_settings(cx: &mut App) {
                 json!([]),
                 "How emulators are started, as VS Code's launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${configFlag:<setting>:<flag>} (the flag when a checkbox setting is on), ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it. Until you set your own, the console packs' launch configurations are used.",
             )
-            .order(1)],
+            .order(1),
+            Setting::new(
+                "debug.focusEditorOnBreak",
+                Kind::Boolean,
+                json!(true),
+                "When a breakpoint, watchpoint, exception or Run to Cursor stops the emulator, bring Disassembly forward at the program counter of the CPU that stopped, following it.",
+            )
+            .order(5)],
         },
     );
     let s = |key, kind, default, description| Setting::new(key, kind, default, description);
@@ -195,16 +205,24 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                 .text_color(theme::description_foreground())
                                 .child(reason),
                         )
-                        .when_some(stopped_at, |d, at| {
-                            d.child(
-                                div()
-                                    .font_family(theme::MONO_FONT)
-                                    .text_size(px(12.))
-                                    .text_color(theme::description_foreground())
-                                    .child(at),
-                            )
-                        })
                         .child(div().flex_1())
+                        .child(
+                            parts::action_button("console-disassembly", icons::SYMBOL_MISC)
+                                .tooltip(parts::command_tooltip(
+                                    "Disassembly",
+                                    "console.openDisassembly",
+                                ))
+                                .on_click(|_, window, cx| {
+                                    commands::execute("console.openDisassembly", window, cx)
+                                }),
+                        )
+                        .child(
+                            parts::action_button("console-memory", icons::DATABASE)
+                                .tooltip(parts::command_tooltip("Memory", "console.openMemory"))
+                                .on_click(|_, window, cx| {
+                                    commands::execute("console.openMemory", window, cx)
+                                }),
+                        )
                         .child(
                             parts::action_button("console-output", icons::OUTPUT)
                                 .tooltip(parts::command_tooltip(
@@ -277,7 +295,16 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                             paused.is_some(),
                             "console.stepOut",
                         )),
-                );
+                )
+                .when_some(stopped_at, |d, at| {
+                    d.child(
+                        div()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(12.))
+                            .text_color(theme::description_foreground())
+                            .child(format!("Stopped at {at}")),
+                    )
+                });
             let game = d
                 .game
                 .as_ref()
@@ -613,8 +640,61 @@ fn start_configuration(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Brings Disassembly forward at the program counter when a breakpoint, watchpoint, exception or Run to Cursor
+/// stops the target (not a pause you asked for or a step), as VS Code opens the line a breakpoint stopped on.
+pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
+    use pb::PauseReason as R;
+    let reveal = matches!(
+        R::try_from(pause.reason),
+        Ok(R::Breakpoint | R::Watchpoint | R::Exception | R::RunTo)
+    );
+    if !reveal || !configuration::get_bool(cx, "debug.focusEditorOnBreak") {
+        return;
+    }
+    cx.defer(|cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, cx| {
+                commands::execute("console.openDisassembly", window, cx)
+            });
+        }
+    });
+}
+
+fn open_editor(
+    type_id: &'static str,
+    title: &'static str,
+    glyph: Glyph,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let input = contributions::EditorInput {
+        type_id,
+        resource: type_id.into(),
+        title: title.into(),
+        icon: glyph,
+        description: None,
+    };
+    crate::workbench::editors::open_editor(input, true, window, cx);
+}
+
 pub fn activate(cx: &mut App) {
     register_settings(cx);
+    contributions::register_editor_type(cx, disassembly::DISASSEMBLY, |_, window, cx| {
+        let view = cx.new(|cx| disassembly::Disassembly::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
+    contributions::register_editor_type(cx, memory::MEMORY, |_, window, cx| {
+        let view = cx.new(|cx| memory::MemoryEditor::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_view_container(
         cx,
         ViewContainer {
@@ -813,13 +893,18 @@ pub fn activate(cx: &mut App) {
             Some(MenuEntry::new("run", "2_execution", 9., "console.reset").title("Reset")),
         ),
         (
-            Command::new(
+            Command::with_arg(
                 "console.addBreakpoint",
                 "Add Breakpoint…",
-                |window, cx| {
+                |arg, window, cx| {
                     let Some(cpu) = target::step_cpu(cx) else {
                         return;
                     };
+                    // An address given (hex) sets it at once; else ask.
+                    if let Some(address) = arg.as_deref().and_then(disassembly::parse_address) {
+                        target::add_breakpoint(cpu, address, cx);
+                        return;
+                    }
                     quick_input::prompt(
                         format!("Address of an execute breakpoint on {cpu} (hex)"),
                         move |text, _, cx| {
@@ -847,6 +932,35 @@ pub fn activate(cx: &mut App) {
                 MenuEntry::new("run", "3_breakpoints", 1., "console.addBreakpoint")
                     .title("New Breakpoint…"),
             ),
+        ),
+        (
+            Command::new("console.openDisassembly", "Disassembly", |window, cx| {
+                open_editor(
+                    disassembly::DISASSEMBLY,
+                    "Disassembly",
+                    icons::SYMBOL_MISC,
+                    window,
+                    cx,
+                )
+            })
+            .category("Run")
+            .enabled(connected),
+            &[],
+            Some(MenuEntry::new(
+                "run",
+                "4_views",
+                1.,
+                "console.openDisassembly",
+            )),
+        ),
+        (
+            Command::new("console.openMemory", "Memory", |window, cx| {
+                open_editor(memory::MEMORY, "Memory", icons::DATABASE, window, cx)
+            })
+            .category("Run")
+            .enabled(connected),
+            &[],
+            Some(MenuEntry::new("run", "4_views", 2., "console.openMemory")),
         ),
         (
             Command::new("console.showOutput", "Show Emulator Output", |_, cx| {
