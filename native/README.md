@@ -34,12 +34,21 @@ The same split as `web/src`:
 - Run and Debug for Ps2Emulator over the Console Debug Protocol (gRPC, generated from `server/proto` with
   protox): Start Emulator… from a launch configuration (yours, else the PS2 pack's), Attach…, Stop; Pause,
   Continue, Step Over / Into / Out (F5, F6, F10, F11, Shift+F11); where the CPU stopped; every CPU's registers;
-  breakpoints (add, enable, remove); the emulator's output in the Emulator channel.
+  breakpoints (add, enable, remove); the emulator's output in the Emulator channel. The Emulator view shows the
+  loaded game (its box cover, title and region from the pack's game list, serial, hash), the memory regions as
+  buttons (code opens in Disassembly, data in Memory), the CPUs with where each is paused, and the devices.
+- Covers: your artwork folders first (`console.artworkFolders`), then PX86's game database, then the pack's cover
+  source (the ps2-covers repository), fetched off the UI thread over Windows' own TLS and kept in the web build's
+  cache (`%APPDATA%\CodeDesignerStudio\art`), so covers either build has seen show offline.
+- Memory Map: each memory space, its regions and their I/O registers as a tree; a click shows the place in Memory.
+  Modules: the loaded modules (Modules.List, read again as modules load); a click shows a module's code.
 - Disassembly: a CPU's code with the PC and breakpoints in the margin, operands coloured by register role, the
   emulator's hints; Go to, Back, Follow PC, F9 toggles a breakpoint, Ctrl+F10 runs to the line, a branch
   target goes there; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
 - Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
-  bytes highlighted; Live refreshes while running.
+  bytes highlighted; Live refreshes while running. The region under the cursor, its value as u8/u16/u32, the
+  device register there with its fields decoded, and a right-click menu (Copy Address, Show in Disassembly,
+  Break on Write / Read).
 - Labels: the emulator's symbols and your label sets name addresses in Disassembly (higher layers win: yours
   over the game's over the OS's), branch targets and hint addresses by name, a function's signature beside it;
   N (or right-click) adds or renames your label. The Label Manager (the Labels tool) lists the game's sets as
@@ -76,8 +85,7 @@ The same split as `web/src`:
   frame.
 
 Live members in the listing, data formats, search, the chat's Agents & Skills and hooks, file
-checkpoints and attachments, the memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
-over yet.
+checkpoints and attachments, cheats, packs and the rest of `web/src/contrib` have not moved over yet.
 
 For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for
 the first one's argument (a path for `workbench.action.files.openPath`, an address for `console.attach`), `id=argument` for any

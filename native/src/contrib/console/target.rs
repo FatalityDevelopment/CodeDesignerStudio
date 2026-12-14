@@ -50,6 +50,8 @@ pub struct Console {
     /// The values before the last read, to show which changed.
     pub registers_previous: HashMap<String, HashMap<String, pb::Value>>,
     pub breakpoints: Vec<pb::Breakpoint>,
+    /// The loaded modules, in load order (with the "modules" capability).
+    pub modules: Vec<pb::Module>,
     /// Counts pauses (and steps), so views refresh what they read on each.
     pub pauses: u64,
     cdp: Option<Cdp>,
@@ -403,6 +405,7 @@ pub fn stop(cx: &mut App) {
         c.paused = None;
         c.registers.clear();
         c.breakpoints.clear();
+        c.modules.clear();
         c.hello = None;
         (c.child.take(), c.port_file.take())
     });
@@ -465,7 +468,10 @@ fn on_event(event: pb::Event, cx: &mut App) {
             refresh_breakpoints(cx);
             super::labels::refresh_symbols(cx);
         }
-        Some(Kind::Module(_)) => super::labels::refresh_symbols(cx),
+        Some(Kind::Module(_)) => {
+            super::labels::refresh_symbols(cx);
+            refresh_modules(cx);
+        }
         Some(Kind::Resumed(_)) => update(cx, |c| c.paused = None),
         Some(Kind::DescriptionChanged(_)) => refresh_description(cx),
         Some(Kind::Console(out)) => {
@@ -497,9 +503,35 @@ pub fn refresh_description(cx: &mut App) {
         |d, cx| {
             update(cx, |c| c.description = Some(d));
             refresh_registers(cx);
+            refresh_modules(cx);
             super::label_sets::follow_game(cx);
             super::labels::refresh_symbols(cx);
         },
+    );
+}
+
+/// Whether the target says it can do `capability` ("modules", "symbols"…).
+pub fn has_capability(cx: &App, capability: &str) -> bool {
+    description(cx).is_some_and(|d| d.capabilities.iter().any(|c| c == capability))
+}
+
+/// Reads the module list again (several modules loading together ask once each; each answer replaces the list).
+pub fn refresh_modules(cx: &mut App) {
+    if !has_capability(cx, "modules") {
+        if console(cx).is_some_and(|c| !c.modules.is_empty()) {
+            update(cx, |c| c.modules.clear());
+        }
+        return;
+    }
+    call(
+        cx,
+        "Modules.List",
+        |c| async move {
+            c.modules_client()
+                .list(pb::ListModulesRequest::default())
+                .await
+        },
+        |reply, cx| update(cx, |c| c.modules = reply.modules),
     );
 }
 
@@ -717,6 +749,38 @@ pub fn add_breakpoint(cpu: String, address: u64, cx: &mut App) {
         cpu,
         address: Some(pb::Address { space, address }),
         length: 4,
+        action: pb::BreakpointAction::Pause as i32,
+        enabled: true,
+        ..Default::default()
+    };
+    call(
+        cx,
+        "Breakpoints.Set",
+        move |c| async move {
+            c.breakpoints_client()
+                .set(pb::SetBreakpointRequest {
+                    breakpoint: Some(breakpoint),
+                })
+                .await
+        },
+        |_, cx| refresh_breakpoints(cx),
+    );
+}
+
+/// Pauses when `cpu` reads, writes or does either (`kind`) to `length` bytes at `address` in `space`.
+pub fn add_watchpoint(
+    cpu: String,
+    space: String,
+    address: u64,
+    length: u64,
+    kind: pb::BreakpointKind,
+    cx: &mut App,
+) {
+    let breakpoint = pb::Breakpoint {
+        kind: kind as i32,
+        cpu,
+        address: Some(pb::Address { space, address }),
+        length,
         action: pb::BreakpointAction::Pause as i32,
         enabled: true,
         ..Default::default()

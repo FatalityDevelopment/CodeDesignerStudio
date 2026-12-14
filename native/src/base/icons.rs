@@ -102,6 +102,11 @@ codicons! {
     DEVICE_DESKTOP = "vm",
     SERVER = "server",
     EXTENSIONS = "extensions",
+    CHIP = "chip",
+    PACKAGE = "package",
+    SYMBOL_NAMESPACE = "symbol-namespace",
+    SYMBOL_FIELD = "symbol-field",
+    DEVICE_CAMERA = "device-camera",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).

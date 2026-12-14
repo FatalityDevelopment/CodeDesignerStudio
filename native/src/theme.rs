@@ -61,6 +61,10 @@ pub fn side_bar_border() -> Rgba {
 pub fn editor_bg() -> Rgba {
     rgb(0x1f1f1f)
 }
+/// `--vscode-editorWidget-background`.
+pub fn editor_widget_bg() -> Rgba {
+    rgb(0x202020)
+}
 pub fn tabs_bg() -> Rgba {
     rgb(0x181818)
 }
