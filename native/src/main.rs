@@ -23,12 +23,34 @@ fn main() {
             workbench::open_window(cx, |window, cx| {
                 contrib::welcome::open_startup_editor(window, cx);
                 // For trying commands at startup without clicking (development): STUDIO_RUN_COMMAND=<id>[;<id>...],
-                // with STUDIO_RUN_ARG for the first one's argument (a path for workbench.action.files.openPath).
+                // with STUDIO_RUN_ARG for the first one's argument (a path for workbench.action.files.openPath),
+                // and STUDIO_RUN_DELAY_MS between them (for commands that need the one before to finish).
                 if let Ok(ids) = std::env::var("STUDIO_RUN_COMMAND") {
-                    let mut arg = std::env::var("STUDIO_RUN_ARG").ok().map(Into::into);
-                    for id in ids.split(';').map(str::trim).filter(|id| !id.is_empty()) {
-                        platform::commands::execute_with(id.to_owned(), arg.take(), window, cx);
-                    }
+                    let mut arg: Option<gpui_kit::SharedString> =
+                        std::env::var("STUDIO_RUN_ARG").ok().map(Into::into);
+                    let delay = std::env::var("STUDIO_RUN_DELAY_MS")
+                        .ok()
+                        .and_then(|d| d.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let ids: Vec<String> = ids
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    window
+                        .spawn(cx, async move |cx| {
+                            for id in ids {
+                                let arg = arg.take();
+                                let _ = cx.update(|window, cx| {
+                                    platform::commands::execute_with(id, arg, window, cx)
+                                });
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(delay))
+                                    .await;
+                            }
+                        })
+                        .detach();
                 }
             });
             cx.activate(true);

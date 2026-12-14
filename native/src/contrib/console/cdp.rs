@@ -1,0 +1,99 @@
+//! The Console Debug Protocol client (`server/src/console/target.ts`'s gRPC side, without the server): the
+//! generated `consoledbg.v1` clients over one channel, on a tokio runtime of their own, with results handed back
+//! to GPUI's executor.
+
+use std::{future::Future, sync::OnceLock, time::Duration};
+
+use tonic::transport::{Channel, Endpoint};
+
+#[allow(clippy::all, dead_code)]
+pub mod pb {
+    tonic::include_proto!("consoledbg.v1");
+}
+
+/// Messages up to 64 MiB, as the web build's server allows (memory reads, frames).
+const MAX_MESSAGE: usize = 64 << 20;
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("cdp")
+            .enable_all()
+            .build()
+            .expect("the CDP runtime starts")
+    })
+}
+
+/// Runs `future` on the CDP runtime; the returned future can be awaited from GPUI's executor.
+pub fn run<T: Send + 'static>(
+    future: impl Future<Output = T> + Send + 'static,
+) -> impl Future<Output = Result<T, String>> {
+    let handle = runtime().spawn(future);
+    async move { handle.await.map_err(|e| e.to_string()) }
+}
+
+/// Runs `future` on the CDP runtime without waiting for it (a stream that feeds a channel).
+pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
+    drop(runtime().spawn(future));
+}
+
+/// A gRPC failure as a person reads it ("Unavailable: connection refused").
+pub fn describe(status: &tonic::Status) -> String {
+    format!("{:?}: {}", status.code(), status.message())
+}
+
+/// The connected emulator's services.
+#[derive(Clone)]
+pub struct Cdp {
+    channel: Channel,
+}
+
+macro_rules! clients {
+    ($($method:ident => $client:ident),* $(,)?) => {
+        impl Cdp {
+            $(
+                pub fn $method(&self) -> pb::$method::$client<Channel> {
+                    pb::$method::$client::new(self.channel.clone())
+                        .max_decoding_message_size(MAX_MESSAGE)
+                        .max_encoding_message_size(MAX_MESSAGE)
+                }
+            )*
+        }
+    };
+}
+
+clients! {
+    target_client => TargetClient,
+    session_client => SessionClient,
+    execution_client => ExecutionClient,
+    registers_client => RegistersClient,
+    breakpoints_client => BreakpointsClient,
+    storage_client => StorageClient,
+}
+
+impl Cdp {
+    /// Connects to `address` (host:port) and says hello, as the web build's server does on attach.
+    pub async fn connect(address: String) -> Result<(Cdp, pb::HelloReply), String> {
+        let endpoint = Endpoint::from_shared(format!("http://{address}"))
+            .map_err(|e| e.to_string())?
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30));
+        let channel = endpoint
+            .connect()
+            .await
+            .map_err(|e| format!("Could not connect to {address}: {e}"))?;
+        let cdp = Cdp { channel };
+        let hello = cdp
+            .target_client()
+            .hello(pb::HelloRequest {
+                client: "Code Designer Studio".into(),
+                protocol_versions: vec!["1.0".into()],
+            })
+            .await
+            .map_err(|s| format!("Could not connect to {address}: {}", describe(&s)))?
+            .into_inner();
+        Ok((cdp, hello))
+    }
+}
