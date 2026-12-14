@@ -387,7 +387,7 @@ fn save(editor: Entity<TextFileEditor>, save_as: bool, window: &mut Window, cx: 
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| editor.read(cx).resource.to_string());
-            let answer = cx.prompt_for_new_path(&dir, Some(&suggested));
+            let answer = crate::platform::dialogs::prompt_for_new_path(cx, &dir, Some(&suggested));
             window
                 .spawn(cx, async move |cx| {
                     let Ok(Ok(Some(path))) = answer.await else {
@@ -464,19 +464,22 @@ fn pick_paths(
     cx: &mut App,
     then: impl FnOnce(PathBuf, &mut Window, &mut App) + 'static,
 ) {
-    let answer = cx.prompt_for_paths(PathPromptOptions {
-        files: !directories,
-        directories,
-        multiple: false,
-        prompt: Some(
-            if directories {
-                "Open Folder"
-            } else {
-                "Open File"
-            }
-            .into(),
-        ),
-    });
+    let answer = crate::platform::dialogs::prompt_for_paths(
+        cx,
+        PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: false,
+            prompt: Some(
+                if directories {
+                    "Open Folder"
+                } else {
+                    "Open File"
+                }
+                .into(),
+            ),
+        },
+    );
     window
         .spawn(cx, async move |cx| {
             let Ok(Ok(Some(paths))) = answer.await else {

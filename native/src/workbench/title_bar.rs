@@ -102,7 +102,10 @@ fn title_action(
         )
 }
 
-/// Windows' caption buttons. The window control areas make them the real caption buttons (snap layouts included).
+/// Windows' caption buttons, as plain buttons acting on the press. They are not marked as window control areas: GPUI
+/// answers Windows' hit test from the last mouse position it saw, which is stale while the pointer moves over the
+/// caption, so the buttons beside them were taken for Minimise; and Windows' own caption-button tracking made each
+/// press need a second one.
 fn window_control(
     id: &'static str,
     glyph: Glyph,
@@ -112,7 +115,6 @@ fn window_control(
     div()
         .id(id)
         .group(id)
-        .window_control_area(area)
         .w(px(46.))
         .h(px(TITLE_BAR_HEIGHT))
         .flex()
@@ -128,20 +130,44 @@ fn window_control(
         .child(icon16(glyph).when(close, |i| {
             i.group_hover(id, |s| s.text_color(rgb(0xffffff)))
         }))
-        // Minimise and Maximise/Restore act on the press: GPUI hands caption clicks to the window's elements
-        // first, and on a maximised window Windows never delivers the release to the button.
-        .when(matches!(area, WindowControlArea::Min), |d| {
-            d.on_mouse_down(gpui_kit::MouseButton::Left, |_, window, cx| {
-                cx.stop_propagation();
-                window.minimize_window();
-            })
+        // On the press, claimed: unclaimed, a press on the title bar starts Windows' window drag, and the release
+        // (and so a click) never arrives.
+        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            match area {
+                WindowControlArea::Min => window.minimize_window(),
+                WindowControlArea::Max => toggle_maximized(window),
+                WindowControlArea::Close => window.remove_window(),
+                WindowControlArea::Drag => {}
+            }
         })
-        .when(matches!(area, WindowControlArea::Max), |d| {
-            d.on_mouse_down(gpui_kit::MouseButton::Left, |_, window, cx| {
-                cx.stop_propagation();
-                toggle_maximized(window);
-            })
-        })
+}
+
+/// Minimise, maximise or restore (the chat's ui_window).
+pub fn set_window_state(window: &mut Window, action: &str) {
+    match action {
+        "minimize" => window.minimize_window(),
+        "maximize" if !is_maximized(window) => toggle_maximized(window),
+        "restore" => restore_window(window),
+        _ => {}
+    }
+}
+
+/// Back to its normal size from minimised or maximised.
+#[cfg(windows)]
+fn restore_window(window: &Window) {
+    unsafe extern "system" {
+        fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
+    }
+    const SW_RESTORE: i32 = 9;
+    if let Some(h) = hwnd(window) {
+        unsafe { ShowWindowAsync(h, SW_RESTORE) };
+    }
+}
+
+#[cfg(not(windows))]
+fn restore_window(window: &Window) {
+    window.activate_window();
 }
 
 /// Whether the window is maximised, as Windows says (GPUI's own answer does not follow a window that draws its

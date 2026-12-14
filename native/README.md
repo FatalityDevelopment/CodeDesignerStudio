@@ -55,7 +55,8 @@ The same split as `web/src`:
   Every chat gets Code Designer's own MCP server, studio, built into this executable (`--mcp-studio`, which
   Claude Code starts; it reaches the app over loopback with a per-run token): ui_state, ui_screenshot (the window
   as a picture), ui_click / ui_type / ui_key / ui_scroll at the screenshot's positions, ui_commands and
-  ui_run_command, ui_open (files, Disassembly or Memory at an address), ui_close, ui_wait, and device_list /
+  ui_run_command, ui_open (files, Disassembly or Memory at an address), ui_close, ui_wait, ui_hover, ui_drag, ui_window,
+  ui_read_output, ui_dialog_answer (Windows' own file and question dialogs, answered ahead), and device_list /
   device_storage / device_expansion. What Claude does is written to the Output's Claude channel.
   `STUDIO_TOOLS_INFO=<file>` writes the port and token there, for trying the tools without Claude Code.
 - Game: the emulator's screens streamed (Media.Frames), opened when an emulator connects; played with the

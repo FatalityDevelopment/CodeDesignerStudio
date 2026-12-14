@@ -239,12 +239,13 @@ pub fn close_editor(group: usize, ix: usize, window: &mut Window, cx: &mut App) 
         remove(group, ix, window, cx);
         return;
     }
-    let answer = window.prompt(
+    let answer = crate::platform::dialogs::prompt(
+        window,
+        cx,
         PromptLevel::Warning,
         &format!("Do you want to save the changes you made to {title}?"),
         Some("Your changes will be lost if you don't save them."),
         &["Save", "Don't Save", "Cancel"],
-        cx,
     );
     window
         .spawn(cx, async move |cx| {
