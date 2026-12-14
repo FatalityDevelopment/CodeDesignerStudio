@@ -77,6 +77,7 @@ clients! {
     threads_client => ThreadsClient,
     media_client => MediaClient,
     input_client => InputClient,
+    symbols_client => SymbolsClient,
 }
 
 impl Cdp {

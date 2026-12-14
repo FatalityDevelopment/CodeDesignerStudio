@@ -82,6 +82,10 @@ codicons! {
     TERMINAL = "terminal",
     TRASH = "trash",
     WARNING = "warning",
+    EDIT = "edit",
+    CLOUD_DOWNLOAD = "cloud-download",
+    CLOUD_UPLOAD = "cloud-upload",
+    CHEVRON_LEFT = "chevron-left",
     DEVICE_DESKTOP = "vm",
 }
 

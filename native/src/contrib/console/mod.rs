@@ -5,6 +5,9 @@
 pub mod cdp;
 mod disassembly;
 mod game;
+mod label_manager;
+mod label_sets;
+mod labels;
 mod launch;
 mod memory;
 mod placeholder_panes;
@@ -714,6 +717,14 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_editor_type(cx, label_manager::LABEL_MANAGER, |_, window, cx| {
+        let view = cx.new(|cx| label_manager::LabelManager::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, memory::MEMORY, |_, window, cx| {
         let view = cx.new(|cx| memory::MemoryEditor::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -959,6 +970,20 @@ pub fn activate(cx: &mut App) {
                 MenuEntry::new("run", "3_breakpoints", 1., "console.addBreakpoint")
                     .title("New Breakpoint…"),
             ),
+        ),
+        (
+            Command::new("console.openLabelManager", "Label Manager", |window, cx| {
+                open_editor(
+                    label_manager::LABEL_MANAGER,
+                    "Label Manager",
+                    icons::TAG,
+                    window,
+                    cx,
+                )
+            })
+            .category("Run"),
+            &[],
+            None,
         ),
         (
             Command::new("console.openGame", "Show Game", |window, cx| {
