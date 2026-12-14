@@ -73,6 +73,8 @@ clients! {
     storage_client => StorageClient,
     memory_client => MemoryClient,
     code_client => CodeClient,
+    modules_client => ModulesClient,
+    threads_client => ThreadsClient,
 }
 
 impl Cdp {

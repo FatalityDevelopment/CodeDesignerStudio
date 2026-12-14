@@ -29,6 +29,19 @@ use super::{
 use crate::{base::icons, theme, workbench::parts};
 
 pub const MEMORY: &str = "console.memory";
+
+/// Where the Memory editor should show next (Show in Memory from another view): space, address, a serial.
+#[derive(Default)]
+struct Request(Option<(String, u64, u64)>);
+impl gpui_kit::Global for Request {}
+
+/// Opens the Memory editor at `address` in `space` (the address as the CPU sees it).
+pub fn show(space: String, address: u64, window: &mut Window, cx: &mut App) {
+    let r = cx.default_global::<Request>();
+    let serial = r.0.as_ref().map(|x| x.2 + 1).unwrap_or(1);
+    r.0 = Some((space, address, serial));
+    crate::platform::commands::execute("console.openMemory", window, cx);
+}
 const ROW: f32 = 20.;
 const COLUMNS: u64 = 16;
 const LIVE: Duration = Duration::from_millis(500);
@@ -63,6 +76,7 @@ pub struct MemoryEditor {
     problem: Option<String>,
     reads: u64,
     seen_pauses: u64,
+    seen_request: u64,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _live: Option<Task<()>>,
     _subscription: Subscription,
@@ -120,6 +134,7 @@ impl MemoryEditor {
             problem: None,
             reads: 0,
             seen_pauses: u64::MAX,
+            seen_request: 0,
             bounds: Rc::new(Cell::new(None)),
             _live: None,
             _subscription: subscription,
@@ -354,6 +369,24 @@ impl Render for MemoryEditor {
             let rows = ((f32::from(b.size.height) / ROW).floor() as u64).max(1);
             if rows != self.rows {
                 self.rows = rows;
+                self.read(cx);
+            }
+        }
+        // A Show in Memory request: its space, with the address a third of the way down.
+        if let Some((space_id, address, serial)) =
+            cx.try_global::<Request>().and_then(|r| r.0.clone())
+            && serial != self.seen_request
+        {
+            self.seen_request = serial;
+            self.space = Some(space_id);
+            if let Some(space) = self.space(cx) {
+                let offset = address
+                    .saturating_sub(space.base)
+                    .min(space.size.saturating_sub(1));
+                self.top_row = (offset / COLUMNS).saturating_sub(self.rows / 3);
+                self.cursor = Some(offset);
+                self.high = true;
+                self.page = None;
                 self.read(cx);
             }
         }

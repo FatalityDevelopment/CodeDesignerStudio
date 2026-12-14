@@ -1,25 +1,29 @@
-//! The Disassembly editor (`web/src/contrib/console/disassemblyEditor.tsx`): a CPU's code as the emulator
-//! disassembles it (Code.Disassemble), following the program counter when paused. The margin shows breakpoints
-//! and the PC; click it (or F9) to toggle a breakpoint, click a branch target (or Enter) to go there, Back
-//! returns; Ctrl+F10 runs to the selected line. The wheel and the keys scroll; scrolling up asks for the
-//! instructions before the top line, so any ISA works.
+//! The Disassembly editor, laid out and coloured as Code Designer Studio's (`disassemblyEditor.tsx` and the
+//! `.cd` rules in `console.css`): a toolbar of Code Designer's tools (Regs, Debug Tools, Go To, Labels, Search,
+//! Set PC, Back, PC, Hints), a hex strip over the line in focus, the listing (address, word, label, mnemonic,
+//! operands, the emulator's hint comments) over the faint CodeDesigner logo, the CPU's registers docked on the
+//! right and the debug tools (call stack, threads, breakpoints, watches, modules) below.
+//!
+//! A CPU's code as the emulator disassembles it (Code.Disassemble), following the program counter when paused.
+//! Click the margin (or F9) to toggle a breakpoint, a branch target (or Enter) to go there, Back returns;
+//! right-click for Run to Here and the rest; the wheel and the keys scroll, asking for the instructions before
+//! the top line when scrolling up, so any ISA works.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
-    Rgba, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    canvas,
+    AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId,
+    Entity, FocusHandle, Focusable, Image, ImageFormat, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Rgba, ScrollEvent, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
     component::{
-        Sizable,
-        button::Button,
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+        tooltip::Tooltip,
     },
-    div,
+    div, img,
     prelude::FluentBuilder,
-    px, rgb,
+    px, rgb, rgba,
 };
 
 use super::{
@@ -27,18 +31,51 @@ use super::{
     target::{self, State},
 };
 use crate::{
-    base::icons::{self, icon},
+    base::{
+        icons::{self, Glyph, icon},
+        storage,
+    },
     theme,
-    workbench::parts,
 };
 
 pub const DISASSEMBLY: &str = "console.disassembly";
 const ROW: f32 = 20.;
+/// The listing's font size and one character's width in it (Consolas advances 0.55 em).
+const FONT: f32 = 12.5;
+const CH: f32 = FONT * 0.55;
+/// Bytes per hex strip row, and its rows.
+const STRIP: u64 = 16;
+const STRIP_ROWS: u64 = 3;
 
-/// A register name's colour by its MIPS role, as Code Designer's (`dis-reg-*` in the web build).
+// ── Colours (`console.css`) ─────────────────────────────────────────────────
+
+fn c(hex: u32) -> Rgba {
+    rgb(hex)
+}
+
+/// `.cd-toolbar`'s background: the editor background with 12% white.
+fn toolbar_bg() -> Rgba {
+    c(0x3a3a3a)
+}
+
+/// `.cd-hex`'s background: the editor background with 6% white.
+fn strip_bg() -> Rgba {
+    c(0x2c2c2c)
+}
+
+/// `--vscode-editorWidget-background`: the register dock and debug tools.
+fn widget_bg() -> Rgba {
+    c(0x252526)
+}
+
+fn panel_border() -> Rgba {
+    c(0x3e3e42)
+}
+
+/// A register name's colour by its MIPS role (`dis-reg-*`), as Code Designer's.
 fn register_colour(name: &str) -> Option<Rgba> {
     let bare = name.trim_start_matches('$').to_ascii_lowercase();
-    let role = match bare.as_str() {
+    let hex = match bare.as_str() {
         "zero" => 0x8b949e,
         "at" => 0xc586c0,
         "v0" | "v1" | "ra" => 0xff6b7a,
@@ -48,25 +85,28 @@ fn register_colour(name: &str) -> Option<Rgba> {
         "k0" | "k1" => 0xf48771,
         "gp" | "hi" | "lo" | "sa" | "acc" | "q" | "p" | "i" | "r" => 0x4ec9b0,
         _ if name.starts_with('$') => 0x4ec9b0,
-        b if (b.starts_with('f') || b.starts_with("vf") || b.starts_with("vi"))
-            && b.trim_start_matches(['f', 'v', 'i']).parse::<u32>().is_ok() =>
+        b if ["f", "vf", "vi"].iter().any(|p| {
+            b.strip_prefix(p)
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        }) =>
         {
             0x4ec9b0
         }
         _ => return None,
     };
-    Some(rgb(role))
+    Some(c(hex))
 }
 
-/// Operand text as coloured runs: registers by role, numbers, punctuation (`operandTokens`).
-pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba)> {
-    let mut out: Vec<(String, Rgba)> = Vec::new();
+/// Operand text as coloured runs (`operandTokens`): registers by role, numbers, punctuation, names. The bool marks
+/// a number, which may be the branch target.
+pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba, bool)> {
+    let mut out = Vec::new();
     let chars: Vec<char> = operands.chars().collect();
     let mut i = 0;
     while i < chars.len() {
-        let c = chars[i];
+        let ch = chars[i];
         let start = i;
-        if c == '$' || c.is_ascii_alphabetic() || c == '_' {
+        if ch == '$' || ch.is_ascii_alphabetic() || ch == '_' {
             i += 1;
             while i < chars.len()
                 && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '.')
@@ -74,10 +114,10 @@ pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba)> {
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
-            let colour = register_colour(&word).unwrap_or(rgb(0xd4d4d4));
-            out.push((word, colour));
-        } else if c.is_ascii_digit()
-            || (c == '-' && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()))
+            let colour = register_colour(&word).unwrap_or(c(0xd4d4d4));
+            out.push((word, colour, false));
+        } else if ch.is_ascii_digit()
+            || (ch == '-' && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()))
         {
             i += 1;
             while i < chars.len()
@@ -85,21 +125,130 @@ pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba)> {
             {
                 i += 1;
             }
-            out.push((chars[start..i].iter().collect(), rgb(0xd7ba7d)));
-        } else if ",()[]+".contains(c) {
+            out.push((chars[start..i].iter().collect(), c(0xd7ba7d), true));
+        } else if ",()[]+".contains(ch) {
             i += 1;
-            out.push((c.to_string(), rgb(0x8b949e)));
+            out.push((ch.to_string(), c(0x8b949e), false));
         } else {
             i += 1;
-            out.push((c.to_string(), rgb(0xd4d4d4)));
+            out.push((ch.to_string(), c(0xd4d4d4), false));
         }
     }
     out
 }
 
-/// An instruction's bytes as the word a listing shows (little-endian bytes, most significant first).
-fn word_text(bytes: &[u8]) -> String {
-    bytes.iter().rev().map(|b| format!("{b:02x}")).collect()
+/// A number as operands write it (`0x00081fc0`, `-5`, `12`).
+fn number_value(text: &str) -> Option<i64> {
+    let (neg, t) = text
+        .strip_prefix('-')
+        .map(|t| (true, t))
+        .unwrap_or((false, text));
+    let v = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(h) => i64::from_str_radix(h, 16).ok()?,
+        None => t.parse::<i64>().ok()?,
+    };
+    Some(if neg { -v } else { v })
+}
+
+/// How far a branch goes, in instructions of this size: "+7▼" (down), "-3▲" (up) (`branchDistance`).
+pub fn branch_distance(from: u64, to: u64, size: u64) -> String {
+    let count = (to as i64 - from as i64) / size.max(1) as i64;
+    if count >= 0 {
+        format!("+{count}▼")
+    } else {
+        format!("{count}▲")
+    }
+}
+
+/// A hint comment as coloured runs (`commentTokens`): quoted strings, the [TAKEN] / [NOT TAKEN] markers, 8-digit
+/// values (addresses when `is_address` says so), short offsets and arrows.
+pub fn comment_tokens(text: &str, is_address: &dyn Fn(u64) -> bool) -> Vec<(String, Rgba)> {
+    let mut out: Vec<(String, Rgba)> = Vec::new();
+    let plain = c(0x737980);
+    let push = |out: &mut Vec<(String, Rgba)>, t: &str, colour: Rgba| match out.last_mut() {
+        Some((last, col)) if *col == colour && colour == plain => last.push_str(t),
+        _ => out.push((t.to_owned(), colour)),
+    };
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let rest = &text[i..];
+        if let Some(after) = rest.strip_prefix('"') {
+            let end = after.find('"').map(|e| e + 2).unwrap_or(rest.len());
+            push(&mut out, &rest[..end], c(0x9cdcfe));
+            i += end;
+        } else if rest.starts_with("[NOT TAKEN]") {
+            push(&mut out, "[NOT TAKEN]", c(0xf48771));
+            i += 11;
+        } else if rest.starts_with("[TAKEN]") {
+            push(&mut out, "[TAKEN]", c(0x89d185));
+            i += 7;
+        } else if (rest.starts_with("0x") || rest.starts_with("0X"))
+            && (i == 0 || !(b[i - 1] as char).is_ascii_alphanumeric())
+            && rest[2..].starts_with(|ch: char| ch.is_ascii_hexdigit())
+        {
+            let digits = rest[2..]
+                .chars()
+                .take_while(|ch| ch.is_ascii_hexdigit())
+                .count();
+            let token = &rest[..2 + digits];
+            let colour = if digits >= 8 {
+                let value = u64::from_str_radix(&token[token.len() - 8..], 16).unwrap_or(0);
+                if is_address(value) {
+                    c(0xd4d4d4)
+                } else {
+                    c(0x6a9955)
+                }
+            } else {
+                c(0xa8afb8)
+            };
+            push(&mut out, token, colour);
+            i += token.len();
+        } else if rest.starts_with('→') || rest.starts_with('←') {
+            let len = rest.chars().next().map(char::len_utf8).unwrap_or(1);
+            push(&mut out, &rest[..len], c(0x8b949e));
+            i += len;
+        } else {
+            let len = rest.chars().next().map(char::len_utf8).unwrap_or(1);
+            push(&mut out, &rest[..len], plain);
+            i += len;
+        }
+    }
+    out
+}
+
+/// An instruction's bytes as Code Designer shows them (`wordText`): one upper-case word in the CPU's byte order for
+/// 2- or 4-byte instructions, else the bytes in memory order.
+fn word_text(bytes: &[u8], big_endian: bool) -> String {
+    if bytes.len() == 2 || bytes.len() == 4 {
+        let mut ordered = bytes.to_vec();
+        if !big_endian {
+            ordered.reverse();
+        }
+        ordered.iter().map(|b| format!("{b:02X}")).collect()
+    } else {
+        bytes
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// A register value as Code Designer shows it (`groupedHex`): upper-case hex in 32-bit groups joined by '_'.
+pub fn grouped_hex(hex: &str) -> String {
+    let upper = hex.to_uppercase();
+    if upper.len() <= 8 {
+        return upper;
+    }
+    let mut groups = Vec::new();
+    let mut end = upper.len();
+    while end > 0 {
+        let start = end.saturating_sub(8);
+        groups.insert(0, upper[start..end].to_owned());
+        end = start;
+    }
+    groups.join("_")
 }
 
 pub fn parse_address(text: &str) -> Option<u64> {
@@ -110,48 +259,148 @@ pub fn parse_address(text: &str) -> Option<u64> {
         .flatten()
 }
 
+fn has_capability(cx: &App, capability: &str, cpu: Option<&str>) -> bool {
+    let Some(d) = target::description(cx) else {
+        return false;
+    };
+    if !d.capabilities.iter().any(|c| c == capability) {
+        return false;
+    }
+    match cpu {
+        None => true,
+        Some(id) => d.cpus.iter().find(|c| c.id == id).is_some_and(|c| {
+            c.capabilities.is_empty() || c.capabilities.iter().any(|x| x == capability)
+        }),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    GoTo,
+    SetPc,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hints {
+    Full,
+    Addresses,
+    Off,
+}
+
+impl Hints {
+    fn wire(self) -> pb::HintLevel {
+        match self {
+            Hints::Full => pb::HintLevel::Full,
+            Hints::Addresses => pb::HintLevel::Addresses,
+            Hints::Off => pb::HintLevel::None,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Hints::Full => "Hints: Full",
+            Hints::Addresses => "Hints: Addresses",
+            Hints::Off => "Hints: Off",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Hints::Full => "full",
+            Hints::Addresses => "addresses",
+            Hints::Off => "off",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    CallStack,
+    Threads,
+    Breakpoints,
+    Watches,
+    Modules,
+}
+
+impl Tab {
+    fn key(self) -> &'static str {
+        match self {
+            Tab::CallStack => "callstack",
+            Tab::Threads => "threads",
+            Tab::Breakpoints => "breakpoints",
+            Tab::Watches => "watches",
+            Tab::Modules => "modules",
+        }
+    }
+}
+
+struct Strip {
+    start: u64,
+    bytes: Vec<u8>,
+}
+
 pub struct Disassembly {
     focus: FocusHandle,
-    goto: Entity<InputState>,
+    panel_input: Entity<InputState>,
+    panel: Option<Panel>,
     cpu: Option<String>,
-    /// The first line's address; None until the first load.
     top: Option<u64>,
     lines: Vec<pb::Instruction>,
     rows: usize,
-    /// Follow the program counter on each pause.
     follow: bool,
     selected: Option<u64>,
     history: Vec<u64>,
     problem: Option<String>,
-    /// Loads in flight: only the latest one's reply is shown (replies can arrive out of order).
     loads: u64,
     seen_pauses: u64,
+    hints: Hints,
+    show_regs: bool,
+    show_tools: bool,
+    reg_group: Option<String>,
+    tab: Tab,
+    strip: Option<Strip>,
+    strip_key: Option<(String, u64, u64)>,
+    modules: Vec<pb::Module>,
+    threads: Vec<pb::Thread>,
+    frames: Vec<pb::StackFrame>,
+    tools_loaded: u64,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    root_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    logo: Arc<Image>,
     _subscription: Subscription,
+}
+
+fn stored(key: &str, fallback: &str) -> String {
+    storage::get_string(&format!("disasm.{key}")).unwrap_or_else(|| fallback.to_owned())
 }
 
 impl Disassembly {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let goto = cx.new(|cx| InputState::new(window, cx).placeholder("Go to address…"));
+        let panel_input = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(
-            &goto,
+            &panel_input,
             window,
             |this, state, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     let text = state.read(cx).value().to_string();
-                    if let Some(address) = parse_address(&text) {
-                        this.go_to(address, cx);
-                        this.focus.focus(window, cx);
-                    } else {
-                        this.problem = Some(format!("'{text}' is not a hex address."));
-                        cx.notify();
-                    }
+                    this.submit_panel(&text, window, cx);
                 }
             },
         );
+        let hints = match stored("hints", "full").as_str() {
+            "addresses" => Hints::Addresses,
+            "off" => Hints::Off,
+            _ => Hints::Full,
+        };
+        let tab = match stored("tab", "breakpoints").as_str() {
+            "callstack" => Tab::CallStack,
+            "threads" => Tab::Threads,
+            "watches" => Tab::Watches,
+            "modules" => Tab::Modules,
+            _ => Tab::Breakpoints,
+        };
         Self {
             focus: cx.focus_handle(),
-            goto,
+            panel_input,
+            panel: None,
             cpu: None,
             top: None,
             lines: Vec::new(),
@@ -162,21 +411,39 @@ impl Disassembly {
             problem: None,
             loads: 0,
             seen_pauses: u64::MAX,
+            hints,
+            show_regs: stored("regs", "on") == "on",
+            show_tools: stored("tools", "on") == "on",
+            reg_group: None,
+            tab,
+            strip: None,
+            strip_key: None,
+            modules: Vec::new(),
+            threads: Vec::new(),
+            frames: Vec::new(),
+            tools_loaded: u64::MAX,
             bounds: Rc::new(Cell::new(None)),
+            root_bounds: Rc::new(Cell::new(None)),
+            logo: Arc::new(Image::from_bytes(
+                ImageFormat::Webp,
+                include_bytes!("../../../assets/codedesigner-logo.webp").to_vec(),
+            )),
             _subscription: subscription,
         }
     }
 
     fn cpu(&self, cx: &App) -> Option<pb::Cpu> {
         let d = target::description(cx)?;
+        let usable = |c: &&pb::Cpu| {
+            c.capabilities.is_empty() || c.capabilities.iter().any(|x| x == "code.disassemble")
+        };
         self.cpu
             .as_ref()
             .and_then(|id| d.cpus.iter().find(|c| &c.id == id))
-            .or(d.cpus.first())
+            .or_else(|| d.cpus.iter().find(usable))
             .cloned()
     }
 
-    /// The selected CPU's program counter while paused.
     fn pc(&self, cx: &App) -> Option<u64> {
         let cpu = self.cpu(cx)?;
         target::console(cx)?
@@ -187,12 +454,20 @@ impl Disassembly {
             .copied()
     }
 
-    /// Loads the rows from `before` instructions above `address`.
+    fn digits(cpu: &pb::Cpu) -> usize {
+        (cpu.address_bits as usize).div_ceil(4).max(4)
+    }
+
     fn load(&mut self, address: u64, before: u32, cx: &mut Context<Self>) {
         let Some(cpu) = self.cpu(cx) else { return };
         self.loads += 1;
         let mine = self.loads;
         let weak = cx.entity().downgrade();
+        let hints = if has_capability(cx, "code.hints", Some(&cpu.id)) {
+            self.hints.wire()
+        } else {
+            pb::HintLevel::None
+        };
         let request = pb::DisassembleRequest {
             cpu: cpu.id.clone(),
             address: Some(pb::Address {
@@ -201,7 +476,7 @@ impl Disassembly {
             }),
             count: self.rows as u32 + 2,
             before,
-            hints: pb::HintLevel::Full as i32,
+            hints: hints as i32,
             ..Default::default()
         };
         target::call(
@@ -231,7 +506,6 @@ impl Disassembly {
         );
     }
 
-    /// Shows `address` (a third of the way down), remembering where Back returns to.
     fn go_to(&mut self, address: u64, cx: &mut Context<Self>) {
         if let Some(top) = self.top {
             self.history.push(top);
@@ -248,15 +522,15 @@ impl Disassembly {
         }
     }
 
-    fn show_pc(&mut self, cx: &mut Context<Self>) {
+    fn follow_pc(&mut self, cx: &mut Context<Self>) {
+        self.follow = true;
         if let Some(pc) = self.pc(cx) {
-            self.follow = true;
             self.selected = Some(pc);
             self.load(pc, (self.rows / 3) as u32, cx);
         }
+        cx.notify();
     }
 
-    /// Scrolls by `delta` lines (negative: up).
     fn scroll(&mut self, delta: isize, cx: &mut Context<Self>) {
         let Some(top) = self.top else { return };
         if delta > 0 {
@@ -269,47 +543,119 @@ impl Disassembly {
         }
     }
 
+    fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
+        let on = match key {
+            "regs" => {
+                self.show_regs = !self.show_regs;
+                self.show_regs
+            }
+            _ => {
+                self.show_tools = !self.show_tools;
+                self.show_tools
+            }
+        };
+        storage::set(&format!("disasm.{key}"), if on { "on" } else { "off" });
+        cx.notify();
+    }
+
+    fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Some(panel) {
+            self.panel = None;
+            cx.notify();
+            return;
+        }
+        self.panel = Some(panel);
+        let text = match (panel, self.selected, self.cpu(cx)) {
+            (Panel::SetPc, Some(s), Some(cpu)) => {
+                format!("{s:0width$x}", width = Self::digits(&cpu))
+            }
+            _ => String::new(),
+        };
+        let placeholder = if panel == Panel::SetPc {
+            "New PC address (hex)"
+        } else {
+            "Go to address (hex)"
+        };
+        self.panel_input.update(cx, |s, cx| {
+            s.set_placeholder(placeholder, window, cx);
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn submit_panel(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(address) = parse_address(text) else {
+            self.problem = Some(format!("'{}' is not a hex address.", text.trim()));
+            cx.notify();
+            return;
+        };
+        match self.panel {
+            Some(Panel::SetPc) => self.set_pc(address, cx),
+            _ => self.go_to(address, cx),
+        }
+        self.panel = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn set_pc(&mut self, address: u64, cx: &mut Context<Self>) {
+        let Some(cpu) = self.cpu(cx) else { return };
+        let Some(reg) = cpu
+            .register_groups
+            .iter()
+            .flat_map(|g| &g.registers)
+            .find(|r| r.kind == pb::RegisterKind::ProgramCounter as i32)
+        else {
+            self.problem = Some("This CPU names no program counter.".into());
+            cx.notify();
+            return;
+        };
+        let bytes = address.to_le_bytes()[..(reg.bits as usize).div_ceil(8).min(8)].to_vec();
+        target::write_register(cpu.id, reg.id.clone(), bytes, cx);
+        self.selected = Some(address);
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let selected_ix = self
             .selected
             .and_then(|a| self.lines.iter().position(|l| l.address == a));
-        match (ks.key.as_str(), ks.modifiers.control, ks.modifiers.alt) {
-            ("down", false, _) => match selected_ix {
+        let plain = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.shift;
+        match ks.key.as_str() {
+            "down" if plain => match selected_ix {
                 Some(ix) if ix + 1 < self.rows.min(self.lines.len()) => {
                     self.selected = Some(self.lines[ix + 1].address)
                 }
                 Some(_) => self.scroll(1, cx),
                 None => self.selected = self.lines.first().map(|l| l.address),
             },
-            ("up", false, _) => match selected_ix {
+            "up" if plain => match selected_ix {
                 Some(ix) if ix > 0 => self.selected = Some(self.lines[ix - 1].address),
                 Some(_) => self.scroll(-1, cx),
                 None => self.selected = self.lines.first().map(|l| l.address),
             },
-            ("pagedown", _, _) => self.scroll(self.rows as isize - 1, cx),
-            ("pageup", _, _) => self.scroll(-(self.rows as isize - 1), cx),
-            ("f9", _, _) => {
+            "pagedown" => self.scroll(self.rows as isize - 2, cx),
+            "pageup" => self.scroll(-(self.rows as isize - 2), cx),
+            "f9" => {
                 if let (Some(cpu), Some(address)) = (self.cpu(cx), self.selected) {
                     target::toggle_breakpoint(cpu.id, address, cx);
                 }
             }
-            ("f10", true, _) => {
+            "f10" if ks.modifiers.control => {
                 if let (Some(cpu), Some(address)) = (self.cpu(cx), self.selected) {
                     target::run_to(cpu.id, address, cx);
                 }
             }
-            ("enter", _, _) => {
-                let target = selected_ix.and_then(|ix| self.lines[ix].target);
-                if let Some(target) = target {
+            "enter" => {
+                if let Some(target) = selected_ix.and_then(|ix| self.lines[ix].target) {
                     self.go_to(target, cx);
                 }
             }
-            ("left", _, true) | ("backspace", false, false) => self.back(cx),
-            ("g", true, _) => {
-                let goto = self.goto.clone();
-                goto.update(cx, |s, cx| s.focus(window, cx));
-            }
+            "backspace" if plain => self.back(cx),
+            "left" if ks.modifiers.alt => self.back(cx),
+            "g" if ks.modifiers.control => self.open_panel(Panel::GoTo, window, cx),
+            "escape" if self.panel.is_some() => self.panel = None,
             _ => return,
         }
         cx.stop_propagation();
@@ -318,111 +664,112 @@ impl Disassembly {
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = f32::from(event.delta.pixel_delta(px(ROW)).y);
-        let lines = -(delta / ROW).round() as isize;
+        // Three lines a wheel notch, as the web build's.
+        let lines = if delta < 0. {
+            3
+        } else if delta > 0. {
+            -3
+        } else {
+            0
+        };
         if lines != 0 {
             self.follow = false;
             self.scroll(lines, cx);
         }
     }
 
-    fn toolbar(
-        &mut self,
-        cpus: &[pb::Cpu],
-        current: &pb::Cpu,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    /// Reads the three hex strip rows around `focus` when they change (and on each pause).
+    fn load_strip(&mut self, space: &str, focus: u64, pauses: u64, cx: &mut Context<Self>) {
+        let start = (focus / STRIP * STRIP).saturating_sub(STRIP);
+        let key = (space.to_owned(), start, pauses);
+        if self.strip_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.strip_key = Some(key);
         let weak = cx.entity().downgrade();
-        let options: Vec<(String, String)> = cpus
-            .iter()
-            .map(|c| (c.id.clone(), c.name.clone()))
-            .collect();
-        let follow = self.follow;
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(4.))
-            .border_b_1()
-            .border_color(theme::widget_border())
-            .text_size(px(12.))
-            .child(
-                Button::new("disasm-cpu")
-                    .label(current.name.clone())
-                    .dropdown_caret(true)
-                    .outline()
-                    .xsmall()
-                    .bg(theme::dropdown_bg())
-                    .border_color(theme::dropdown_border())
-                    .rounded(px(2.))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (id, name) in &options {
-                            let weak = weak.clone();
-                            let id = id.clone();
-                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                move |_, _, cx| {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.cpu = Some(id.clone());
-                                        this.top = None;
-                                        this.lines.clear();
-                                        this.history.clear();
-                                        cx.notify();
-                                    });
-                                },
-                            ));
-                        }
-                        menu
-                    }),
-            )
-            .child(div().w(px(170.)).child(Input::new(&self.goto).xsmall()))
-            .child(
-                parts::action_button("disasm-back", icons::ARROW_LEFT)
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Back (Alt+Left)")
-                            .build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))),
-            )
-            .child(
-                parts::action_button("disasm-pc", icons::DEBUG_STACKFRAME)
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Go to the Program Counter")
-                            .build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_pc(cx))),
-            )
-            .child(
-                parts::action_button(
-                    "disasm-follow",
-                    if follow {
-                        icons::EYE
-                    } else {
-                        icons::EYE_CLOSED
-                    },
-                )
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(if follow {
-                        "Following the PC on each pause"
-                    } else {
-                        "Not following the PC"
-                    })
-                    .build(window, cx)
-                })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.follow = !this.follow;
-                    if this.follow {
-                        this.show_pc(cx);
-                    }
+        let request = pb::ReadMemoryRequest {
+            range: Some(pb::AddressRange {
+                space: space.to_owned(),
+                address: start,
+                length: STRIP * STRIP_ROWS,
+            }),
+            peek: true,
+        };
+        target::call(
+            cx,
+            "Memory.Read",
+            |c| async move { c.memory_client().read(request).await },
+            move |reply, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.strip = Some(Strip {
+                        start,
+                        bytes: reply.data,
+                    });
                     cx.notify();
-                })),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_color(theme::description_foreground())
-                    .child(current.isa.clone()),
-            )
+                });
+            },
+        );
+    }
+
+    /// Loads what the debug tools tab shows (modules, threads, the call stack), once per pause.
+    fn load_tools(&mut self, cpu: &pb::Cpu, pauses: u64, cx: &mut Context<Self>) {
+        if self.tools_loaded == pauses {
+            return;
+        }
+        self.tools_loaded = pauses;
+        let weak = cx.entity().downgrade();
+        let cpu_id = cpu.id.clone();
+        match self.tab {
+            Tab::Modules if has_capability(cx, "modules", None) => target::call(
+                cx,
+                "Modules.List",
+                |c| async move {
+                    c.modules_client()
+                        .list(pb::ListModulesRequest { cpu: String::new() })
+                        .await
+                },
+                move |r, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.modules = r.modules;
+                        cx.notify();
+                    });
+                },
+            ),
+            Tab::Threads if has_capability(cx, "threads", Some(&cpu_id)) => target::call(
+                cx,
+                "Threads.List",
+                |c| async move {
+                    c.threads_client()
+                        .list(pb::ListThreadsRequest { cpu: cpu_id })
+                        .await
+                },
+                move |r, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.threads = r.threads;
+                        cx.notify();
+                    });
+                },
+            ),
+            Tab::CallStack if has_capability(cx, "call-stack", Some(&cpu_id)) => target::call(
+                cx,
+                "Threads.CallStack",
+                |c| async move {
+                    c.threads_client()
+                        .call_stack(pb::CallStackRequest {
+                            cpu: cpu_id,
+                            thread: String::new(),
+                        })
+                        .await
+                },
+                move |r, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.frames = r.frames;
+                        cx.notify();
+                    });
+                },
+            ),
+            _ => {}
+        }
     }
 }
 
@@ -432,15 +779,149 @@ impl Focusable for Disassembly {
     }
 }
 
+// ── Pieces ──────────────────────────────────────────────────────────────────
+
+/// A Code Designer tool button (`.cd-tool`).
+fn tool(
+    id: impl Into<ElementId>,
+    glyph: Option<Glyph>,
+    label: impl Into<SharedString>,
+    active: bool,
+    enabled: bool,
+) -> Stateful<Div> {
+    let fg = if active { c(0xffffff) } else { c(0xd4d4d4) };
+    div()
+        .id(id.into())
+        .h(px(22.))
+        .px(px(8.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(5.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if active { c(0x1177bb) } else { panel_border() })
+        .bg(if active {
+            c(0x0e639c)
+        } else {
+            rgba(0xffffff14)
+        })
+        .text_color(fg)
+        .font_family(theme::MONO_FONT)
+        .text_size(px(11.5))
+        .when(!enabled, |d| d.opacity(0.45))
+        .when(enabled && !active, |d| {
+            d.hover(|s| s.bg(rgba(0xffffff24)).text_color(c(0xffffff)))
+        })
+        .when_some(glyph, |d, g| d.child(icon(g, px(13.)).text_color(fg)))
+        .child(label.into())
+}
+
+/// A tool that opens a menu (the CPU and Hints selects): gpui-component's button, dressed as `.cd-tool`.
+fn tool_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+) -> gpui_kit::component::button::Button {
+    use gpui_kit::component::Sizable;
+    gpui_kit::component::button::Button::new(id)
+        .label(label)
+        .dropdown_caret(true)
+        .xsmall()
+        .h(px(22.))
+        .px(px(8.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(panel_border())
+        .bg(rgba(0xffffff14))
+        .text_color(c(0xd4d4d4))
+        .font_family(theme::MONO_FONT)
+        .text_size(px(11.5))
+}
+
+/// A small tab (`.cd-tab`): register groups, debug tools.
+fn cd_tab(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    count: usize,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .px(px(9.))
+        .py(px(2.))
+        .flex()
+        .items_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if active {
+            c(0x1177bb)
+        } else {
+            rgba(0x00000000)
+        })
+        .bg(if active {
+            c(0x0e639c)
+        } else {
+            rgba(0x00000000)
+        })
+        .text_color(if active {
+            c(0xffffff)
+        } else {
+            theme::description_foreground()
+        })
+        .when(active, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD))
+        .when(!active, |d| {
+            d.hover(|s| s.bg(rgba(0xffffff0f)).text_color(theme::foreground()))
+        })
+        .font_family(theme::MONO_FONT)
+        .text_size(px(11.))
+        .child(label.into())
+        .when(count > 0, |d| {
+            d.child(div().ml(px(5.)).opacity(0.75).child(count.to_string()))
+        })
+}
+
+fn empty_note(text: &'static str) -> AnyElement {
+    div()
+        .px(px(20.))
+        .py(px(10.))
+        .text_color(theme::description_foreground())
+        .font_family(theme::UI_FONT)
+        .text_size(px(13.))
+        .child(text)
+        .into_any_element()
+}
+
+fn th(text: &'static str, right: bool) -> Div {
+    div()
+        .px(px(10.))
+        .py(px(3.))
+        .text_size(px(10.5))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(theme::description_foreground())
+        .when(right, |d| d.flex().justify_end())
+        .child(text.to_uppercase())
+}
+
 impl Render for Disassembly {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = target::console(cx).is_some_and(|c| c.state == State::Connected);
         let Some(d) = target::description(cx).filter(|_| connected).cloned() else {
-            return message("No emulator is connected. Start one from Run and Debug.");
+            return div()
+                .size_full()
+                .p(px(20.))
+                .text_color(theme::description_foreground())
+                .child("No emulator is connected. Start one from Run and Debug.")
+                .into_any_element();
         };
         let Some(cpu) = self.cpu(cx) else {
-            return message("This emulator describes no CPU.");
+            return div()
+                .size_full()
+                .p(px(20.))
+                .child("This emulator describes no CPU to disassemble.")
+                .into_any_element();
         };
+        let digits = Self::digits(&cpu);
+        let paused = target::console(cx).and_then(|c| c.paused.clone());
 
         // Fit the rows to the height drawn last frame.
         if let Some(b) = self.bounds.get() {
@@ -452,11 +933,11 @@ impl Render for Disassembly {
                 }
             }
         }
-        // Each pause: follow the PC (when it left the rows shown); first show: the PC, else where code starts.
         let pauses = target::console(cx).map(|c| c.pauses).unwrap_or(0);
         let pc = self.pc(cx);
         if pauses != self.seen_pauses {
             self.seen_pauses = pauses;
+            target::refresh_cpu_registers(cpu.id.clone(), cx);
             if let Some(pc) = pc
                 && (self.follow || self.top.is_none())
             {
@@ -473,7 +954,6 @@ impl Render for Disassembly {
         }
         if self.top.is_none() && self.loads == 0 {
             let start = pc.unwrap_or_else(|| {
-                // No PC yet (running): where code starts on the EE (0x00100000), else the code space's base.
                 d.spaces
                     .iter()
                     .find(|s| s.id == cpu.code_space)
@@ -489,7 +969,353 @@ impl Render for Disassembly {
             self.load(start, 0, cx);
         }
 
-        let breakpoints: Vec<(u64, bool)> = target::console(cx)
+        // The line in focus (selected, else the PC) and its hex strip.
+        let focus = self.selected.or(pc);
+        let focus_len = focus
+            .and_then(|f| self.lines.iter().find(|l| l.address == f))
+            .map(|l| l.bytes.len() as u64)
+            .unwrap_or(4);
+        if let Some(f) = focus {
+            let space = cpu.code_space.clone();
+            self.load_strip(&space, f, pauses, cx);
+        }
+        if self.show_tools {
+            self.load_tools(&cpu, pauses, cx);
+        }
+
+        let toolbar = self
+            .render_toolbar(&d, &cpu, paused.is_some(), cx)
+            .into_any_element();
+        let panel = self
+            .panel
+            .map(|p| self.render_panel(p, cx).into_any_element());
+        let strip = focus
+            .zip(self.strip.as_ref())
+            .map(|(f, s)| render_strip(s, f, focus_len, digits).into_any_element());
+        let listing = self.render_listing(&cpu, digits, pc, cx).into_any_element();
+        let regs = self.show_regs.then(|| {
+            self.render_registers(&cpu, paused.is_some(), cx)
+                .into_any_element()
+        });
+        let tools = self
+            .show_tools
+            .then(|| self.render_tools(&cpu, cx).into_any_element());
+
+        // The CodeDesigner dragon, faint behind the listing (`.disasm.cd::before`): centred, 112px down,
+        // min(70%, 440px) wide and square.
+        let width = self
+            .root_bounds
+            .get()
+            .map(|b| f32::from(b.size.width))
+            .unwrap_or(800.);
+        let logo_size = (width * 0.7).min(440.).min(width - 64.).max(0.);
+        let root_bounds = self.root_bounds.clone();
+        // The register dock hides below 760px, as the web build's container query does.
+        let wide = width > 760.;
+
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(theme::editor_bg())
+            .font_family(theme::MONO_FONT)
+            .text_size(px(FONT))
+            .child(
+                canvas(move |b, _, _| root_bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(112.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(img(self.logo.clone()).size(px(logo_size)).opacity(0.04)),
+            )
+            .child(toolbar)
+            .children(panel)
+            .children(strip)
+            .when_some(self.problem.clone(), |d, p| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(4.))
+                        .text_color(c(0xf48771))
+                        .font_family(theme::UI_FONT)
+                        .text_size(px(12.))
+                        .child(p),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(listing)
+                    .when(wide, |d| d.children(regs)),
+            )
+            .children(tools)
+            .into_any_element()
+    }
+}
+
+impl Disassembly {
+    fn render_toolbar(
+        &mut self,
+        d: &pb::TargetDescription,
+        cpu: &pb::Cpu,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let weak = cx.entity().downgrade();
+        let cpus: Vec<(String, String)> = d
+            .cpus
+            .iter()
+            .filter(|c| {
+                c.capabilities.is_empty() || c.capabilities.iter().any(|x| x == "code.disassemble")
+            })
+            .map(|c| (c.id.clone(), c.name.clone()))
+            .collect();
+        let can_set_pc = paused
+            && cpu
+                .register_groups
+                .iter()
+                .flat_map(|g| &g.registers)
+                .any(|r| r.kind == pb::RegisterKind::ProgramCounter as i32 && r.writable);
+        let hinting = has_capability(cx, "code.hints", Some(&cpu.id));
+        let hints = self.hints;
+        let weak_hints = weak.clone();
+        let state = format!(
+            "{} · {}",
+            cpu.name,
+            if paused { "paused" } else { "running" }
+        )
+        .to_uppercase();
+        let cpu_name = cpu.name.clone();
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(3.))
+            .bg(toolbar_bg())
+            .border_b_1()
+            .border_color(panel_border())
+            .when(cpus.len() > 1, |d| {
+                d.child(tool_button("disasm-cpu", cpu_name.clone()).dropdown_menu(
+                    move |mut menu, _, _| {
+                        for (id, name) in &cpus {
+                            let weak = weak.clone();
+                            let id = id.clone();
+                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.cpu = Some(id.clone());
+                                        this.top = None;
+                                        this.loads = 0;
+                                        this.lines.clear();
+                                        this.history.clear();
+                                        this.follow = true;
+                                        this.reg_group = None;
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    },
+                ))
+            })
+            .child(
+                tool(
+                    "disasm-regs",
+                    Some(icons::SYMBOL_VARIABLE),
+                    "Regs",
+                    self.show_regs,
+                    true,
+                )
+                .tooltip(|w, cx| Tooltip::new("Show or hide the registers").build(w, cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle("regs", cx))),
+            )
+            .child(
+                tool(
+                    "disasm-tools",
+                    Some(icons::TOOLS),
+                    "Debug Tools",
+                    self.show_tools,
+                    true,
+                )
+                .tooltip(|w, cx| Tooltip::new("Show or hide breakpoints and modules").build(w, cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle("tools", cx))),
+            )
+            .child(
+                tool(
+                    "disasm-goto",
+                    Some(icons::ARROW_RIGHT),
+                    "Go To",
+                    self.panel == Some(Panel::GoTo),
+                    true,
+                )
+                .tooltip(|w, cx| Tooltip::new("Go to an address (Ctrl+G)").build(w, cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_panel(Panel::GoTo, window, cx)
+                })),
+            )
+            .child(
+                tool("disasm-labels", Some(icons::TAG), "Labels", false, true)
+                    .tooltip(|w, cx| {
+                        Tooltip::new("Label Manager: your label sets, structures and live values")
+                            .build(w, cx)
+                    })
+                    .on_click(|_, _, cx| {
+                        crate::platform::output::log(
+                            cx,
+                            "The Label Manager has not moved to the native workbench yet.",
+                        )
+                    }),
+            )
+            .child(
+                tool("disasm-search", Some(icons::SEARCH), "Search", false, true)
+                    .tooltip(|w, cx| {
+                        Tooltip::new("Search the listing and memory (Ctrl+F)").build(w, cx)
+                    })
+                    .on_click(|_, _, cx| {
+                        crate::platform::output::log(
+                            cx,
+                            "Disassembly search has not moved to the native workbench yet.",
+                        )
+                    }),
+            )
+            .when(paused, |d| {
+                d.child(
+                    tool(
+                        "disasm-setpc",
+                        Some(icons::DEBUG_START),
+                        "Set PC",
+                        self.panel == Some(Panel::SetPc),
+                        can_set_pc,
+                    )
+                    .tooltip(|w, cx| Tooltip::new("Move the program counter").build(w, cx))
+                    .when(can_set_pc, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_panel(Panel::SetPc, window, cx)
+                        }))
+                    }),
+                )
+            })
+            .child(
+                tool(
+                    "disasm-back",
+                    Some(icons::ARROW_LEFT),
+                    "Back",
+                    false,
+                    !self.history.is_empty(),
+                )
+                .tooltip(|w, cx| Tooltip::new("Back (Alt+Left)").build(w, cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))),
+            )
+            .child(
+                tool(
+                    "disasm-pc",
+                    Some(icons::DEBUG_STACKFRAME_FOCUSED),
+                    "PC",
+                    self.follow,
+                    true,
+                )
+                .tooltip(|w, cx| Tooltip::new("Follow the program counter").build(w, cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.follow_pc(cx))),
+            )
+            .when(hinting, |d| {
+                d.child(
+                    tool_button("disasm-hints", hints.label())
+                        .tooltip(
+                            "Comment hints: everything, only addresses, calls and loads, or none",
+                        )
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for level in [Hints::Full, Hints::Addresses, Hints::Off] {
+                                let weak = weak_hints.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(level.label())
+                                        .checked(level == hints)
+                                        .on_click(move |_, _, cx| {
+                                            storage::set("disasm.hints", level.key());
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.hints = level;
+                                                if let Some(top) = this.top {
+                                                    this.load(top, 0, cx);
+                                                }
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                )
+            })
+            // Pushed right, on whichever row it wraps to (`.spacer` then `.cd-state`).
+            .child(
+                div()
+                    .ml_auto()
+                    .font_family(theme::UI_FONT)
+                    .text_size(px(11.))
+                    .text_color(if paused { c(0xf0c040) } else { c(0x89d185) })
+                    .child(state),
+            )
+    }
+
+    fn render_panel(&mut self, panel: Panel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let input = self.panel_input.clone();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .bg(widget_bg())
+            .border_b_1()
+            .border_color(panel_border())
+            .child(div().w(px(220.)).child(Input::new(&self.panel_input)))
+            .child(
+                tool(
+                    "disasm-panel-go",
+                    None,
+                    if panel == Panel::SetPc {
+                        "Set PC"
+                    } else {
+                        "Go"
+                    },
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let text = input.read(cx).value().to_string();
+                    this.submit_panel(&text, window, cx);
+                })),
+            )
+            .child(
+                crate::workbench::parts::action_button("disasm-panel-close", icons::CLOSE)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.panel = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_listing(
+        &mut self,
+        cpu: &pb::Cpu,
+        digits: usize,
+        pc: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let breakpoints: HashMap<u64, bool> = target::console(cx)
             .map(|c| {
                 c.breakpoints
                     .iter()
@@ -498,177 +1324,1051 @@ impl Render for Disassembly {
                     .collect()
             })
             .unwrap_or_default();
-        let cpu_id = cpu.id.clone();
-        let rows = self
-            .lines
-            .iter()
-            .take(self.rows)
-            .cloned()
-            .collect::<Vec<_>>();
+        // The selected branch's span: its target and the rows it jumps over are picked out (`selectedBranch`).
+        let span = self
+            .selected
+            .and_then(|s| self.lines.iter().find(|l| l.address == s))
+            .and_then(|l| {
+                let target = l.target?;
+                let branch = l.flow == pb::InstructionFlow::Branch as i32
+                    || (l.flow == pb::InstructionFlow::Call as i32
+                        && l.mnemonic.to_lowercase().starts_with('b'));
+                branch.then(|| (target, l.address.min(target), l.address.max(target)))
+            });
+        let spaces = target::description(cx)
+            .map(|d| d.spaces.clone())
+            .unwrap_or_default();
+        let is_address = move |v: u64| {
+            spaces.iter().any(|s| {
+                s.kind == pb::SpaceKind::CpuBus as i32
+                    && s.regions.iter().any(|r| {
+                        r.kind != pb::RegionKind::Io as i32
+                            && v >= r.start
+                            && v < r.start + r.length
+                            && r.length >= 0x10000
+                    })
+            })
+        };
+        let paused = pc.is_some();
+        let can_run_to = paused && has_capability(cx, "execution.run-to", Some(&cpu.id));
+        let rows: Vec<pb::Instruction> = self.lines.iter().take(self.rows).cloned().collect();
         let selected = self.selected;
-        let listing = rows.into_iter().map(|line| {
+        let big_endian = cpu.big_endian;
+        let mut out = Vec::with_capacity(rows.len());
+        for line in rows {
             let address = line.address;
-            let is_pc = pc == Some(address);
-            let bp = breakpoints
-                .iter()
-                .find(|(a, _)| *a == address)
-                .map(|(_, enabled)| *enabled);
+            let size = line.bytes.len().max(1) as u64;
+            let current = pc == Some(address);
+            let is_selected = selected == Some(address);
+            let bp = breakpoints.get(&address).copied();
+            let on_path = span.is_some_and(|(_, low, high)| address > low && address < high);
+            let is_target = span.is_some_and(|(t, _, _)| address == t) && !is_selected;
             let target_address = line.target;
-            let cpu_for_bp = cpu_id.clone();
-            div()
-                .id(SharedString::from(format!("dis-{address:x}")))
+            let flow =
+                pb::InstructionFlow::try_from(line.flow).unwrap_or(pb::InstructionFlow::Normal);
+            let op_colour: Rgba = match flow {
+                pb::InstructionFlow::Branch
+                | pb::InstructionFlow::Jump
+                | pb::InstructionFlow::Call
+                | pb::InstructionFlow::Return => c(0xdcdcaa),
+                pb::InstructionFlow::Invalid => theme::description_foreground(),
+                _ => c(0xe8e8e8),
+            };
+            let bg: Option<Rgba> = if is_selected && current {
+                Some(c(0x6a5000))
+            } else if is_selected {
+                Some(c(0x264f78))
+            } else if current {
+                Some(c(0x4a3800))
+            } else if bp.is_some() {
+                Some(c(0x3a1414))
+            } else if is_target {
+                Some(c(0x2f3233))
+            } else if on_path {
+                Some(rgba(0x2a2d2e76))
+            } else {
+                None
+            };
+            let bar: Option<Rgba> = if is_target {
+                Some(rgba(0xd4d4d45c))
+            } else if on_path {
+                Some(rgba(0xd4d4d438))
+            } else {
+                None
+            };
+            let cpu_id = cpu.id.clone();
+            let cpu_menu = cpu.id.clone();
+            let space = cpu.code_space.clone();
+            let line_text = format!(
+                "{address:0digits$X}  {}{}",
+                line.text,
+                if line.hint.is_empty() {
+                    String::new()
+                } else {
+                    format!("  ; {}", line.hint)
+                }
+            );
+            let operands = operand_tokens(&line.operands);
+            let branch = flow == pb::InstructionFlow::Branch && target_address.is_some();
+            let comment = if line.hint.is_empty() {
+                Vec::new()
+            } else {
+                comment_tokens(&line.hint, &is_address)
+            };
+            let weak = cx.entity().downgrade();
+            let gutter_group: SharedString = format!("cd-gutter-{address:x}").into();
+            let row = div()
+                .id(SharedString::from(format!("cd-{address:x}")))
+                .relative()
                 .h(px(ROW))
+                .pr(px(8.))
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
-                .when(is_pc, |d| d.bg(gpui_kit::rgba(0xffff0026)))
-                .when(!is_pc && selected == Some(address), |d| {
-                    d.bg(theme::list_inactive_selection())
+                .when_some(bg, |d, bg| d.bg(bg))
+                .when(bg.is_none(), |d| d.hover(|s| s.bg(rgba(0xffffff0d))))
+                .when_some(bar, |d, bar| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(3.))
+                            .bg(bar),
+                    )
                 })
-                .hover(|s| s.bg(theme::list_hover()))
                 .child(
-                    // The margin: breakpoint dot, PC arrow; a click toggles a breakpoint.
+                    // The margin: breakpoint dot and PC arrow; a click toggles a breakpoint.
                     div()
-                        .id(SharedString::from(format!("dis-margin-{address:x}")))
-                        .w(px(22.))
+                        .id(gutter_group.clone())
+                        .group(gutter_group.clone())
+                        .relative()
+                        .w(px(18.))
                         .h_full()
                         .flex_none()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when_some(bp, |d, enabled| {
-                            d.child(div().size(px(10.)).rounded_full().bg(if enabled {
-                                rgb(0xe05555)
-                            } else {
-                                rgb(0x848484)
-                            }))
-                        })
-                        .when(is_pc, |d| {
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(4.))
+                                .top(px(5.))
+                                .size(px(10.))
+                                .rounded_full()
+                                .bg(match bp {
+                                    Some(true) => c(0xe05555),
+                                    Some(false) => c(0x848484),
+                                    None => rgba(0xe0555559),
+                                })
+                                .when(bp.is_none(), |d| {
+                                    d.invisible()
+                                        .group_hover(gutter_group.clone(), |s| s.visible())
+                                }),
+                        )
+                        .when(current, |d| {
                             d.child(
-                                icon(icons::DEBUG_STACKFRAME, px(16.))
+                                div()
                                     .absolute()
-                                    .text_color(rgb(0xffcc00)),
+                                    .left(px(4.))
+                                    .top_0()
+                                    .text_size(px(10.))
+                                    .text_color(c(0xf0c040))
+                                    .child("▶"),
                             )
                         })
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            target::toggle_breakpoint(cpu_for_bp.clone(), address, cx);
+                            target::toggle_breakpoint(cpu_id.clone(), address, cx);
                         }),
                 )
                 .child(
                     div()
-                        .w(px(76.))
+                        .w(px(10. * CH))
                         .flex_none()
-                        .text_color(rgb(0x6e7681))
-                        .child(format!("{address:08x}")),
+                        .text_color(c(0x4fc1ff))
+                        .child(format!("{address:0digits$X}")),
                 )
                 .child(
                     div()
-                        .w(px(76.))
+                        .w(px(10. * CH))
                         .flex_none()
-                        .text_color(rgb(0x8b949e))
-                        .child(word_text(&line.bytes)),
+                        .text_color(c(0xb4b4b4))
+                        .child(word_text(&line.bytes, big_endian)),
                 )
                 .child(
                     div()
-                        .w(px(72.))
+                        .w(px(24. * CH))
+                        .min_w_0()
+                        .flex_shrink_1()
+                        .text_color(c(0x4ec9b0)),
+                )
+                .child(
+                    div()
+                        .w(px(8. * CH))
                         .flex_none()
-                        .text_color(rgb(0x569cd6))
+                        .text_color(op_colour)
+                        .when(line.in_delay_slot, |d| d.opacity(0.8))
+                        .when(flow == pb::InstructionFlow::Invalid, |d| d.italic())
                         .child(line.mnemonic.clone()),
                 )
                 .child(
                     div()
-                        .id(SharedString::from(format!("dis-ops-{address:x}")))
-                        .w(px(220.))
-                        .flex_none()
+                        .w(px(36. * CH))
+                        .min_w_0()
+                        .flex_shrink_1()
                         .flex()
                         .overflow_hidden()
-                        .children(
-                            operand_tokens(&line.operands)
-                                .into_iter()
-                                .map(|(t, c)| div().text_color(c).child(t.replace(' ', "\u{a0}"))),
-                        )
-                        .when_some(target_address, |d, to| {
-                            d.cursor_pointer().on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.go_to(to, cx);
-                                },
-                            ))
+                        .children(operands.into_iter().enumerate().map(
+                            |(i, (t, colour, number))| {
+                                let to = target_address.unwrap_or(0);
+                                let is_target_number = number
+                                    && target_address.is_some()
+                                    && number_value(&t).is_some_and(|v| {
+                                        v as u64 == to || (v as u64 & 0xffff_ffff) == to
+                                    });
+                                let text = t.replace(' ', "\u{a0}");
+                                if is_target_number {
+                                    let weak = weak.clone();
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "cd-target-{address:x}-{i}"
+                                        )))
+                                        .text_color(c(0xd7ba7d))
+                                        .cursor_pointer()
+                                        .hover(|s| s.underline())
+                                        .child(text)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = weak.update(cx, |this, cx| this.go_to(to, cx));
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    div().text_color(colour).child(text).into_any_element()
+                                }
+                            },
+                        ))
+                        .when(branch, |d| {
+                            d.child(div().text_color(c(0x6a9955)).child(format!(
+                                "\u{a0}({})",
+                                branch_distance(address, target_address.unwrap_or(0), size)
+                            )))
                         }),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .text_color(rgb(0x6a9955))
-                        .child(if line.hint.is_empty() {
-                            String::new()
-                        } else {
-                            format!("; {}", line.hint)
-                        }),
-                )
+                .child(div().flex_1().min_w_0().flex().overflow_hidden().when(
+                    !comment.is_empty(),
+                    |d| {
+                        d.child(div().text_color(c(0x737980)).child(";\u{a0}"))
+                            .children(comment.into_iter().map(|(t, colour)| {
+                                div().text_color(colour).child(t.replace(' ', "\u{a0}"))
+                            }))
+                    },
+                ))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.selected = Some(address);
                     this.focus.focus(window, cx);
                     cx.notify();
                 }))
-        });
-        let listing: Vec<_> = listing.collect();
-
+                .context_menu(move |menu, _, cx| {
+                    let has_bp = target::breakpoint_at(cx, &cpu_menu, address).is_some();
+                    let (cpu_a, cpu_b) = (cpu_menu.clone(), cpu_menu.clone());
+                    let (weak_a, weak_b) = (weak.clone(), weak.clone());
+                    let (space, text) = (space.clone(), line_text.clone());
+                    menu.item(
+                        PopupMenuItem::new(if has_bp {
+                            "Remove Breakpoint"
+                        } else {
+                            "Set Breakpoint"
+                        })
+                        .on_click(move |_, _, cx| {
+                            target::toggle_breakpoint(cpu_a.clone(), address, cx)
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Run to Here")
+                            .disabled(!can_run_to)
+                            .on_click(move |_, _, cx| target::run_to(cpu_b.clone(), address, cx)),
+                    )
+                    .item(
+                        PopupMenuItem::new("Set PC Here")
+                            .disabled(!paused)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak_a.update(cx, |this, cx| this.set_pc(address, cx));
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("Go to Target Address")
+                            .disabled(target_address.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(to) = target_address {
+                                    let _ = weak_b.update(cx, |this, cx| this.go_to(to, cx));
+                                }
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Show in Memory").on_click(move |_, window, cx| {
+                            super::memory::show(space.clone(), address, window, cx)
+                        }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("Copy Address").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                "{address:0digits$X}"
+                            )))
+                        }),
+                    )
+                    .item(PopupMenuItem::new("Copy Line").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                    }))
+                });
+            out.push(row);
+        }
         let bounds = self.bounds.clone();
-        let cpus = d.cpus.clone();
         div()
-            .size_full()
+            .id("disasm-lines")
+            .key_context("Disassembly")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.focus.focus(window, cx)),
+            )
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .children(out)
+    }
+
+    fn render_registers(
+        &mut self,
+        cpu: &pb::Cpu,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let group = self
+            .reg_group
+            .as_ref()
+            .and_then(|g| cpu.register_groups.iter().find(|x| &x.id == g))
+            .or(cpu.register_groups.first())
+            .cloned();
+        let values = target::console(cx)
+            .and_then(|c| c.registers.get(&cpu.id).cloned())
+            .unwrap_or_default();
+        let previous = target::console(cx).and_then(|c| c.registers_previous.get(&cpu.id).cloned());
+        let cpu_id = cpu.id.clone();
+        let tabs: Vec<_> = cpu
+            .register_groups
+            .iter()
+            .map(|g| {
+                let id = g.id.clone();
+                let name = g.name.clone();
+                cd_tab(
+                    SharedString::from(format!("reg-tab-{}", g.id)),
+                    g.id.to_uppercase(),
+                    group.as_ref().is_some_and(|x| x.id == g.id),
+                    0,
+                )
+                .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.reg_group = Some(id.clone());
+                    cx.notify();
+                }))
+            })
+            .collect();
+        let list: Vec<_> = group
+            .as_ref()
+            .map(|g| {
+                g.registers
+                    .iter()
+                    .map(|r| {
+                        let value = values
+                            .get(&r.id)
+                            .map(|v| super::value_hex(v, r.bits))
+                            .unwrap_or_default();
+                        let changed = previous.as_ref().is_some_and(|p| {
+                            p.get(&r.id).map(|v| v.bytes.clone())
+                                != values.get(&r.id).map(|v| v.bytes.clone())
+                        });
+                        div()
+                            .h(px(22.))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(12.))
+                            .hover(|s| s.bg(rgba(0xffffff0d)))
+                            .child(
+                                div()
+                                    .w(px(7. * CH))
+                                    .flex_none()
+                                    .overflow_hidden()
+                                    .text_color(register_colour(&r.name).unwrap_or(c(0xd4d4d4)))
+                                    .child(r.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.))
+                                    .text_color(if changed { c(0xf48771) } else { c(0xc586c0) })
+                                    .child(grouped_hex(&value)),
+                            )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        div()
+            .w(px(380.))
+            .flex_none()
             .flex()
             .flex_col()
-            .font_family(theme::MONO_FONT)
-            .text_size(px(13.))
-            .child(self.toolbar(&cpus, &cpu, cx))
-            .when_some(self.problem.clone(), |d, p| {
+            .m(px(6.))
+            .border_1()
+            .border_color(panel_border())
+            .rounded(px(4.))
+            .bg(widget_bg())
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .border_b_1()
+                    .border_color(panel_border())
+                    .children(tabs)
+                    .child(div().flex_1())
+                    .child(
+                        crate::workbench::parts::action_button("regs-refresh", icons::REFRESH)
+                            .tooltip(|w, cx| Tooltip::new("Refresh").build(w, cx))
+                            .on_click(move |_, _, cx| {
+                                target::refresh_cpu_registers(cpu_id.clone(), cx)
+                            }),
+                    ),
+            )
+            .when_some(group.as_ref(), |d, g| {
                 d.child(
                     div()
                         .px(px(12.))
-                        .py(px(4.))
-                        .text_color(rgb(0xf48771))
+                        .pt(px(6.))
+                        .pb(px(4.))
                         .font_family(theme::UI_FONT)
-                        .text_size(px(12.))
-                        .child(p),
+                        .text_size(px(10.5))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(theme::description_foreground())
+                        .child(
+                            format!(
+                                "{}{}",
+                                g.name,
+                                if paused {
+                                    ""
+                                } else {
+                                    " · running, a snapshot"
+                                }
+                            )
+                            .to_uppercase(),
+                        ),
                 )
             })
             .child(
                 div()
-                    .id("disasm-lines")
-                    .key_context("Disassembly")
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(Self::on_key))
-                    .on_scroll(cx.listener(Self::on_scroll))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.focus.focus(window, cx)),
-                    )
-                    .relative()
+                    .id("regs-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_hidden()
-                    .child(
-                        canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    )
-                    .children(listing),
+                    .overflow_y_scroll()
+                    .pb(px(6.))
+                    .children(list),
             )
+    }
+
+    fn render_tools(&mut self, cpu: &pb::Cpu, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let bps: Vec<pb::Breakpoint> = target::console(cx)
+            .map(|c| c.breakpoints.clone())
+            .unwrap_or_default();
+        let execute = bps
+            .iter()
+            .filter(|b| b.kind == pb::BreakpointKind::Execute as i32)
+            .count();
+        let watches = bps.len() - execute;
+        let mut tabs = Vec::new();
+        if has_capability(cx, "call-stack", Some(&cpu.id)) {
+            tabs.push((Tab::CallStack, "Call Stack", 0));
+        }
+        if has_capability(cx, "threads", Some(&cpu.id)) {
+            tabs.push((Tab::Threads, "Threads", 0));
+        }
+        tabs.push((Tab::Breakpoints, "Breakpoints", execute));
+        if has_capability(cx, "breakpoints.memory", Some(&cpu.id)) {
+            tabs.push((Tab::Watches, "Watches", watches));
+        }
+        if has_capability(cx, "modules", None) {
+            tabs.push((Tab::Modules, "Modules", 0));
+        }
+        let current = if tabs.iter().any(|t| t.0 == self.tab) {
+            self.tab
+        } else {
+            Tab::Breakpoints
+        };
+        let digits = Self::digits(cpu);
+        let body: AnyElement = match current {
+            Tab::Breakpoints | Tab::Watches => self.tools_breakpoints(bps, current, digits, cx),
+            Tab::Modules => self.tools_modules(cx),
+            Tab::Threads => self.tools_threads(cx),
+            Tab::CallStack => self.tools_call_stack(cx),
+        };
+        let live = matches!(current, Tab::CallStack | Tab::Threads);
+        let tab_buttons: Vec<_> = tabs
+            .into_iter()
+            .map(|(tab, name, count)| {
+                cd_tab(
+                    SharedString::from(format!("tools-{}", tab.key())),
+                    name,
+                    tab == current,
+                    count,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.tab = tab;
+                    this.tools_loaded = u64::MAX;
+                    storage::set("disasm.tab", tab.key());
+                    cx.notify();
+                }))
+            })
+            .collect();
+        div()
+            .h(px(190.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .mx(px(6.))
+            .mb(px(6.))
+            .border_1()
+            .border_color(panel_border())
+            .rounded(px(4.))
+            .bg(widget_bg())
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .border_b_1()
+                    .border_color(panel_border())
+                    .children(tab_buttons)
+                    .child(div().flex_1())
+                    .when(live, |d| {
+                        d.child(
+                            crate::workbench::parts::action_button("tools-refresh", icons::REFRESH)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.tools_loaded = u64::MAX;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("tools-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+
+    fn tools_breakpoints(
+        &mut self,
+        bps: Vec<pb::Breakpoint>,
+        current: Tab,
+        digits: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let list: Vec<pb::Breakpoint> = bps
+            .into_iter()
+            .filter(|b| {
+                (b.kind == pb::BreakpointKind::Execute as i32) == (current == Tab::Breakpoints)
+            })
+            .collect();
+        if list.is_empty() {
+            return empty_note(if current == Tab::Breakpoints {
+                "No breakpoints. Click the margin in Disassembly, or right-click memory to break on reads and writes."
+            } else {
+                "No watches. Right-click memory to break on reads and writes."
+            });
+        }
+        let rows: Vec<_> = list
+            .into_iter()
+            .map(|b| {
+                let id = b.id;
+                let enabled = b.enabled;
+                let kind = pb::BreakpointKind::try_from(b.kind)
+                    .map(|k| {
+                        k.as_str_name()
+                            .trim_start_matches("BREAKPOINT_KIND_")
+                            .to_lowercase()
+                    })
+                    .unwrap_or_default();
+                let execute = kind == "execute";
+                let address = b.address.as_ref().map(|a| a.address).unwrap_or(0);
+                let weak = cx.entity().downgrade();
+                div()
+                    .id(SharedString::from(format!("tools-bp-{id}")))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .when(!enabled, |d| d.opacity(0.55))
+                    .hover(|s| s.bg(theme::list_hover()))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("tools-bp-on-{id}")))
+                            .size(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .bg(theme::input_bg())
+                            .border_1()
+                            .border_color(theme::input_border())
+                            .when(enabled, |d| d.child(icon(icons::CHECK, px(12.))))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                target::set_breakpoint_enabled(id, !enabled, cx)
+                            }),
+                    )
+                    .child(
+                        icon(
+                            if execute {
+                                icons::CIRCLE_FILLED
+                            } else {
+                                icons::EYE
+                            },
+                            px(14.),
+                        )
+                        .text_color(if execute {
+                            c(0xe51400)
+                        } else {
+                            theme::foreground()
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .gap(px(4.))
+                            .when(!execute, |d| d.child(format!("{kind} ")))
+                            .child(div().child(format!("{address:0digits$x}")))
+                            .child(
+                                div()
+                                    .text_color(theme::description_foreground())
+                                    .child(b.cpu.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme::description_foreground())
+                            .child(b.hits.to_string()),
+                    )
+                    .child(
+                        crate::workbench::parts::action_button(
+                            SharedString::from(format!("tools-bp-x-{id}")),
+                            icons::CLOSE,
+                        )
+                        .on_click(move |_, _, cx| target::remove_breakpoint(id, cx)),
+                    )
+                    .on_click(move |e: &ClickEvent, _, cx| {
+                        if e.click_count() >= 2 && execute {
+                            let _ = weak.update(cx, |this, cx| this.go_to(address, cx));
+                        }
+                    })
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .text_size(px(12.))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn tools_modules(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.modules.is_empty() {
+            return empty_note("No modules are loaded yet.");
+        }
+        let cols = [
+            ("Name", false, 150.),
+            ("Version", false, 70.),
+            ("CPU", false, 50.),
+            ("Text", true, 100.),
+            ("Text size", true, 80.),
+            ("Data", true, 70.),
+            ("BSS", true, 70.),
+        ];
+        let header = div()
+            .flex()
+            .children(cols.iter().map(|(n, r, w)| th(n, *r).w(px(*w))));
+        let rows: Vec<_> = self
+            .modules
+            .iter()
+            .map(|m| {
+                let text = m
+                    .sections
+                    .iter()
+                    .find(|s| s.name == "text")
+                    .or(m.sections.first())
+                    .and_then(|s| s.range.clone());
+                let size = |name: &str| {
+                    m.sections
+                        .iter()
+                        .find(|s| s.name == name)
+                        .and_then(|s| s.range.as_ref())
+                        .map(|r| r.length.to_string())
+                        .unwrap_or_default()
+                };
+                let to = text.as_ref().map(|r| r.address);
+                let weak = cx.entity().downgrade();
+                div()
+                    .id(SharedString::from(format!("module-{}", m.id)))
+                    .flex()
+                    .h(px(20.))
+                    .items_center()
+                    .text_size(px(11.5))
+                    .hover(|s| s.bg(theme::list_hover()))
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .px(px(10.))
+                            .text_color(c(0x4ec9b0))
+                            .child(m.name.clone()),
+                    )
+                    .child(div().w(px(70.)).px(px(10.)).child(m.version.clone()))
+                    .child(div().w(px(50.)).px(px(10.)).child(m.cpu.clone()))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .text_color(c(0xc586c0))
+                            .child(to.map(|a| format!("0x{a:08X}")).unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .child(size("text")),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .child(size("data")),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .child(size("bss")),
+                    )
+                    .on_click(move |_, _, cx| {
+                        if let Some(to) = to {
+                            let _ = weak.update(cx, |this, cx| this.go_to(to, cx));
+                        }
+                    })
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn tools_threads(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.threads.is_empty() {
+            return empty_note(
+                "No threads (the OS has not started any yet, or the target is running).",
+            );
+        }
+        let header = div()
+            .flex()
+            .child(th("Id", false).w(px(60.)))
+            .child(th("Name", false).w(px(150.)))
+            .child(th("State", false).w(px(130.)))
+            .child(th("PC", true).w(px(100.)))
+            .child(th("Priority", true).w(px(80.)));
+        let rows: Vec<_> = self
+            .threads
+            .iter()
+            .map(|t| {
+                let state = pb::ThreadState::try_from(t.state)
+                    .map(|s| {
+                        s.as_str_name()
+                            .trim_start_matches("THREAD_STATE_")
+                            .to_lowercase()
+                    })
+                    .unwrap_or_default();
+                let colour: Rgba = match state.as_str() {
+                    "running" => c(0x89d185),
+                    "waiting" | "waiting_suspended" => c(0xd7ba7d),
+                    _ => theme::description_foreground(),
+                };
+                let pc = t.pc;
+                let weak = cx.entity().downgrade();
+                div()
+                    .id(SharedString::from(format!("thread-{}", t.id)))
+                    .flex()
+                    .h(px(20.))
+                    .items_center()
+                    .text_size(px(11.5))
+                    .hover(|s| s.bg(theme::list_hover()))
+                    .child(div().w(px(60.)).px(px(10.)).child(t.id.clone()))
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .px(px(10.))
+                            .text_color(c(0x4ec9b0))
+                            .child(t.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(130.))
+                            .px(px(10.))
+                            .text_color(colour)
+                            .child(state.replace('_', " ")),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .text_color(c(0xc586c0))
+                            .child(format!("{pc:08X}")),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .child(t.priority.to_string()),
+                    )
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.go_to(pc, cx));
+                    })
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn tools_call_stack(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.frames.is_empty() {
+            return empty_note("No call stack: pause to see it.");
+        }
+        let header = div()
+            .flex()
+            .child(th("#", true).w(px(40.)))
+            .child(th("Function", false).w(px(220.)))
+            .child(th("PC", true).w(px(100.)))
+            .child(th("SP", true).w(px(100.)))
+            .child(th("Frame", true).w(px(70.)));
+        let rows: Vec<_> = self
+            .frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let pc = f.pc;
+                let name = if f.function_name.is_empty() {
+                    f.function
+                        .map(|a| format!("{a:08X}"))
+                        .unwrap_or_else(|| "?".into())
+                } else {
+                    f.function_name.clone()
+                };
+                let weak = cx.entity().downgrade();
+                div()
+                    .id(("frame", i))
+                    .flex()
+                    .h(px(20.))
+                    .items_center()
+                    .text_size(px(11.5))
+                    .hover(|s| s.bg(theme::list_hover()))
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .child(i.to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .px(px(10.))
+                            .text_color(c(0x4ec9b0))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .text_color(c(0xc586c0))
+                            .child(format!("{pc:08X}")),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .child(format!("{:08X}", f.sp)),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .px(px(10.))
+                            .flex()
+                            .justify_end()
+                            .child(f.frame_size.to_string()),
+                    )
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.go_to(pc, cx));
+                    })
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(rows)
             .into_any_element()
     }
 }
 
-fn message(text: &'static str) -> gpui_kit::AnyElement {
-    div()
-        .p(px(20.))
+/// Three rows of memory around the line in focus, its bytes picked out (`HexStrip`).
+fn render_strip(strip: &Strip, focus: u64, length: u64, digits: usize) -> impl IntoElement + use<> {
+    let on = move |a: u64| a >= focus && a < focus + length;
+    let byte_cell = |i: u64, text: String, highlighted: bool, head: bool| {
+        div()
+            .w(px(2.6 * CH))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .rounded(px(2.))
+            .when(i.is_multiple_of(4), |d| d.ml(px(1.2 * CH)))
+            .when(highlighted, |d| d.bg(c(0x1f6f9f)).text_color(c(0xffffff)))
+            .when(!highlighted, |d| {
+                d.text_color(if head {
+                    theme::description_foreground()
+                } else {
+                    c(0xd4d4d4)
+                })
+            })
+            .child(text)
+    };
+    let header = div()
+        .h(px(17.))
+        .flex()
+        .items_center()
+        .pl(px(12.))
+        .text_size(px(10.5))
         .text_color(theme::description_foreground())
-        .child(text)
-        .into_any_element()
+        .child(
+            div()
+                .w(px(11. * CH))
+                .flex_none()
+                .text_color(c(0x858585))
+                .child(format!("{:0digits$X}", strip.start)),
+        )
+        .children((0..STRIP).map(|i| byte_cell(i, format!("+{i:x}"), false, true)))
+        .child(div().ml(px(2. * CH)).child("ASCII"));
+    let rows: Vec<_> = (0..STRIP_ROWS)
+        .map(|r| {
+            let row_start = strip.start + r * STRIP;
+            let bytes: Vec<Option<u8>> = (0..STRIP)
+                .map(|i| strip.bytes.get((r * STRIP + i) as usize).copied())
+                .collect();
+            div()
+                .h(px(19.))
+                .flex()
+                .items_center()
+                .pl(px(12.))
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .w(px(11. * CH))
+                        .flex_none()
+                        .text_color(c(0x858585))
+                        .child(format!("{row_start:0digits$X}")),
+                )
+                .children(bytes.iter().enumerate().map(|(i, b)| {
+                    byte_cell(
+                        i as u64,
+                        b.map(|b| format!("{b:02X}")).unwrap_or_else(|| "??".into()),
+                        on(row_start + i as u64),
+                        false,
+                    )
+                }))
+                .child(
+                    div()
+                        .ml(px(2. * CH))
+                        .flex()
+                        .text_color(c(0xce9178))
+                        .children(bytes.iter().enumerate().map(|(i, b)| {
+                            let ch = b
+                                .map(|b| {
+                                    if (0x20..0x7f).contains(&b) {
+                                        b as char
+                                    } else {
+                                        '.'
+                                    }
+                                })
+                                .unwrap_or(' ');
+                            div()
+                                .when(on(row_start + i as u64), |d| {
+                                    d.bg(c(0x1f6f9f)).text_color(c(0xffffff))
+                                })
+                                .child(ch.to_string())
+                        })),
+                )
+        })
+        .collect();
+    div()
+        .flex_none()
+        .pt(px(4.))
+        .pb(px(6.))
+        .bg(strip_bg())
+        .border_b_1()
+        .border_color(panel_border())
+        .text_size(px(12.))
+        .child(header)
+        .children(rows)
 }
 
 #[cfg(test)]
@@ -678,18 +2378,34 @@ mod tests {
     #[test]
     fn colours_operands_by_register_role() {
         let tokens = operand_tokens("sp, 0x10(ra)");
-        let texts: Vec<&str> = tokens.iter().map(|(t, _)| t.as_str()).collect();
+        let texts: Vec<&str> = tokens.iter().map(|(t, _, _)| t.as_str()).collect();
         assert_eq!(texts, ["sp", ",", " ", "0x10", "(", "ra", ")"]);
         assert_eq!(tokens[0].1, rgb(0xdcdcaa));
         assert_eq!(tokens[3].1, rgb(0xd7ba7d));
+        assert!(tokens[3].2);
         assert_eq!(tokens[5].1, rgb(0xff6b7a));
     }
 
     #[test]
-    fn parses_addresses() {
+    fn formats_words_distances_and_registers_as_code_designer() {
+        assert_eq!(word_text(&[0x08, 0x00, 0xe0, 0x03], false), "03E00008");
+        assert_eq!(branch_distance(0x100, 0x11c, 4), "+7▼");
+        assert_eq!(branch_distance(0x100, 0xf4, 4), "-3▲");
+        assert_eq!(
+            grouped_hex("0000000000000001ffffffff00000000"),
+            "00000000_00000001_FFFFFFFF_00000000"
+        );
         assert_eq!(parse_address("0x00100000"), Some(0x100000));
-        assert_eq!(parse_address(" 8000_0000 "), Some(0x8000_0000));
-        assert_eq!(parse_address("zz"), None);
-        assert_eq!(word_text(&[0x08, 0x00, 0xe0, 0x03]), "03e00008");
+        assert_eq!(number_value("-5"), Some(-5));
+    }
+
+    #[test]
+    fn colours_hint_comments() {
+        let tokens = comment_tokens("→ 0x00081FC0 [TAKEN] [loop] a0 = 0x10", &|_| true);
+        let find = |t: &str| tokens.iter().find(|(x, _)| x == t).map(|(_, c)| *c);
+        assert_eq!(find("→"), Some(rgb(0x8b949e)));
+        assert_eq!(find("0x00081FC0"), Some(rgb(0xd4d4d4)));
+        assert_eq!(find("[TAKEN]"), Some(rgb(0x89d185)));
+        assert_eq!(find("0x10"), Some(rgb(0xa8afb8)));
     }
 }

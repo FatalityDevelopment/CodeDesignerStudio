@@ -440,23 +440,22 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
                                         d.child(icon16(icons::CLOSE).text_color(fg))
                                     }
                                 })
-                                .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                                // Plain handlers (not the workbench's listeners): the editor service updates the
+                                // workbench, which a listener would already be updating.
+                                .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     editors::close_editor(g, ix, window, cx);
-                                })),
+                                }),
                         )
-                        .on_click(cx.listener(move |_, event: &ClickEvent, window, cx| {
+                        .on_click(move |event: &ClickEvent, window, cx| {
                             if event.click_count() >= 2 {
                                 editors::pin(g, ix, cx);
                             }
                             editors::activate(g, ix, window, cx);
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Middle,
-                            cx.listener(move |_, _, window, cx| {
-                                editors::close_editor(g, ix, window, cx)
-                            }),
-                        )
+                        })
+                        .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                            editors::close_editor(g, ix, window, cx)
+                        })
                 })
                 .collect::<Vec<_>>(),
         );
@@ -485,12 +484,10 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
                         "Split Editor Right",
                         "workbench.action.splitEditor",
                     ))
-                    .on_click(cx.listener(
-                        move |_, _: &ClickEvent, window, cx| {
-                            editors::focus_group(g, window, cx);
-                            commands::execute("workbench.action.splitEditor", window, cx)
-                        },
-                    )),
+                    .on_click(move |_, window, cx| {
+                        editors::focus_group(g, window, cx);
+                        commands::execute("workbench.action.splitEditor", window, cx)
+                    }),
                 )
                 .child(
                     action_button(
@@ -501,12 +498,10 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
                         "Close All",
                         "workbench.action.closeEditorsInGroup",
                     ))
-                    .on_click(cx.listener(
-                        move |_, _: &ClickEvent, window, cx| {
-                            editors::focus_group(g, window, cx);
-                            commands::execute("workbench.action.closeEditorsInGroup", window, cx)
-                        },
-                    )),
+                    .on_click(move |_, window, cx| {
+                        editors::focus_group(g, window, cx);
+                        commands::execute("workbench.action.closeEditorsInGroup", window, cx)
+                    }),
                 ),
         );
 
