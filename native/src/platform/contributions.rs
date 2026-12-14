@@ -49,6 +49,8 @@ pub struct View {
     pub name: SharedString,
     pub order: i32,
     pub collapsed: bool,
+    /// As tall as its content, instead of sharing the container's height with the other expanded views.
+    pub fit: bool,
     pub actions: Vec<ViewAction>,
     pub render: RenderView,
     /// Controls before a panel's actions (the Output channel picker).
@@ -72,6 +74,7 @@ impl View {
             name: name.into(),
             order: 0,
             collapsed: false,
+            fit: false,
             actions: Vec::new(),
             render: Rc::new(render),
             title_controls: None,
@@ -82,6 +85,11 @@ impl View {
 
     pub fn order(mut self, order: i32) -> Self {
         self.order = order;
+        self
+    }
+
+    pub fn fit(mut self) -> Self {
+        self.fit = true;
         self
     }
 

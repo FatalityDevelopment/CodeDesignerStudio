@@ -157,7 +157,9 @@ pub fn sidebar(
             .flex()
             .flex_col()
             .min_h_0()
-            .when(!collapsed, |d| d.flex_1());
+            // A view that fits its content (the Emulator's controls) takes its height; the others share the rest.
+            .when(!collapsed && !view.fit, |d| d.flex_1())
+            .when(view.fit, |d| d.flex_shrink_0());
         if !single {
             pane = pane.child(
                 div()
@@ -203,9 +205,7 @@ pub fn sidebar(
             pane = pane.child(
                 div()
                     .id(SharedString::from(format!("pane-body-{id}")))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                    .when(!view.fit, |d| d.flex_1().min_h_0().overflow_y_scroll())
                     .child(body),
             );
         }

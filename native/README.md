@@ -31,11 +31,17 @@ The same split as `web/src`:
   Command Prompt or Git Bash.
 - Layout toggles (Ctrl+B, Ctrl+J, maximise panel, status bar), resizable side bar and panel, all remembered.
 
-Run and Debug and Consoles have their panes, but the debugger, packs, chat and the rest of `web/src/contrib`
-have not moved over yet.
+- Run and Debug for Ps2Emulator over the Console Debug Protocol (gRPC, generated from `server/proto` with
+  protox): Start Emulator… from a launch configuration (yours, else the PS2 pack's), Attach…, Stop; Pause,
+  Continue, Step Over / Into / Out (F5, F6, F10, F11, Shift+F11); where the CPU stopped; every CPU's registers;
+  breakpoints (add, enable, remove); the emulator's output in the Emulator channel.
 
-For trying a command at startup (development): `STUDIO_RUN_COMMAND=<command id>`, with `STUDIO_RUN_ARG` for
-its argument (`workbench.action.files.openPath` and a path).
+Memory, disassembly, the game view, the memory map, modules, cheats, packs, chat and the rest of
+`web/src/contrib` have not moved over yet.
+
+For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for
+the first one's argument (a path for `workbench.action.files.openPath`, an address for `console.attach`) and
+`STUDIO_RUN_DELAY_MS` between them.
 
 ## Build
 

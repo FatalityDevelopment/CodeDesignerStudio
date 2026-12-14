@@ -1,6 +1,5 @@
-//! Run and Debug (`web/src/contrib/console/console.tsx`) and Consoles (`web/src/contrib/packs/packs.tsx`): the
-//! containers and panes as the web build has them. Their content (the debugger, packs) has not moved to the
-//! native workbench yet, and each pane says so.
+//! The Run and Debug panes and the Consoles container whose content has not moved to the native workbench yet
+//! (the web build's memory map, modules, cheats and console packs); each pane says so.
 
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, div, px, relative};
 
@@ -23,36 +22,13 @@ fn not_yet(what: &'static str) -> impl Fn(&mut gpui_kit::Window, &mut App) -> An
 }
 
 pub fn activate(cx: &mut App) {
-    contributions::register_view_container(
-        cx,
-        ViewContainer {
-            id: "run",
-            title: "Run and Debug",
-            icon: icons::DEBUG_ALT,
-            location: Location::Sidebar,
-            order: 3,
-        },
-    );
     let panes = [
-        ("console.target", "Emulator", false, "The emulator view"),
-        (
-            "console.registers",
-            "Registers",
-            false,
-            "The registers view",
-        ),
-        (
-            "console.breakpoints",
-            "Breakpoints",
-            false,
-            "The breakpoints view",
-        ),
         ("console.memoryMap", "Memory Map", true, "The memory map"),
         ("console.modules", "Modules", true, "The modules view"),
         ("console.cheats", "Cheats", false, "The cheats view"),
     ];
     for (order, (id, name, collapsed, what)) in panes.into_iter().enumerate() {
-        let view = View::new(id, "run", name, not_yet(what)).order(order as i32);
+        let view = View::new(id, "run", name, not_yet(what)).order(3 + order as i32);
         contributions::register_view(cx, if collapsed { view.collapsed() } else { view });
     }
 

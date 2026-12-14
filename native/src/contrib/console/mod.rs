@@ -1,0 +1,945 @@
+//! Consoles (`web/src/contrib/console/console.tsx`, `debugViews.tsx`): Run and Debug for the emulator Studio
+//! drives, over the Console Debug Protocol, with no server between: start an emulator from a launch configuration
+//! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
+
+pub mod cdp;
+mod launch;
+mod placeholder_panes;
+pub mod target;
+
+use std::rc::Rc;
+
+use gpui_kit::{
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, rgb,
+};
+
+use crate::{
+    base::icons::{self, Glyph, icon, icon16},
+    platform::{
+        commands::{self, Command},
+        configuration::{self, Kind, Section, Setting},
+        contributions::{self, Alignment, Location, StatusItem, View, ViewContainer},
+        keybindings,
+        menus::{self, MenuEntry},
+    },
+    theme,
+    workbench::{self, parts, quick_input},
+};
+use cdp::pb;
+use target::State;
+
+// ── Settings (the web build registers these with its chat feature) ───────────
+
+fn register_settings(cx: &mut App) {
+    use serde_json::json;
+    configuration::register(
+        cx,
+        Section {
+            id: "console",
+            title: "Emulators",
+            order: 14,
+            settings: vec![Setting::new(
+                "console.launchConfigurations",
+                Kind::Json,
+                json!([]),
+                "How emulators are started, as VS Code's launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${configFlag:<setting>:<flag>} (the flag when a checkbox setting is on), ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it. Until you set your own, the console packs' launch configurations are used.",
+            )
+            .order(1)],
+        },
+    );
+    let s = |key, kind, default, description| Setting::new(key, kind, default, description);
+    configuration::register(
+        cx,
+        Section {
+            id: "ps2Emulator",
+            title: "Ps2Emulator",
+            order: 15,
+            settings: vec![
+                s("ps2Emulator.path", Kind::String, json!(""), "Path to Ps2Emulator (ps2.exe).").order(1).common(),
+                s("ps2Emulator.debugServer", Kind::String, json!("127.0.0.1:28100"), "Address of Ps2Emulator's debug server (ps2 … --debug-server).").order(2),
+                s("ps2Emulator.bios", Kind::String, json!(""), "The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer: use your own dump.").order(3).common(),
+                s("ps2Emulator.nvram", Kind::String, json!(""), "The NVRAM file beside the BIOS (scphNNNNN.nvm). Empty: Ps2Emulator uses its own.").order(4),
+                s("ps2Emulator.memoryCard1", Kind::String, json!(""), "The memory card in slot 1 when Studio starts Ps2Emulator (--memcard): a card image (.ps2) or a folder of saves. Created blank if missing; saved when the emulator stops. Empty: the slot starts empty.").order(5).common(),
+                s("ps2Emulator.memoryCard2", Kind::String, json!(""), "The memory card in slot 2 (--memcard2): a card image or a folder of saves, as for slot 1.").order(6),
+                s("ps2Emulator.fastBoot", Kind::Boolean, json!(true), "Skip the BIOS logo and browser when Studio starts a game disc (--fast-boot). Off: the full BIOS boot, as on a console.").order(7).common(),
+                s(
+                    "ps2Emulator.renderer",
+                    Kind::Enum(vec![
+                        ("auto", Some("Automatic: the GPU renderer when a Vulkan device can run it, else the software renderer.")),
+                        ("gpu", Some("The GPU renderer (Vulkan compute), falling back to the software renderer without a usable device.")),
+                        ("cpu", Some("The software renderer on the CPU: slower, but the reference.")),
+                    ]),
+                    json!("auto"),
+                    "How Ps2Emulator draws the PS2's graphics (--renderer). Takes effect at the next start.",
+                )
+                .order(8),
+                s("ps2Emulator.gpu", Kind::String, json!(""), "The graphics card the GPU renderer uses (--gpu): part of its name, e.g. Radeon, GeForce or Intel. Empty: automatic. Takes effect at the next start.").order(9),
+                s("ps2Emulator.network", Kind::Boolean, json!(false), "Plug in the network adapter (DEV9) when Studio starts Ps2Emulator (--network). Takes effect at the next start.").order(10).common(),
+                s("ps2Emulator.online", Kind::Boolean, json!(false), "Run the private online servers inside Ps2Emulator when Studio starts it (--online). Takes effect at the next start.").order(11).common(),
+                s("ps2Emulator.hdd", Kind::String, json!(""), "A hard disk image for the network adapter's hard disk (--hdd). Empty: no hard disk.").order(12).common(),
+            ],
+        },
+    );
+}
+
+// ── The Emulator view (`TargetView`) ─────────────────────────────────────────
+
+fn big_button(
+    id: &'static str,
+    glyph: Glyph,
+    label: &'static str,
+    enabled: bool,
+    command: &'static str,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .flex_1()
+        .h(px(28.))
+        .rounded(px(4.))
+        .bg(theme::input_bg())
+        .border_1()
+        .border_color(theme::input_border())
+        .when(!enabled, |d| d.opacity(0.4))
+        .when(enabled, |d| d.hover(|s| s.bg(theme::dropdown_border())))
+        .child(icon16(glyph))
+        .child(label)
+        .on_click(move |_, window, cx| {
+            if enabled {
+                commands::execute(command, window, cx)
+            }
+        })
+}
+
+fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(c) = target::console(cx) else {
+        return idle_view(None);
+    };
+    match c.state {
+        State::Idle | State::Exited | State::Error => idle_view(c.error.clone()),
+        State::Launching => div()
+            .px(px(20.))
+            .py(px(10.))
+            .text_color(theme::description_foreground())
+            .child(format!("Starting {}…", c.name))
+            .into_any_element(),
+        State::Connected => {
+            let Some(d) = c.description.as_ref() else {
+                return div()
+                    .px(px(20.))
+                    .py(px(10.))
+                    .child("Connected; reading the console…")
+                    .into_any_element();
+            };
+            let paused = c.paused.as_ref();
+            let reason = paused
+                .map(|p| {
+                    pb::PauseReason::try_from(p.reason)
+                        .map(|r| r.as_str_name())
+                        .unwrap_or("")
+                })
+                .map(|r| {
+                    r.trim_start_matches("PAUSE_REASON_")
+                        .replace('_', " ")
+                        .to_lowercase()
+                })
+                .filter(|r| r != "unspecified")
+                .unwrap_or_default();
+            let launched = c.launched;
+            // Where the CPU that stopped is ("ee bfc00010"), from the pause's program counters.
+            let stopped_at = paused.and_then(|p| {
+                let cpu = if p.cpu.is_empty() {
+                    p.pcs.keys().next()?.clone()
+                } else {
+                    p.cpu.clone()
+                };
+                p.pcs.get(&cpu).map(|pc| format!("{cpu} {pc:08x}"))
+            });
+            let hello = c
+                .hello
+                .as_ref()
+                .map(|h| format!("{} {}", h.emulator_name, h.emulator_version))
+                .unwrap_or_default();
+            let address = c.address.clone().unwrap_or_default();
+            let status = div()
+                .m(px(10.))
+                .p(px(10.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme::widget_border())
+                .bg(theme::editor_bg())
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().size(px(8.)).rounded_full().bg(if paused.is_some() {
+                            rgb(0xcca700)
+                        } else {
+                            rgb(0x2ea043)
+                        }))
+                        .child(
+                            div()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(if paused.is_some() { "Paused" } else { "Live" }),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme::description_foreground())
+                                .child(reason),
+                        )
+                        .when_some(stopped_at, |d, at| {
+                            d.child(
+                                div()
+                                    .font_family(theme::MONO_FONT)
+                                    .text_size(px(12.))
+                                    .text_color(theme::description_foreground())
+                                    .child(at),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            parts::action_button("console-output", icons::OUTPUT)
+                                .tooltip(parts::command_tooltip(
+                                    "Emulator output",
+                                    "console.showOutput",
+                                ))
+                                .on_click(|_, window, cx| {
+                                    commands::execute("console.showOutput", window, cx)
+                                }),
+                        )
+                        .child(
+                            parts::action_button(
+                                "console-stop",
+                                if launched {
+                                    icons::DEBUG_STOP
+                                } else {
+                                    icons::DEBUG_DISCONNECT
+                                },
+                            )
+                            .tooltip(parts::command_tooltip(
+                                if launched { "Stop" } else { "Disconnect" },
+                                "console.stop",
+                            ))
+                            .on_click(|_, window, cx| {
+                                commands::execute("console.stop", window, cx)
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(if paused.is_some() {
+                            big_button(
+                                "console-resume",
+                                icons::DEBUG_CONTINUE,
+                                "Resume",
+                                true,
+                                "console.resume",
+                            )
+                            .into_any_element()
+                        } else {
+                            big_button(
+                                "console-pause",
+                                icons::DEBUG_PAUSE,
+                                "Pause",
+                                true,
+                                "console.pause",
+                            )
+                            .into_any_element()
+                        })
+                        .child(big_button(
+                            "console-over",
+                            icons::DEBUG_STEP_OVER,
+                            "Over",
+                            paused.is_some(),
+                            "console.stepOver",
+                        ))
+                        .child(big_button(
+                            "console-into",
+                            icons::DEBUG_STEP_INTO,
+                            "Into",
+                            paused.is_some(),
+                            "console.stepInto",
+                        ))
+                        .child(big_button(
+                            "console-out",
+                            icons::DEBUG_STEP_OUT,
+                            "Out",
+                            paused.is_some(),
+                            "console.stepOut",
+                        )),
+                );
+            let game = d
+                .game
+                .as_ref()
+                .filter(|g| !g.title.is_empty() || !g.serial.is_empty());
+            let card = div()
+                .mx(px(10.))
+                .mb(px(10.))
+                .p(px(10.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme::widget_border())
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(icon16(icons::GAME))
+                        .child(if game.is_some() {
+                            "Loaded game".to_owned()
+                        } else {
+                            d.system
+                                .as_ref()
+                                .map(|s| s.name.clone())
+                                .unwrap_or_default()
+                        }),
+                )
+                .child(match game {
+                    Some(g) => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(div().text_size(px(14.)).child(if g.title.is_empty() {
+                            g.serial.clone()
+                        } else {
+                            g.title.clone()
+                        }))
+                        .child(
+                            div().flex().gap(px(6.)).text_size(px(11.)).children(
+                                [g.serial.clone(), g.region.clone()]
+                                    .into_iter()
+                                    .filter(|t| !t.is_empty())
+                                    .map(|t| {
+                                        div()
+                                            .px(px(6.))
+                                            .rounded(px(8.))
+                                            .bg(theme::input_bg())
+                                            .child(t)
+                                    }),
+                            ),
+                        )
+                        .into_any_element(),
+                    None => div()
+                        .text_color(theme::description_foreground())
+                        .child("No game loaded.")
+                        .into_any_element(),
+                })
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::description_foreground())
+                        .child(format!("{hello} · {address}")),
+                );
+            div()
+                .flex()
+                .flex_col()
+                .child(status)
+                .child(card)
+                .into_any_element()
+        }
+    }
+}
+
+fn idle_view(error: Option<String>) -> AnyElement {
+    div()
+        .px(px(20.))
+        .py(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .when_some(error, |d, e| {
+            d.child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .line_height(relative(1.4))
+                    .text_color(rgb(0xf48771))
+                    .child(icon16(icons::ERROR).text_color(rgb(0xf48771)))
+                    .child(e),
+            )
+        })
+        .child(
+            div()
+                .line_height(relative(1.4))
+                .text_color(theme::description_foreground())
+                .child("Start an emulator from a launch configuration, or attach to one that is running."),
+        )
+        .child(parts::primary_button("console-start", "Start Emulator…").on_click(|_, window, cx| commands::execute("console.startConfiguration", window, cx)))
+        .child(secondary_button("console-attach", "Attach…").on_click(|_, window, cx| commands::execute("console.attach", window, cx)))
+        .into_any_element()
+}
+
+fn secondary_button(id: &'static str, label: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .flex()
+        .justify_center()
+        .py(px(4.))
+        .px(px(11.))
+        .rounded(px(2.))
+        .bg(theme::input_bg())
+        .hover(|s| s.bg(theme::dropdown_border()))
+        .child(label)
+}
+
+// ── Registers (`RegistersView`) ──────────────────────────────────────────────
+
+/// A register value as hex of its width (little-endian bytes, most significant first in the text).
+pub fn value_hex(value: &pb::Value, bits: u32) -> String {
+    let digits = (bits as usize).div_ceil(4).max(1);
+    // A value may come as its 64-bit number alone.
+    let hex: String = match (value.bytes.is_empty(), value.u64) {
+        (true, Some(n)) => format!("{n:x}"),
+        _ => value
+            .bytes
+            .iter()
+            .rev()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    let padded = format!("{hex:0>digits$}");
+    padded[padded.len() - digits..].to_owned()
+}
+
+fn render_registers(_: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(c) = target::console(cx).filter(|c| c.state == State::Connected) else {
+        return note("Start or attach to an emulator to see its registers.");
+    };
+    let Some(d) = c.description.as_ref() else {
+        return note("Reading the console…");
+    };
+    if c.paused.is_none() {
+        return note("Pause to see the registers.");
+    }
+    let mut list = div().flex().flex_col().pb(px(8.));
+    for cpu in &d.cpus {
+        let values = c.registers.get(&cpu.id);
+        let stopped = c.paused.as_ref().is_some_and(|p| p.cpu == cpu.id);
+        list = list.child(
+            div()
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .pl(px(12.))
+                .gap(px(6.))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(cpu.name.clone())
+                .when(stopped, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme::description_foreground())
+                            .child("stopped here"),
+                    )
+                }),
+        );
+        for group in &cpu.register_groups {
+            list = list.child(
+                div()
+                    .pl(px(20.))
+                    .pt(px(4.))
+                    .text_size(px(11.))
+                    .text_color(theme::description_foreground())
+                    .child(group.name.to_uppercase()),
+            );
+            let rows = group.registers.iter().map(|r| {
+                let text = values
+                    .and_then(|v| v.get(&r.id))
+                    .map(|v| value_hex(v, r.bits))
+                    .unwrap_or_default();
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .pl(px(20.))
+                    .pr(px(12.))
+                    .gap(px(12.))
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(12.))
+                    .hover(|s| s.bg(theme::list_hover()))
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .flex_none()
+                            .text_color(rgb(0x9cdcfe))
+                            .child(r.name.clone()),
+                    )
+                    .child(div().overflow_hidden().whitespace_nowrap().child(text))
+            });
+            list = list.children(rows);
+        }
+    }
+    list.into_any_element()
+}
+
+fn note(text: &'static str) -> AnyElement {
+    div()
+        .px(px(20.))
+        .py(px(6.))
+        .line_height(relative(1.4))
+        .text_color(theme::description_foreground())
+        .child(text)
+        .into_any_element()
+}
+
+// ── Breakpoints (`BreakpointsView`) ──────────────────────────────────────────
+
+fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(c) = target::console(cx).filter(|c| c.state == State::Connected) else {
+        return note("Start or attach to an emulator to set breakpoints.");
+    };
+    if c.breakpoints.is_empty() {
+        return note("No breakpoints. Add one with the + above.");
+    }
+    let rows = c.breakpoints.iter().map(|b| {
+        let id = b.id;
+        let enabled = b.enabled;
+        let kind = pb::BreakpointKind::try_from(b.kind)
+            .map(|k| {
+                k.as_str_name()
+                    .trim_start_matches("BREAKPOINT_KIND_")
+                    .to_lowercase()
+            })
+            .unwrap_or_default();
+        let address = b
+            .address
+            .as_ref()
+            .map(|a| format!("{}:{:08x}", a.space, a.address))
+            .unwrap_or_default();
+        let group: SharedString = format!("bp-{id}").into();
+        parts::list_row(SharedString::from(format!("breakpoint-{id}")), false, false)
+            .group(group.clone())
+            .pl(px(12.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("bp-toggle-{id}")))
+                    .size(px(16.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(theme::input_bg())
+                    .border_1()
+                    .border_color(theme::input_border())
+                    .when(enabled, |d| d.child(icon(icons::CHECK, px(14.))))
+                    .on_click(move |_, _, cx| target::set_breakpoint_enabled(id, !enabled, cx)),
+            )
+            .child(icon(icons::CIRCLE_FILLED, px(12.)).text_color(if enabled {
+                rgb(0xe51400)
+            } else {
+                rgb(0x848484)
+            }))
+            .child(
+                div()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(12.))
+                    .child(address),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::description_foreground())
+                    .child(format!("{} {kind}", b.cpu)),
+            )
+            .child(div().flex_1())
+            .when(b.hits > 0, |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme::description_foreground())
+                        .child(format!("{} hits", b.hits)),
+                )
+            })
+            .child(
+                parts::action_button(SharedString::from(format!("bp-remove-{id}")), icons::CLOSE)
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .on_click(move |_, _, cx| target::remove_breakpoint(id, cx)),
+            )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .children(rows.collect::<Vec<_>>())
+        .into_any_element()
+}
+
+// ── Commands ─────────────────────────────────────────────────────────────────
+
+fn show_run(cx: &mut App) {
+    workbench::update(cx, |wb, cx| wb.show_sidebar_container("run", cx));
+}
+
+/// Start Emulator…: the launch configurations to pick from (one starts at once).
+fn start_configuration(window: &mut Window, cx: &mut App) {
+    let configs = launch::configurations(cx);
+    match configs.len() {
+        0 => crate::platform::output::log(
+            cx,
+            "[warning] Add a launch configuration in Settings (Emulators: Launch Configurations).",
+        ),
+        1 => launch::start(configs[0].clone(), window, cx),
+        _ => {
+            let items = configs
+                .iter()
+                .enumerate()
+                .map(|(i, c)| quick_input::QuickPickItem {
+                    label: c.name.clone().into(),
+                    keys: None,
+                    keywords: vec![],
+                    run: commands::RunCommand::with_arg(
+                        "console.startConfigurationAt",
+                        i.to_string(),
+                    ),
+                })
+                .collect();
+            quick_input::show("Start which emulator?", items, window, cx);
+        }
+    }
+}
+
+pub fn activate(cx: &mut App) {
+    register_settings(cx);
+    contributions::register_view_container(
+        cx,
+        ViewContainer {
+            id: "run",
+            title: "Run and Debug",
+            icon: icons::DEBUG_ALT,
+            location: Location::Sidebar,
+            order: 3,
+        },
+    );
+    contributions::register_view(
+        cx,
+        View::new("console.target", "run", "Emulator", render_target)
+            .order(0)
+            .fit()
+            .dynamic_name(|cx| {
+                target::console(cx)
+                    .and_then(|c| {
+                        c.description
+                            .as_ref()?
+                            .system
+                            .as_ref()
+                            .map(|s| SharedString::from(s.name.clone()))
+                    })
+                    .unwrap_or_else(|| "Emulator".into())
+            })
+            .action(
+                "console.startConfiguration",
+                icons::DEBUG_START,
+                "Start Emulator…",
+            ),
+    );
+    contributions::register_view(
+        cx,
+        View::new("console.registers", "run", "Registers", render_registers).order(1),
+    );
+    contributions::register_view(
+        cx,
+        View::new(
+            "console.breakpoints",
+            "run",
+            "Breakpoints",
+            render_breakpoints,
+        )
+        .order(2)
+        .action("console.addBreakpoint", icons::ADD, "Add Breakpoint…"),
+    );
+    placeholder_panes::activate(cx);
+
+    let connected = |cx: &App| target::is_connected(cx);
+    let paused = |cx: &App| target::is_paused(cx);
+    let running = |cx: &App| target::is_connected(cx) && !target::is_paused(cx);
+    let list: Vec<(Command, &[&str], Option<MenuEntry>)> = vec![
+        (
+            Command::new(
+                "console.startConfiguration",
+                "Start Emulator…",
+                |window, cx| {
+                    show_run(cx);
+                    start_configuration(window, cx);
+                },
+            )
+            .category("Run"),
+            &[],
+            Some(
+                MenuEntry::new("run", "1_debug", 1., "console.startConfiguration")
+                    .title("Start Emulator…"),
+            ),
+        ),
+        (
+            Command::with_arg(
+                "console.startConfigurationAt",
+                "Start Launch Configuration",
+                |arg, window, cx| {
+                    let configs = launch::configurations(cx);
+                    if let Some(c) = arg
+                        .and_then(|a| a.parse::<usize>().ok())
+                        .and_then(|i| configs.get(i).cloned())
+                    {
+                        launch::start(c, window, cx);
+                    }
+                },
+            )
+            .hidden(),
+            &[],
+            None,
+        ),
+        (
+            Command::with_arg(
+                "console.attach",
+                "Attach to Emulator…",
+                |arg, window, cx| {
+                    show_run(cx);
+                    // An address given (a caller that knows it) attaches at once; else ask, defaulting to the setting.
+                    if let Some(address) = arg {
+                        target::attach(address.to_string(), cx);
+                        return;
+                    }
+                    let default = configuration::get_string(cx, "ps2Emulator.debugServer");
+                    quick_input::prompt(
+                        format!("host:port (Enter for {default})"),
+                        move |text, _, cx| {
+                            let address = if text.trim().is_empty() {
+                                default.to_string()
+                            } else {
+                                text.trim().to_owned()
+                            };
+                            target::attach(address, cx);
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .category("Run"),
+            &[],
+            Some(
+                MenuEntry::new("run", "1_debug", 2., "console.attach").title("Attach to Emulator…"),
+            ),
+        ),
+        (
+            Command::new(
+                "console.startOrContinue",
+                "Start or Continue",
+                |window, cx| {
+                    if target::is_paused(cx) {
+                        target::resume(cx);
+                    } else if !target::is_connected(cx) {
+                        commands::execute("console.startConfiguration", window, cx);
+                    }
+                },
+            )
+            .category("Run")
+            .hidden(),
+            &["f5"],
+            None,
+        ),
+        (
+            Command::new("console.stop", "Stop", |_, cx| target::shutdown(cx))
+                .category("Run")
+                .enabled(|cx| {
+                    target::console(cx)
+                        .is_some_and(|c| matches!(c.state, State::Connected | State::Launching))
+                }),
+            &["shift+f5"],
+            Some(MenuEntry::new("run", "1_debug", 3., "console.stop").title("Stop")),
+        ),
+        (
+            Command::new("console.pause", "Pause", |_, cx| target::pause(cx))
+                .category("Run")
+                .enabled(running),
+            &["f6"],
+            Some(MenuEntry::new("run", "2_execution", 1., "console.pause")),
+        ),
+        (
+            Command::new("console.resume", "Continue", |_, cx| target::resume(cx))
+                .category("Run")
+                .enabled(paused),
+            &[],
+            Some(MenuEntry::new("run", "2_execution", 2., "console.resume")),
+        ),
+        (
+            Command::new("console.stepOver", "Step Over", |_, cx| {
+                target::step(pb::StepKind::Over, cx)
+            })
+            .category("Run")
+            .enabled(paused),
+            &["f10"],
+            Some(MenuEntry::new("run", "2_execution", 3., "console.stepOver")),
+        ),
+        (
+            Command::new("console.stepInto", "Step Into", |_, cx| {
+                target::step(pb::StepKind::Into, cx)
+            })
+            .category("Run")
+            .enabled(paused),
+            &["f11"],
+            Some(MenuEntry::new("run", "2_execution", 4., "console.stepInto")),
+        ),
+        (
+            Command::new("console.stepOut", "Step Out", |_, cx| {
+                target::step(pb::StepKind::Out, cx)
+            })
+            .category("Run")
+            .enabled(paused),
+            &["shift+f11"],
+            Some(MenuEntry::new("run", "2_execution", 5., "console.stepOut")),
+        ),
+        (
+            Command::new("console.reset", "Reset the Console", |_, cx| {
+                target::reset(cx)
+            })
+            .category("Run")
+            .enabled(connected),
+            &[],
+            Some(MenuEntry::new("run", "2_execution", 9., "console.reset").title("Reset")),
+        ),
+        (
+            Command::new(
+                "console.addBreakpoint",
+                "Add Breakpoint…",
+                |window, cx| {
+                    let Some(cpu) = target::step_cpu(cx) else {
+                        return;
+                    };
+                    quick_input::prompt(
+                        format!("Address of an execute breakpoint on {cpu} (hex)"),
+                        move |text, _, cx| {
+                            let text = text
+                                .trim()
+                                .trim_start_matches("0x")
+                                .trim_start_matches("0X");
+                            match u64::from_str_radix(text, 16) {
+                                Ok(address) => target::add_breakpoint(cpu.clone(), address, cx),
+                                Err(_) => crate::platform::output::log(
+                                    cx,
+                                    format!("[warning] '{text}' is not a hex address"),
+                                ),
+                            }
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .category("Run")
+            .enabled(connected),
+            &[],
+            Some(
+                MenuEntry::new("run", "3_breakpoints", 1., "console.addBreakpoint")
+                    .title("New Breakpoint…"),
+            ),
+        ),
+        (
+            Command::new("console.showOutput", "Show Emulator Output", |_, cx| {
+                crate::base::storage::set("output.channel", target::OUTPUT_CHANNEL);
+                workbench::update(cx, |wb, cx| wb.show_panel_container("output", cx));
+            })
+            .category("Run"),
+            &[],
+            None,
+        ),
+    ];
+    for (command, keys, menu) in list {
+        let id = command.id.clone();
+        commands::register(cx, command);
+        // GPUI shows the last binding of an action, so the main key (listed first) is bound last.
+        for key in keys.iter().rev() {
+            keybindings::register(cx, key, &id);
+        }
+        if let Some(menu) = menu {
+            menus::register(cx, menu);
+        }
+    }
+    keybindings::register(cx, "ctrl+shift+d", "workbench.view.run");
+
+    // The status bar's left: the emulator and whether it runs, as the web build's.
+    contributions::register_status_item(
+        cx,
+        StatusItem {
+            id: "status.console",
+            alignment: Alignment::Left,
+            priority: 100,
+            text: Rc::new(|cx| {
+                let c = target::console(cx)?;
+                let name = c
+                    .hello
+                    .as_ref()
+                    .map(|h| h.emulator_name.clone())
+                    .unwrap_or_else(|| c.name.clone());
+                match c.state {
+                    State::Connected => Some(
+                        format!(
+                            "{name}: {}",
+                            if c.paused.is_some() {
+                                "Paused"
+                            } else {
+                                "Running"
+                            }
+                        )
+                        .into(),
+                    ),
+                    State::Launching => Some(format!("Starting {name}…").into()),
+                    _ => None,
+                }
+            }),
+            command: Some("workbench.view.run"),
+            tooltip: Some("Run and Debug"),
+        },
+    );
+
+    // Stop a launched emulator when Studio closes.
+    cx.on_app_quit(|cx| {
+        target::stop(cx);
+        async {}
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_register_values_as_hex_of_their_width() {
+        let v = pb::Value {
+            bytes: vec![0x78, 0x56, 0x34, 0x12],
+            u64: None,
+        };
+        assert_eq!(value_hex(&v, 32), "12345678");
+        assert_eq!(value_hex(&v, 16), "5678");
+        assert_eq!(
+            value_hex(
+                &pb::Value {
+                    bytes: vec![1],
+                    u64: None
+                },
+                64
+            ),
+            "0000000000000001"
+        );
+        let n = pb::Value {
+            bytes: vec![],
+            u64: Some(0xbfc0_0000),
+        };
+        assert_eq!(value_hex(&n, 32), "bfc00000");
+    }
+}

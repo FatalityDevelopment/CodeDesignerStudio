@@ -1,0 +1,311 @@
+//! Launch configurations (`consoleService.ts`'s `launchConfigurations` and `resolveConfig`): the user's
+//! `console.launchConfigurations`, else the PS2 pack's, with their placeholders filled from settings and the file
+//! dialog.
+
+use gpui_kit::{App, PathPromptOptions, Window};
+use serde_json::Value;
+
+use super::target::{self, Launch};
+use crate::platform::configuration;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaunchConfig {
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+}
+
+/// The PS2 pack (`packs/ps2/console.json`), whose launch configurations apply until the user writes their own.
+const PS2_PACK: &str = include_str!("../../../../packs/ps2/console.json");
+
+fn parse(list: &Value) -> Vec<LaunchConfig> {
+    list.as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|c| {
+                    Some(LaunchConfig {
+                        name: c.get("name")?.as_str()?.to_owned(),
+                        program: c.get("program")?.as_str()?.to_owned(),
+                        args: c
+                            .get("args")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        cwd: c.get("cwd").and_then(Value::as_str).map(str::to_owned),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn configurations(cx: &App) -> Vec<LaunchConfig> {
+    if configuration::is_modified(cx, "console.launchConfigurations") {
+        return parse(&configuration::get(cx, "console.launchConfigurations"));
+    }
+    let pack: Value = serde_json::from_str(PS2_PACK).unwrap_or_default();
+    parse(&pack["contributes"]["launchConfigurations"])
+}
+
+/// A setting as launch text: strings as they are, numbers and booleans written out, unset as empty.
+fn setting_text(cx: &App, key: &str) -> String {
+    match configuration::get(cx, key) {
+        Value::String(s) => s,
+        Value::Null => String::new(),
+        v => v.to_string(),
+    }
+}
+
+/// What resolving needs that it does not have: a file the user picks (`${pickFile:<title>}`).
+#[derive(Debug, PartialEq)]
+pub enum Resolve {
+    Done(Launch),
+    NeedsFile(String),
+    /// A placeholder this workbench cannot fill yet (the online servers' settings file).
+    Unsupported(String),
+}
+
+/// Fills a configuration's placeholders, as the web build's `resolveConfig`. `picked` holds files already chosen,
+/// by their dialog title. `setting` reads a setting as text, `flag` as a checkbox.
+pub fn resolve(
+    config: &LaunchConfig,
+    picked: &[(String, String)],
+    setting: &dyn Fn(&str) -> String,
+    flag: &dyn Fn(&str) -> bool,
+    workspace: &str,
+) -> Resolve {
+    let fill = |text: &str| -> Result<String, Resolve> {
+        let mut out = text.replace("${workspaceFolder}", workspace);
+        while let Some(start) = out.find("${config:") {
+            let Some(len) = out[start..].find('}') else {
+                break;
+            };
+            let key = out[start + 9..start + len].to_owned();
+            out.replace_range(start..start + len + 1, &setting(&key));
+        }
+        while let Some(start) = out.find("${pickFile:") {
+            let Some(len) = out[start..].find('}') else {
+                break;
+            };
+            let title = out[start + 11..start + len].to_owned();
+            match picked.iter().find(|(t, _)| *t == title) {
+                Some((_, path)) => out.replace_range(start..start + len + 1, path),
+                None => return Err(Resolve::NeedsFile(title)),
+            }
+        }
+        Ok(out)
+    };
+    let program = match fill(&config.program) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let mut args: Vec<String> = Vec::new();
+    for a in &config.args {
+        // ${configFlag:<setting>:<flag>}: the flag when the setting is on, else nothing.
+        if let Some(rest) = a
+            .strip_prefix("${configFlag:")
+            .and_then(|r| r.strip_suffix('}'))
+        {
+            if let Some((key, f)) = rest.split_once(':')
+                && flag(key)
+            {
+                args.push(f.to_owned());
+            }
+            continue;
+        }
+        // ${settingsFile:<section>[:<setting>]}: with the setting off, nothing (and the flag before it goes too).
+        if let Some(rest) = a
+            .strip_prefix("${settingsFile:")
+            .and_then(|r| r.strip_suffix('}'))
+        {
+            let (section, key) = rest
+                .split_once(':')
+                .map(|(s, k)| (s, Some(k)))
+                .unwrap_or((rest, None));
+            if key.is_some_and(|k| !flag(k)) {
+                if args.last().is_some_and(|l| l.starts_with("--")) {
+                    args.pop();
+                }
+                continue;
+            }
+            return Resolve::Unsupported(format!("the {section} settings file"));
+        }
+        let value = match fill(a) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        // An argument left empty by an unset setting is dropped, with its flag (a bare "--nvram").
+        if value.is_empty() {
+            if args.last().is_some_and(|l| l.starts_with("--")) {
+                args.pop();
+            }
+            continue;
+        }
+        args.push(value);
+    }
+    let cwd = match config.cwd.as_deref().map(fill).transpose() {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    Resolve::Done(Launch {
+        name: config.name.clone(),
+        program,
+        args,
+        cwd,
+    })
+}
+
+/// Resolves `config` (asking for the files it names) and launches it.
+pub fn start(config: LaunchConfig, window: &mut Window, cx: &mut App) {
+    start_with(config, Vec::new(), window, cx);
+}
+
+fn start_with(
+    config: LaunchConfig,
+    picked: Vec<(String, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let workspace = super::super::files::folder(cx)
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let result = {
+        let setting = |k: &str| setting_text(cx, k);
+        let flag = |k: &str| configuration::get_bool(cx, k);
+        resolve(&config, &picked, &setting, &flag, &workspace)
+    };
+    match result {
+        Resolve::Done(launch) => {
+            if launch.program.is_empty() {
+                crate::platform::output::log(
+                    cx,
+                    format!(
+                        "[error] \"{}\" has no program: set its path in Settings (Ps2Emulator: Path).",
+                        config.name
+                    ),
+                );
+                return;
+            }
+            target::launch(launch, cx);
+        }
+        Resolve::Unsupported(what) => crate::platform::output::log(
+            cx,
+            format!(
+                "[error] \"{}\" needs {what}, which the native workbench cannot write yet; turn Ps2Emulator: Online off.",
+                config.name
+            ),
+        ),
+        Resolve::NeedsFile(title) => {
+            let answer = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(title.clone().into()),
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    let Ok(Ok(Some(paths))) = answer.await else {
+                        return;
+                    };
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    let mut picked = picked;
+                    picked.push((title, path.display().to_string()));
+                    let _ = cx.update(|window, cx| start_with(config, picked, window, cx));
+                })
+                .detach();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(args: &[&str]) -> LaunchConfig {
+        LaunchConfig {
+            name: "Ps2Emulator".into(),
+            program: "${config:ps2Emulator.path}".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: None,
+        }
+    }
+
+    fn settings(key: &str) -> String {
+        match key {
+            "ps2Emulator.path" => "C:\\ps2.exe".into(),
+            "ps2Emulator.bios" => "bios.bin".into(),
+            _ => String::new(),
+        }
+    }
+
+    #[test]
+    fn fills_settings_and_drops_empty_flags() {
+        let c = config(&[
+            "bios",
+            "${config:ps2Emulator.bios}",
+            "--nvram",
+            "${config:ps2Emulator.nvram}",
+            "${configFlag:ps2Emulator.fastBoot:--fast-boot}",
+            "--port-file",
+            "${portFile}",
+        ]);
+        let r = resolve(&c, &[], &settings, &|k| k == "ps2Emulator.fastBoot", "");
+        let Resolve::Done(launch) = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(launch.program, "C:\\ps2.exe");
+        assert_eq!(
+            launch.args,
+            [
+                "bios",
+                "bios.bin",
+                "--fast-boot",
+                "--port-file",
+                "${portFile}"
+            ]
+        );
+    }
+
+    #[test]
+    fn asks_for_picked_files_and_skips_settings_files_when_off() {
+        let c = config(&[
+            "--online-settings",
+            "${settingsFile:ps2Online:ps2Emulator.online}",
+            "--disc",
+            "${pickFile:Choose a game disc}",
+        ]);
+        assert_eq!(
+            resolve(&c, &[], &settings, &|_| false, ""),
+            Resolve::NeedsFile("Choose a game disc".into())
+        );
+        let picked = [("Choose a game disc".to_owned(), "game.iso".to_owned())];
+        let Resolve::Done(launch) = resolve(&c, &picked, &settings, &|_| false, "") else {
+            panic!()
+        };
+        assert_eq!(launch.args, ["--disc", "game.iso"]);
+        assert!(matches!(
+            resolve(&c, &picked, &settings, &|_| true, ""),
+            Resolve::Unsupported(_)
+        ));
+    }
+
+    #[test]
+    fn reads_the_ps2_packs_configurations() {
+        let pack: Value = serde_json::from_str(PS2_PACK).unwrap();
+        let configs = parse(&pack["contributes"]["launchConfigurations"]);
+        assert!(configs.len() >= 2);
+        assert!(
+            configs
+                .iter()
+                .all(|c| c.args.iter().any(|a| a == "${portFile}"))
+        );
+    }
+}
