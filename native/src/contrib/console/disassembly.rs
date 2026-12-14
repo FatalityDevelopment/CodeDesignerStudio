@@ -28,6 +28,8 @@ use gpui_kit::{
 
 use super::{
     cdp::pb,
+    label_sets,
+    labels::{self, label_address, label_text},
     target::{self, State},
 };
 use crate::{
@@ -39,6 +41,23 @@ use crate::{
 };
 
 pub const DISASSEMBLY: &str = "console.disassembly";
+
+/// Where Disassembly should show next (a label's Go to): CPU, address, a serial.
+#[derive(Default)]
+struct Request(Option<(String, u64, u64)>);
+impl gpui_kit::Global for Request {}
+
+/// Opens Disassembly on `cpu` at `address`.
+pub fn show(cpu: &str, address: u64, window: &mut Window, cx: &mut App) {
+    let r = cx.default_global::<Request>();
+    let serial = r.0.as_ref().map(|x| x.2 + 1).unwrap_or(1);
+    r.0 = Some((cpu.to_owned(), address, serial));
+    crate::platform::commands::execute("console.openDisassembly", window, cx);
+}
+
+/// How far past a label an address in a hint is still named by it ("sceCdRead+0x14"): data addresses further on
+/// belong to something else more often than not.
+const HINT_LABEL_REACH: u64 = 0x100;
 const ROW: f32 = 20.;
 /// The listing's font size and one character's width in it (Consolas advances 0.55 em).
 const FONT: f32 = 12.5;
@@ -49,12 +68,12 @@ const STRIP_ROWS: u64 = 3;
 
 // ── Colours (`console.css`) ─────────────────────────────────────────────────
 
-fn c(hex: u32) -> Rgba {
+pub(super) fn c(hex: u32) -> Rgba {
     rgb(hex)
 }
 
 /// `.cd-toolbar`'s background: the editor background with 12% white.
-fn toolbar_bg() -> Rgba {
+pub(super) fn toolbar_bg() -> Rgba {
     c(0x3a3a3a)
 }
 
@@ -64,11 +83,11 @@ fn strip_bg() -> Rgba {
 }
 
 /// `--vscode-editorWidget-background`: the register dock and debug tools.
-fn widget_bg() -> Rgba {
+pub(super) fn widget_bg() -> Rgba {
     c(0x252526)
 }
 
-fn panel_border() -> Rgba {
+pub(super) fn panel_border() -> Rgba {
     c(0x3e3e42)
 }
 
@@ -362,6 +381,7 @@ pub struct Disassembly {
     threads: Vec<pb::Thread>,
     frames: Vec<pb::StackFrame>,
     tools_loaded: u64,
+    seen_request: u64,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     root_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     logo: Arc<Image>,
@@ -422,6 +442,7 @@ impl Disassembly {
             threads: Vec::new(),
             frames: Vec::new(),
             tools_loaded: u64::MAX,
+            seen_request: 0,
             bounds: Rc::new(Cell::new(None)),
             root_bounds: Rc::new(Cell::new(None)),
             logo: Arc::new(Image::from_bytes(
@@ -653,6 +674,11 @@ impl Disassembly {
                 }
             }
             "backspace" if plain => self.back(cx),
+            "n" if plain && self.selected.is_some() => {
+                if let Some(address) = self.selected {
+                    window.defer(cx, move |window, cx| edit_label(address, window, cx));
+                }
+            }
             "left" if ks.modifiers.alt => self.back(cx),
             "g" if ks.modifiers.control => self.open_panel(Panel::GoTo, window, cx),
             "escape" if self.panel.is_some() => self.panel = None,
@@ -779,10 +805,59 @@ impl Focusable for Disassembly {
     }
 }
 
+/// What labels say about one row of the listing.
+struct RowLabels {
+    name: Option<String>,
+    tip: Option<String>,
+    target_name: Option<String>,
+    comment: String,
+    tokens: Vec<(String, Rgba)>,
+}
+
+/// Names an address (your label, in the set labels go in), or removes your name for it (Add / Rename Label, N).
+fn edit_label(address: u64, window: &mut Window, cx: &mut App) {
+    // Kept where the label index keys it (an address's mirrors share its label).
+    let address = target::description(cx)
+        .map(|d| label_address(d, label_sets::EE_SPACE, address))
+        .unwrap_or(address);
+    let own = label_sets::user_label_at(cx, label_sets::EE_SPACE, address);
+    let shown = labels::labels(cx)
+        .and_then(|l| l.at(label_sets::EE_SPACE, address))
+        .map(|l| l.label.name.clone());
+    let title = format!(
+        "{} at 0x{address:08X}{}",
+        if own.is_some() {
+            "Rename your label"
+        } else {
+            "Add a label"
+        },
+        match (&own, shown) {
+            (None, Some(name)) => format!(" (shown now: {name})"),
+            _ => String::new(),
+        }
+    );
+    let placeholder = if own.is_some() {
+        format!("{title}: new name, or empty to remove your label")
+    } else {
+        format!("{title}: name")
+    };
+    crate::workbench::quick_input::prompt_with(
+        placeholder,
+        own.map(|e| e.name).unwrap_or_default(),
+        move |name, _, cx| {
+            if let Err(e) = label_sets::set_user_label(cx, label_sets::EE_SPACE, address, &name) {
+                crate::platform::output::log(cx, e);
+            }
+        },
+        window,
+        cx,
+    );
+}
+
 // ── Pieces ──────────────────────────────────────────────────────────────────
 
 /// A Code Designer tool button (`.cd-tool`).
-fn tool(
+pub(super) fn tool(
     id: impl Into<ElementId>,
     glyph: Option<Glyph>,
     label: impl Into<SharedString>,
@@ -818,7 +893,7 @@ fn tool(
 }
 
 /// A tool that opens a menu (the CPU and Hints selects): gpui-component's button, dressed as `.cd-tool`.
-fn tool_button(
+pub(super) fn tool_button(
     id: &'static str,
     label: impl Into<SharedString>,
 ) -> gpui_kit::component::button::Button {
@@ -913,13 +988,32 @@ impl Render for Disassembly {
                 .child("No emulator is connected. Start one from Run and Debug.")
                 .into_any_element();
         };
-        let Some(cpu) = self.cpu(cx) else {
+        if self.cpu(cx).is_none() {
             return div()
                 .size_full()
                 .p(px(20.))
                 .child("This emulator describes no CPU to disassemble.")
                 .into_any_element();
+        }
+        // A label's Go to: its CPU, at its address.
+        if let Some((cpu_id, address, serial)) =
+            cx.try_global::<Request>().and_then(|r| r.0.clone())
+            && serial != self.seen_request
+        {
+            self.seen_request = serial;
+            if d.cpus.iter().any(|c| c.id == cpu_id) && self.cpu.as_deref() != Some(&cpu_id) {
+                self.cpu = Some(cpu_id);
+                self.lines.clear();
+                self.history.clear();
+                self.reg_group = None;
+            }
+            self.go_to(address, cx);
+            self.selected = Some(address);
+        }
+        let Some(cpu) = self.cpu(cx) else {
+            return div().into_any_element();
         };
+        label_sets::follow_game(cx);
         let digits = Self::digits(&cpu);
         let paused = target::console(cx).and_then(|c| c.paused.clone());
 
@@ -1173,12 +1267,7 @@ impl Disassembly {
                         Tooltip::new("Label Manager: your label sets, structures and live values")
                             .build(w, cx)
                     })
-                    .on_click(|_, _, cx| {
-                        crate::platform::output::log(
-                            cx,
-                            "The Label Manager has not moved to the native workbench yet.",
-                        )
-                    }),
+                    .on_click(|_, window, cx| super::label_manager::show(None, window, cx)),
             )
             .child(
                 tool("disasm-search", Some(icons::SEARCH), "Search", false, true)
@@ -1352,10 +1441,87 @@ impl Disassembly {
         let paused = pc.is_some();
         let can_run_to = paused && has_capability(cx, "execution.run-to", Some(&cpu.id));
         let rows: Vec<pb::Instruction> = self.lines.iter().take(self.rows).cloned().collect();
+        // What labels say about each row: its name, a branch target's name, a function's signature, and the
+        // addresses in its hint by name.
+        let desc = target::description(cx).cloned();
+        let code_space = cpu.code_space.clone();
+        let key = |a: u64| {
+            desc.as_ref()
+                .map(|d| label_address(d, &code_space, a))
+                .unwrap_or(a)
+        };
+        let named: Vec<RowLabels> = rows
+            .iter()
+            .map(|line| {
+                let index = labels::labels(cx);
+                let label = index.and_then(|l| l.at(&code_space, key(line.address)));
+                let target_name = line.target.and_then(|t| {
+                    index
+                        .and_then(|l| l.near(&code_space, key(t), 0x1000))
+                        .map(|(l, o)| label_text(l, o))
+                });
+                let own = label_sets::entry_at(cx, &code_space, key(line.address));
+                let signature = own
+                    .as_ref()
+                    .filter(|(e, _)| e.type_name() == "Function")
+                    .map(|(e, _)| label_sets::signature_of(e))
+                    .unwrap_or_default();
+                let hint = if line.hint.is_empty() {
+                    target_name
+                        .as_ref()
+                        .map(|n| format!("→ {n}"))
+                        .unwrap_or_default()
+                } else {
+                    line.hint.clone()
+                };
+                let comment = [signature.clone(), hint]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                // Addresses in the comment shown by the label that names them (small values are left as numbers).
+                let tokens = comment_tokens(&comment, &is_address)
+                    .into_iter()
+                    .map(|(t, colour)| {
+                        let value = (colour == c(0xd4d4d4) && t.len() >= 8)
+                            .then(|| u64::from_str_radix(&t[t.len() - 8..], 16).ok())
+                            .flatten()
+                            .filter(|v| *v >= 0x10000);
+                        match value.and_then(|v| {
+                            index.and_then(|l| l.near(&code_space, key(v), HINT_LABEL_REACH))
+                        }) {
+                            Some((l, o)) => (label_text(l, o), c(0x4ec9b0)),
+                            None => (t, colour),
+                        }
+                    })
+                    .collect();
+                RowLabels {
+                    name: label.map(|l| l.label.name.clone()),
+                    tip: label.map(|l| {
+                        [
+                            l.label.name.clone(),
+                            own.as_ref()
+                                .and_then(|(e, _)| e.comment.clone())
+                                .unwrap_or_default(),
+                            signature,
+                            l.source.clone(),
+                        ]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                    }),
+                    target_name,
+                    comment,
+                    tokens,
+                }
+            })
+            .collect();
+        let can_label = cpu.code_space == label_sets::EE_SPACE;
         let selected = self.selected;
         let big_endian = cpu.big_endian;
         let mut out = Vec::with_capacity(rows.len());
-        for line in rows {
+        for (line, named) in rows.into_iter().zip(named) {
             let address = line.address;
             let size = line.bytes.len().max(1) as u64;
             let current = pc == Some(address);
@@ -1402,19 +1568,17 @@ impl Disassembly {
             let line_text = format!(
                 "{address:0digits$X}  {}{}",
                 line.text,
-                if line.hint.is_empty() {
+                if named.comment.is_empty() {
                     String::new()
                 } else {
-                    format!("  ; {}", line.hint)
+                    format!("  ; {}", named.comment)
                 }
             );
+            let has_label = named.name.is_some();
             let operands = operand_tokens(&line.operands);
             let branch = flow == pb::InstructionFlow::Branch && target_address.is_some();
-            let comment = if line.hint.is_empty() {
-                Vec::new()
-            } else {
-                comment_tokens(&line.hint, &is_address)
-            };
+            let comment = named.tokens;
+            let comment_tip = named.comment.clone();
             let weak = cx.entity().downgrade();
             let gutter_group: SharedString = format!("cd-gutter-{address:x}").into();
             let row = div()
@@ -1496,10 +1660,16 @@ impl Disassembly {
                 )
                 .child(
                     div()
+                        .id(SharedString::from(format!("cd-label-{address:x}")))
                         .w(px(24. * CH))
                         .min_w_0()
                         .flex_shrink_1()
-                        .text_color(c(0x4ec9b0)),
+                        .overflow_hidden()
+                        .text_color(c(0x4ec9b0))
+                        .when_some(named.name.clone(), |d, name| d.child(name))
+                        .when_some(named.tip.clone(), |d, tip| {
+                            d.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        }),
                 )
                 .child(
                     div()
@@ -1533,6 +1703,14 @@ impl Disassembly {
                                             "cd-target-{address:x}-{i}"
                                         )))
                                         .text_color(c(0xd7ba7d))
+                                        .tooltip({
+                                            let tip = named
+                                                .target_name
+                                                .clone()
+                                                .map(|n| format!("Go to {n}"))
+                                                .unwrap_or_else(|| "Go to target".into());
+                                            move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                                        })
                                         .cursor_pointer()
                                         .hover(|s| s.underline())
                                         .child(text)
@@ -1553,15 +1731,23 @@ impl Disassembly {
                             )))
                         }),
                 )
-                .child(div().flex_1().min_w_0().flex().overflow_hidden().when(
-                    !comment.is_empty(),
-                    |d| {
-                        d.child(div().text_color(c(0x737980)).child(";\u{a0}"))
-                            .children(comment.into_iter().map(|(t, colour)| {
-                                div().text_color(colour).child(t.replace(' ', "\u{a0}"))
-                            }))
-                    },
-                ))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("cd-comment-{address:x}")))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .overflow_hidden()
+                        .when(!comment_tip.is_empty(), |d| {
+                            d.tooltip(move |w, cx| Tooltip::new(comment_tip.clone()).build(w, cx))
+                        })
+                        .when(!comment.is_empty(), |d| {
+                            d.child(div().text_color(c(0x737980)).child(";\u{a0}"))
+                                .children(comment.into_iter().map(|(t, colour)| {
+                                    div().text_color(colour).child(t.replace(' ', "\u{a0}"))
+                                }))
+                        }),
+                )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.selected = Some(address);
                     this.focus.focus(window, cx);
@@ -1605,6 +1791,18 @@ impl Disassembly {
                             }),
                     )
                     .item(
+                        PopupMenuItem::new(if has_label {
+                            "Rename Label…"
+                        } else {
+                            "Add Label…"
+                        })
+                        .disabled(!can_label)
+                        .on_click(move |_, window, cx| edit_label(address, window, cx)),
+                    )
+                    .item(PopupMenuItem::new("Add to Label Manager…").on_click(
+                        move |_, window, cx| super::label_manager::show(Some(address), window, cx),
+                    ))
+                    .item(
                         PopupMenuItem::new("Show in Memory").on_click(move |_, window, cx| {
                             super::memory::show(space.clone(), address, window, cx)
                         }),
@@ -1640,9 +1838,18 @@ impl Disassembly {
             .min_h_0()
             .overflow_hidden()
             .child(
-                canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |b, window, _| {
+                        // A new height fits a different number of rows: draw again with them.
+                        if bounds.get().map(|old| old.size.height) != Some(b.size.height) {
+                            window.refresh();
+                        }
+                        bounds.set(Some(b))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
             .children(out)
     }

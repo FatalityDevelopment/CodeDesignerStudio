@@ -40,12 +40,18 @@ The same split as `web/src`:
   target goes there; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
 - Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
   bytes highlighted; Live refreshes while running.
+- Labels: the emulator's symbols and your label sets name addresses in Disassembly (higher layers win: yours
+  over the game's over the OS's), branch targets and hint addresses by name, a function's signature beside it;
+  N (or right-click) adds or renames your label. The Label Manager (the Labels tool) lists the game's sets as
+  Code Designer keeps them (members under their pointers and structs, live values, Live to poll), with the form
+  to add and edit labels, New Set, Rename, Delete, and Import / Export of Code Designer's label-set JSON. With no
+  console workspace yet, sets are kept in the state file.
 - Game: the emulator's screens streamed (Media.Frames), opened when an emulator connects; played with the
   keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
   bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
   frame.
 
-The memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
+Live members in the listing, data formats, search, the memory map, modules, cheats, packs, chat and the rest of `web/src/contrib` have not moved
 over yet.
 
 For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for

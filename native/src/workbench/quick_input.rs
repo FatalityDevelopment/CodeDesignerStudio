@@ -74,8 +74,23 @@ pub fn prompt(
     window: &mut Window,
     cx: &mut App,
 ) {
+    prompt_with(placeholder, "", on_submit, window, cx)
+}
+
+/// Asks for a line of text starting from `value` (a name to rename).
+pub fn prompt_with(
+    placeholder: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    on_submit: impl Fn(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let placeholder: SharedString = placeholder.into();
+    let value: SharedString = value.into();
     let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
+    if !value.is_empty() {
+        state.update(cx, |s, cx| s.set_value(value, window, cx));
+    }
     let on_submit = Rc::new(on_submit);
     let subscription =
         window.subscribe(&state, cx, move |state, event: &InputEvent, window, cx| {

@@ -463,7 +463,9 @@ fn on_event(event: pb::Event, cx: &mut App) {
             });
             refresh_registers(cx);
             refresh_breakpoints(cx);
+            super::labels::refresh_symbols(cx);
         }
+        Some(Kind::Module(_)) => super::labels::refresh_symbols(cx),
         Some(Kind::Resumed(_)) => update(cx, |c| c.paused = None),
         Some(Kind::DescriptionChanged(_)) => refresh_description(cx),
         Some(Kind::Console(out)) => {
@@ -495,6 +497,8 @@ pub fn refresh_description(cx: &mut App) {
         |d, cx| {
             update(cx, |c| c.description = Some(d));
             refresh_registers(cx);
+            super::label_sets::follow_game(cx);
+            super::labels::refresh_symbols(cx);
         },
     );
 }
