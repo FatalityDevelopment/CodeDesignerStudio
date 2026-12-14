@@ -672,6 +672,8 @@ pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
     });
 }
 
+pub use launch::emulator_mcp_servers;
+
 /// Opens Disassembly on a CPU at an address (the chat's ui_open).
 pub fn show_disassembly(cpu: &str, address: u64, window: &mut Window, cx: &mut App) {
     disassembly::show(cpu, address, window, cx)

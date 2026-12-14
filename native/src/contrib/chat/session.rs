@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::transcript::{Answer, ChatItem, Transcript};
 
 /// What a message is sent with: the chat's settings when it was sent.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub cwd: Option<PathBuf>,
     /// A model alias or name; "default" leaves it to Claude Code.
@@ -31,6 +31,28 @@ pub struct Options {
     pub claude_path: Option<PathBuf>,
     /// The MCP servers Code Designer adds itself (the studio server), as Claude Code's --mcp-config takes them.
     pub mcp_config: Option<String>,
+    /// Tools Claude may not use (servers switched off: mcp__<name>).
+    pub disallowed: Vec<String>,
+    /// How Claude Code signs in (Accounts): an error says why it cannot.
+    pub auth: Result<super::accounts::Auth, String>,
+    /// The account the conversation belongs to (chat.claude.account), saved with the chat.
+    pub account: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            cwd: None,
+            model: String::new(),
+            effort: String::new(),
+            permission_mode: String::new(),
+            claude_path: None,
+            mcp_config: None,
+            disallowed: Vec::new(),
+            auth: Ok(super::accounts::Auth::Subscription(None)),
+            account: "subscription".into(),
+        }
+    }
 }
 
 /// The command-line arguments for a chat's Claude Code process.
@@ -59,6 +81,10 @@ pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
     }
     if !options.effort.is_empty() && options.effort != "default" {
         args.extend(["--effort".into(), options.effort.clone()]);
+    }
+    if !options.disallowed.is_empty() {
+        args.push("--disallowedTools".into());
+        args.extend(options.disallowed.iter().cloned());
     }
     if let Some(config) = &options.mcp_config {
         args.extend(["--mcp-config".into(), config.clone()]);
@@ -332,6 +358,27 @@ impl ChatSession {
             .filter(|p| p.is_dir())
             .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
+        let auth = match &options.auth {
+            Ok(a) => a.clone(),
+            Err(e) => {
+                self.notice(true, e.clone(), cx);
+                return false;
+            }
+        };
+        // Claude Code keeps a conversation in its configuration folder: on another account it starts afresh.
+        let account = Value::String(options.account.clone());
+        if self.transcript.session_id.is_some()
+            && !self.account.is_null()
+            && self.account != account
+        {
+            self.transcript.session_id = None;
+            self.notice(
+                false,
+                "This chat now runs on another account: Claude starts a new conversation and does not see the messages above.",
+                cx,
+            );
+        }
+        self.account = account;
         let mut command = Command::new(&path);
         command
             .args(claude_args(options, self.transcript.session_id.as_deref()))
@@ -343,6 +390,15 @@ impl ChatSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        match auth {
+            super::accounts::Auth::ApiKey(key) => {
+                command.env("ANTHROPIC_API_KEY", key);
+            }
+            super::accounts::Auth::Subscription(Some(dir)) => {
+                command.env("CLAUDE_CONFIG_DIR", dir);
+            }
+            super::accounts::Auth::Subscription(None) => {}
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

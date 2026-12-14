@@ -45,6 +45,56 @@ fn parse(list: &Value) -> Vec<LaunchConfig> {
         .unwrap_or_default()
 }
 
+/// The emulators' MCP servers (the pack's `mcp`): name, command, arguments and what it is for, for each emulator
+/// whose path is set. It attaches to the emulator Studio is connected to, else to the address its setting names.
+pub fn emulator_mcp_servers(cx: &App) -> Vec<(String, String, Vec<String>, String)> {
+    let pack: Value = serde_json::from_str(PS2_PACK).unwrap_or_default();
+    let connected = super::target::console(cx)
+        .filter(|c| c.state == super::target::State::Connected)
+        .and_then(|c| Some((c.address.clone()?, c.hello.as_ref()?.emulator_name.clone())));
+    let mut out = Vec::new();
+    for e in pack["emulators"].as_array().into_iter().flatten() {
+        let (Some(id), Some(mcp), Some(setting)) =
+            (e["id"].as_str(), e.get("mcp"), e["pathSetting"].as_str())
+        else {
+            continue;
+        };
+        let command = setting_text(cx, setting);
+        if command.is_empty() {
+            continue;
+        }
+        let address = match &connected {
+            Some((address, hello)) if mcp["hello"].as_str() == Some(hello.as_str()) => {
+                address.clone()
+            }
+            _ => {
+                let template = mcp["debugServer"].as_str().unwrap_or_default();
+                match template
+                    .strip_prefix("${config:")
+                    .and_then(|k| k.strip_suffix('}'))
+                {
+                    Some(key) => setting_text(cx, key),
+                    None => template.to_owned(),
+                }
+            }
+        };
+        let args = mcp["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|a| a.replace("${debugServer}", &address))
+            .collect();
+        out.push((
+            id.to_owned(),
+            command,
+            args,
+            mcp["description"].as_str().unwrap_or_default().to_owned(),
+        ));
+    }
+    out
+}
+
 pub fn configurations(cx: &App) -> Vec<LaunchConfig> {
     if configuration::is_modified(cx, "console.launchConfigurations") {
         return parse(&configuration::get(cx, "console.launchConfigurations"));

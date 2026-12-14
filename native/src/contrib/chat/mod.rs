@@ -3,7 +3,9 @@
 //! input and result, approvals it asks for are answered in the chat (Allow, Always Allow, Deny; questions and plans
 //! get their own cards), and the input picks the model, effort and what Claude may do without asking.
 
+mod accounts;
 mod display;
+mod mcp;
 mod session;
 pub mod studio;
 mod transcript;
@@ -106,26 +108,52 @@ fn options(cx: &App) -> Options {
         effort: configuration::get_string(cx, "chat.claude.effort").to_string(),
         permission_mode: configuration::get_string(cx, "chat.claude.permissionMode").to_string(),
         claude_path: (!path.is_empty()).then(|| path.to_string().into()),
-        mcp_config: studio_config(cx),
+        mcp_config: app_servers(cx),
+        disallowed: disabled_servers(cx)
+            .into_iter()
+            .filter(|n| n != "studio")
+            .map(|n| format!("mcp__{n}"))
+            .collect(),
+        auth: accounts::chat_auth(cx),
+        account: configuration::get_string(cx, "chat.claude.account").to_string(),
     }
 }
 
-/// The studio MCP server for Claude Code: this executable in its MCP mode, told where the app listens. Left out
-/// when the user switched it off (chat.disabledMcpServers, as the web build's MCP Servers page sets it).
-fn studio_config(cx: &App) -> Option<String> {
-    let off = configuration::get(cx, "chat.disabledMcpServers")
+fn disabled_servers(cx: &App) -> Vec<String> {
+    configuration::get(cx, "chat.disabledMcpServers")
         .as_array()
-        .is_some_and(|a| a.iter().any(|s| s.as_str() == Some("studio")));
-    let server = ui_control::server(cx).filter(|_| !off)?;
-    let exe = std::env::current_exe().ok()?;
-    Some(
-        json!({ "mcpServers": { "studio": {
-            "command": exe.to_string_lossy(),
-            "args": ["--mcp-studio", "--port", server.port.to_string()],
-            "env": { "CDS_STUDIO_TOKEN": server.token },
-        } } })
-        .to_string(),
-    )
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The MCP servers Code Designer adds to every chat, as Claude Code's --mcp-config takes them: studio (this
+/// executable in its MCP mode, told where the app listens) and each emulator's debugger whose path is set. Servers
+/// the user switched off (chat.disabledMcpServers, MCP Servers' In chat) are not started at all.
+fn app_servers(cx: &App) -> Option<String> {
+    let off = disabled_servers(cx);
+    let mut servers = serde_json::Map::new();
+    if let (Some(server), Ok(exe)) = (ui_control::server(cx), std::env::current_exe())
+        && !off.iter().any(|n| n == "studio")
+    {
+        servers.insert(
+            "studio".into(),
+            json!({
+                "command": exe.to_string_lossy(),
+                "args": ["--mcp-studio", "--port", server.port.to_string()],
+                "env": { "CDS_STUDIO_TOKEN": server.token },
+            }),
+        );
+    }
+    for (name, command, args, _) in crate::contrib::console::emulator_mcp_servers(cx) {
+        if !off.contains(&name) {
+            servers.insert(name, json!({ "command": command, "args": args }));
+        }
+    }
+    (!servers.is_empty()).then(|| json!({ "mcpServers": servers }).to_string())
 }
 
 pub struct ChatView {
@@ -1276,6 +1304,14 @@ fn register_settings(cx: &mut App) {
             order: 45,
             settings: vec![
                 s(
+                    "chat.claude.account",
+                    Kind::String,
+                    json!("subscription"),
+                    "Which account the chat uses: \"subscription\" (Claude Code's own sign-in), \"claude:<id>\" (a Claude account added in Accounts, each with its own sign-in) or \"apiKey\" (the Anthropic API key, billed per token). Pick and manage them in Accounts.",
+                )
+                .order(1)
+                .common(),
+                s(
                     "chat.claude.model",
                     Kind::String,
                     json!("default"),
@@ -1348,13 +1384,54 @@ pub fn activate(cx: &mut App) {
                 "workbench.action.chat.history",
                 icons::HISTORY,
                 "Show Chats...",
-            ),
+            )
+            .action("workbench.mcp.listServer", icons::PLUG, "MCP Servers")
+            .action("workbench.action.openAccounts", icons::ACCOUNT, "Accounts"),
     );
+    contributions::register_editor_type(cx, accounts::ACCOUNTS, |_, window, cx| {
+        let view = cx.new(|cx| accounts::AccountsEditor::new(window, cx));
+        contributions::EditorInstance::new(view)
+    });
+    contributions::register_editor_type(cx, mcp::MCP, |_, window, cx| {
+        let view = cx.new(|cx| mcp::McpEditor::new(window, cx));
+        contributions::EditorInstance::new(view)
+    });
     let busy = |cx: &App| {
         cx.try_global::<Chat>()
             .is_some_and(|c| c.session.read(cx).busy)
     };
+    let open_screen =
+        |type_id: &'static str, title: &'static str, glyph, window: &mut Window, cx: &mut App| {
+            let input = contributions::EditorInput {
+                type_id,
+                resource: type_id.into(),
+                title: title.into(),
+                icon: glyph,
+                description: None,
+            };
+            crate::workbench::editors::open_editor(input, true, window, cx);
+        };
     let entries: Vec<(Command, &[&str])> = vec![
+        (
+            Command::new(
+                "workbench.action.openAccounts",
+                "Accounts",
+                move |window, cx| {
+                    open_screen(accounts::ACCOUNTS, "Accounts", icons::ACCOUNT, window, cx)
+                },
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
+            Command::new(
+                "workbench.mcp.listServer",
+                "MCP Servers",
+                move |window, cx| open_screen(mcp::MCP, "MCP Servers", icons::PLUG, window, cx),
+            )
+            .category("Chat"),
+            &[],
+        ),
         (
             Command::new("workbench.action.chat.open", "Open Chat", |window, cx| {
                 let open = workbench::read(cx, |wb, _| {
