@@ -67,7 +67,7 @@ The same split as `web/src`:
   Chats are saved where the web build saves them and continue with --resume (Show Chats..., New Chat).
   Every chat gets Code Designer's own MCP server, studio, built into this executable (`--mcp-studio`, which
   Claude Code starts; it reaches the app over loopback with a per-run token): ui_state, ui_screenshot (the window
-  as a picture), ui_click / ui_type / ui_key / ui_scroll at the screenshot's positions, ui_commands and
+  as a picture), ui_click (with Shift, Ctrl or Alt) / ui_type / ui_key / ui_scroll at the screenshot's positions, ui_commands and
   ui_run_command, ui_open (files, Disassembly or Memory at an address), ui_close, ui_wait, ui_hover, ui_drag, ui_window,
   ui_read_output, ui_dialog_answer (Windows' own file and question dialogs, answered ahead), and device_list /
   device_storage / device_expansion. What Claude does is written to the Output's Claude channel.
@@ -79,6 +79,12 @@ The same split as `web/src`:
 - MCP Servers: Code Designer's own servers (studio, and the emulator's debugger once its path is set), then Claude
   Code's (User, and the open folder's), each checked by connecting to it, with its tools, an In chat switch, and a
   form to add a local command or a URL (through `claude mcp add-json`) or remove one.
+- Controller (Run > Controller, or the Emulator view's controller button): the pack's controller picture, live.
+  Click to press a button (Shift-click holds it), drag the sticks, and the keys bound in Console Setup work while it
+  has the focus; what is sent lights up, and what the game reads is outlined once its pad word is known. The Joker
+  builder beside it: a combination (clicked in Build Joker, or Capture), the pad word found live (Snapshots before
+  and while the combination is held), and the activator code around the codes to gate, to copy. Its input is sent
+  together with the Game view's (keyboard and gamepads), its own controls winning.
 - Game: the emulator's screens streamed (Media.Frames), opened when an emulator connects; played with the
   keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
   bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one

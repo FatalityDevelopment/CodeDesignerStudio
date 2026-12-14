@@ -74,25 +74,46 @@ pub fn request_tab(cx: &mut App, tab: Tab) {
 // ── Controller pictures (the pack's `contributes.controllers`) ───────────────
 
 #[derive(Clone, Debug, PartialEq)]
-struct Stick {
-    x: String,
-    y: String,
-    press: Option<String>,
+pub(super) struct Stick {
+    pub x: String,
+    pub y: String,
+    pub press: Option<String>,
     /// The centre, percent of the width and height.
-    at: (f32, f32),
-    /// How far the cap moves at full tilt and the cap's radius, percent of the width.
-    travel: f32,
-    cap: f32,
+    pub at: (f32, f32),
+    /// How far the cap moves at full tilt, the cap's radius and the area it is grabbed in, percent of the width.
+    pub travel: f32,
+    pub cap: f32,
+    pub radius: f32,
+}
+
+/// A button's outline on the picture, in the picture's own units (`width` × `height`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Shape {
+    Circle { cx: f32, cy: f32, r: f32 },
+    Rect { x: f32, y: f32, w: f32, h: f32 },
 }
 
 #[derive(Clone)]
-struct Art {
-    image: Arc<RenderImage>,
-    width: f32,
-    height: f32,
+pub(super) struct Art {
+    pub image: Arc<RenderImage>,
+    pub width: f32,
+    pub height: f32,
     /// Control id and its point, percent of the width and height.
-    buttons: Vec<(String, f32, f32)>,
-    sticks: Vec<Stick>,
+    pub buttons: Vec<(String, f32, f32)>,
+    pub sticks: Vec<Stick>,
+    /// Outlines the pack draws some buttons with (the rest are a small circle at their point).
+    pub shapes: HashMap<String, Shape>,
+}
+
+impl Art {
+    /// A button's outline: the pack's, else a circle at its point.
+    pub fn shape(&self, id: &str, x: f32, y: f32) -> Shape {
+        self.shapes.get(id).copied().unwrap_or(Shape::Circle {
+            cx: x / 100. * self.width,
+            cy: y / 100. * self.height,
+            r: self.width * 0.025,
+        })
+    }
 }
 
 /// The pack's pictures, by the path the pack names them with.
@@ -123,7 +144,7 @@ fn art_entry(device: &str) -> Option<Value> {
         .cloned()
 }
 
-fn art_for(system: &str, device: &str) -> Option<Art> {
+pub(super) fn art_for(system: &str, device: &str) -> Option<Art> {
     let pack: Value = serde_json::from_str(PS2_PACK).ok()?;
     if pack["console"]["id"].as_str() != Some(system) {
         return None;
@@ -150,7 +171,25 @@ fn art_for(system: &str, device: &str) -> Option<Art> {
                 at: (f(&s["at"][0])?, f(&s["at"][1])?),
                 travel: f(&s["travel"]).unwrap_or(radius * 0.6),
                 cap: f(&s["cap"]).unwrap_or(radius * 0.6),
+                radius,
             })
+        })
+        .collect();
+    let shapes = entry["shapes"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, s)| {
+            let shape = match (f(&s["cx"]), f(&s["cy"]), f(&s["r"])) {
+                (Some(cx), Some(cy), Some(r)) => Shape::Circle { cx, cy, r },
+                _ => Shape::Rect {
+                    x: f(&s["x"])?,
+                    y: f(&s["y"])?,
+                    w: f(&s["w"])?,
+                    h: f(&s["h"])?,
+                },
+            };
+            Some((id.clone(), shape))
         })
         .collect();
     Some(Art {
@@ -159,6 +198,7 @@ fn art_for(system: &str, device: &str) -> Option<Art> {
         height: f(&entry["height"])?,
         buttons,
         sticks,
+        shapes,
     })
 }
 
@@ -1528,6 +1568,15 @@ mod tests {
         let art = art_for("ps2", "dualshock2").expect("decodes");
         assert!(art.buttons.iter().any(|(id, _, _)| id == "cross"));
         assert_eq!(art.sticks.len(), 2);
+        assert_eq!(
+            art.shapes.get("cross"),
+            Some(&Shape::Circle {
+                cx: 759.,
+                cy: 340.,
+                r: 34.
+            })
+        );
+        assert!(matches!(art.shapes.get("l1"), Some(Shape::Rect { .. })));
         assert!(art_for("n64", "dualshock2").is_none());
     }
 

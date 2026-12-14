@@ -3,11 +3,14 @@
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
 pub mod cdp;
+mod controller;
 pub mod devices;
 mod disassembly;
 mod game;
 mod game_art;
 mod input_map;
+mod input_mix;
+mod joker;
 mod label_manager;
 mod label_sets;
 mod labels;
@@ -247,6 +250,16 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                 .tooltip(parts::command_tooltip("Memory", "console.openMemory"))
                                 .on_click(|_, window, cx| {
                                     commands::execute("console.openMemory", window, cx)
+                                }),
+                        )
+                        .child(
+                            parts::action_button("console-controller", icons::GAME)
+                                .tooltip(parts::command_tooltip(
+                                    "Controller: press buttons in the game, build Joker codes",
+                                    "console.controller",
+                                ))
+                                .on_click(|_, window, cx| {
+                                    commands::execute("console.controller", window, cx)
                                 }),
                         )
                         .child(
@@ -758,6 +771,14 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_editor_type(cx, controller::CONTROLLER, |_, window, cx| {
+        let view = cx.new(|cx| controller::Controller::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, memory::MEMORY, |_, window, cx| {
         let view = cx.new(|cx| memory::MemoryEditor::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1036,6 +1057,20 @@ pub fn activate(cx: &mut App) {
                     )
                 },
             )
+            .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.controller", "Controller", |window, cx| {
+                open_editor(
+                    controller::CONTROLLER,
+                    "Controller",
+                    icons::GAME,
+                    window,
+                    cx,
+                )
+            })
             .category("Run"),
             &[],
             None,

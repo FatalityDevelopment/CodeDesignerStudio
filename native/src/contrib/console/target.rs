@@ -397,6 +397,7 @@ pub fn shutdown(cx: &mut App) {
 }
 
 pub fn stop(cx: &mut App) {
+    super::input_mix::reset(cx);
     let (child, port_file) = update(cx, |c| {
         c.generation += 1;
         c.cdp = None;
