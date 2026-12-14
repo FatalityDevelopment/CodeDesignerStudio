@@ -39,12 +39,23 @@ pub const GAME_VIEW: &str = "console.game";
 
 // ── Frames ───────────────────────────────────────────────────────────────────
 
-/// The latest frame of each screen, written by the stream and taken by the view (a slow view skips frames).
-type Latest = Arc<Mutex<HashMap<String, pb::Frame>>>;
+/// The latest frame of each screen, made into an image by the stream and taken by the view when it draws.
+struct Slot {
+    image: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+    frame: u64,
+    taken: bool,
+}
+
+/// A screen's next frame is made only once the view has taken the last one, so a slow view skips frames
+/// and a hidden one costs nothing but the stream.
+type Latest = Arc<Mutex<HashMap<String, Slot>>>;
 
 struct Stream {
     address: String,
     alive: Arc<AtomicBool>,
+    latest: Latest,
     _task: Task<()>,
 }
 
@@ -156,18 +167,34 @@ impl GameView {
                     return;
                 }
             };
-            let pending = Arc::new(AtomicBool::new(false));
             while frames_alive.load(Ordering::SeqCst) {
                 match stream.message().await {
                     Ok(Some(frame)) => {
+                        // The view has not drawn this screen's last frame yet: skip this one.
+                        let waiting = frames_latest
+                            .lock()
+                            .map(|l| l.get(&frame.screen).is_some_and(|s| !s.taken))
+                            .unwrap_or(true);
+                        if waiting {
+                            continue;
+                        }
+                        // Made into an image here, off the UI thread.
+                        let Some(image) = render_image(&frame) else {
+                            continue;
+                        };
                         if let Ok(mut l) = frames_latest.lock() {
-                            l.insert(frame.screen.clone(), frame);
+                            l.insert(
+                                frame.screen,
+                                Slot {
+                                    image,
+                                    width: frame.width,
+                                    height: frame.height,
+                                    frame: frame.frame,
+                                    taken: false,
+                                },
+                            );
                         }
-                        // One wake-up at a time: the view takes whatever is latest when it gets to it.
-                        if !pending.swap(true, Ordering::SeqCst) {
-                            let _ = tx.unbounded_send(Ok(()));
-                            pending.store(false, Ordering::SeqCst);
-                        }
+                        let _ = tx.unbounded_send(Ok(()));
                     }
                     Ok(None) => break,
                     Err(s) => {
@@ -179,28 +206,9 @@ impl GameView {
         });
         let task = cx.spawn(async move |this, cx| {
             while let Some(message) = rx.next().await {
-                let frames: Vec<pb::Frame> = latest
-                    .lock()
-                    .map(|mut l| l.drain().map(|(_, f)| f).collect())
-                    .unwrap_or_default();
+                // The frame itself is taken when the view draws (`take_frames`).
                 let alive = this.update(cx, |this, cx| {
-                    match message {
-                        Err(problem) => this.problem = Some(problem),
-                        Ok(()) => {
-                            for frame in frames {
-                                if let Some(image) = render_image(&frame) {
-                                    if let Some((old, _, _)) = this.screens.insert(
-                                        frame.screen.clone(),
-                                        (image, frame.width, frame.height),
-                                    ) {
-                                        cx.drop_image(old, None);
-                                    }
-                                    this.frame = this.frame.max(frame.frame);
-                                }
-                            }
-                            this.problem = None;
-                        }
-                    }
+                    this.problem = message.err();
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -211,8 +219,27 @@ impl GameView {
         self.stream = Some(Stream {
             address,
             alive,
+            latest,
             _task: task,
         });
+    }
+
+    /// Takes the screens' new frames, which lets the stream make the next ones.
+    fn take_frames(&mut self, cx: &mut App) {
+        let Some(stream) = &self.stream else { return };
+        let Ok(mut latest) = stream.latest.lock() else {
+            return;
+        };
+        for (screen, slot) in latest.iter_mut().filter(|(_, s)| !s.taken) {
+            slot.taken = true;
+            self.frame = self.frame.max(slot.frame);
+            if let Some((old, _, _)) = self.screens.insert(
+                screen.clone(),
+                (slot.image.clone(), slot.width, slot.height),
+            ) {
+                cx.drop_image(old, None);
+            }
+        }
     }
 
     /// Sends each port's state when it changed: the keyboard (port 1) and the gamepad for each port.
@@ -298,6 +325,7 @@ impl Focusable for GameView {
 impl Render for GameView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(cx);
+        self.take_frames(cx);
         let (state, paused, error) = target::console(cx)
             .map(|c| (c.state, c.paused.is_some(), c.error.clone()))
             .unwrap_or_default();
