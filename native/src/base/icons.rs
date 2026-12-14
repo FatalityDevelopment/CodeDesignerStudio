@@ -100,6 +100,8 @@ codicons! {
     CLOUD_UPLOAD = "cloud-upload",
     CHEVRON_LEFT = "chevron-left",
     DEVICE_DESKTOP = "vm",
+    SERVER = "server",
+    EXTENSIONS = "extensions",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).

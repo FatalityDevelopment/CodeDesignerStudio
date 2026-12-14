@@ -17,7 +17,7 @@ pub struct LaunchConfig {
 }
 
 /// The PS2 pack (`packs/ps2/console.json`), whose launch configurations apply until the user writes their own.
-const PS2_PACK: &str = include_str!("../../../../packs/ps2/console.json");
+pub(super) const PS2_PACK: &str = include_str!("../../../../packs/ps2/console.json");
 
 fn parse(list: &Value) -> Vec<LaunchConfig> {
     list.as_array()

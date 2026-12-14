@@ -46,6 +46,10 @@ The same split as `web/src`:
   Code Designer keeps them (members under their pointers and structs, live values, Live to poll), with the form
   to add and edit labels, New Set, Rename, Delete, and Import / Export of Code Designer's label-set JSON. With no
   console workspace yet, sets are kept in the state file.
+- Console Setup (Run > Console Setup, or the Game view's gear): Controllers (a port's device, the controller's
+  picture from the pack, each control's key and gamepad input bound by clicking then pressing, with a live test;
+  kept in `console.controllers`, which the Game view plays with), Memory Cards & Storage (New, Insert, Eject and
+  Save Now per slot, card files and folder cards) and Accessories (each expansion slot's option).
 - Chat: Claude in the secondary side bar (Ctrl+Alt+I; Ctrl+Alt+B shows the bar), running the Claude Code CLI
   directly in stream-json mode with your own sign-in, in the open folder. Replies stream in as Markdown; tool
   calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,
