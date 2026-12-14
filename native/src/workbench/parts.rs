@@ -155,8 +155,17 @@ pub fn sidebar(
     let single = views.len() == 1;
 
     let mut content = div().flex_1().flex().flex_col().min_h_0();
+    let open: Vec<bool> = views
+        .iter()
+        .map(|v| single || !wb.is_collapsed(v))
+        .collect();
     for (ix, view) in views.iter().enumerate() {
-        let collapsed = !single && wb.is_collapsed(view);
+        let collapsed = !open[ix];
+        // Another pane sharing the height: a view that fits its content leaves it room.
+        let shared = views
+            .iter()
+            .zip(&open)
+            .any(|(v, o)| *o && !v.fit && v.id != view.id);
         let id = view.id;
         let group: SharedString = format!("pane-{id}").into();
         let body = if collapsed {
@@ -168,9 +177,13 @@ pub fn sidebar(
             .flex()
             .flex_col()
             .min_h_0()
-            // A view that fits its content (the Emulator's controls) takes its height; the others share the rest.
+            // A view that fits its content (the Emulator's) takes its height, up to 60% while another pane is open,
+            // and scrolls past that; the others share the rest.
             .when(!collapsed && !view.fit, |d| d.flex_1())
-            .when(view.fit, |d| d.flex_shrink_0());
+            .when(view.fit, |d| {
+                d.flex_shrink(1.)
+                    .when(shared, |d| d.max_h(gpui_kit::relative(0.6)))
+            });
         if !single {
             pane = pane.child(
                 div()
@@ -216,7 +229,9 @@ pub fn sidebar(
             pane = pane.child(
                 div()
                     .id(SharedString::from(format!("pane-body-{id}")))
-                    .when(!view.fit, |d| d.flex_1().min_h_0().overflow_y_scroll())
+                    .when(!view.fit, |d| d.flex_1())
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .child(body),
             );
         }

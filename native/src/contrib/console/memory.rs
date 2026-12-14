@@ -6,7 +6,7 @@
 use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
     ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     canvas,
@@ -14,7 +14,7 @@ use gpui_kit::{
         Sizable,
         button::Button,
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::FluentBuilder,
@@ -89,6 +89,86 @@ fn ascii(b: u8) -> char {
     } else {
         '.'
     }
+}
+
+/// The innermost region holding `address`.
+fn region_at(regions: &[pb::Region], address: u64) -> Option<&pb::Region> {
+    let region = regions
+        .iter()
+        .find(|r| address >= r.start && address < r.start + r.length)?;
+    region_at(&region.children, address).or(Some(region))
+}
+
+/// A register's width in bytes (at least one).
+fn register_bytes(register: &pb::IoRegister) -> u64 {
+    u64::from(register.bits.div_ceil(8)).max(1)
+}
+
+/// The device register holding `address`, and the region that lists it.
+fn register_at(regions: &[pb::Region], address: u64) -> Option<(&pb::IoRegister, &pb::Region)> {
+    for region in regions {
+        if address < region.start || address >= region.start + region.length {
+            continue;
+        }
+        if let Some(hit) = register_at(&region.children, address) {
+            return Some(hit);
+        }
+        if let Some(r) = region
+            .io_registers
+            .iter()
+            .find(|r| address >= r.address && address < r.address + register_bytes(r))
+        {
+            return Some((r, region));
+        }
+    }
+    None
+}
+
+/// A register field's value as the panel shows it: decimal for one bit, else hex, with its name.
+fn field_text(field: &pb::Bitfield, value: u64) -> String {
+    let n = if field.width == 1 {
+        value.to_string()
+    } else {
+        format!("0x{value:x}")
+    };
+    match field.values.get(&value) {
+        Some(name) => format!("{n} ({name})"),
+        None => n,
+    }
+}
+
+/// A register value split into its fields, lowest first.
+fn decode_fields(register: &pb::IoRegister, value: u64) -> Vec<(&pb::Bitfield, u64)> {
+    let mut fields: Vec<&pb::Bitfield> = register.fields.iter().collect();
+    fields.sort_by_key(|f| f.lsb);
+    fields
+        .into_iter()
+        .map(|f| {
+            let mask = if f.width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << f.width) - 1
+            };
+            let v = value.checked_shr(f.lsb).unwrap_or(0) & mask;
+            (f, v)
+        })
+        .collect()
+}
+
+/// The value at an offset of the page as u8, u16 and u32 (little-endian).
+fn values_at(page: &Page, address: u64) -> Option<String> {
+    let o = address.checked_sub(page.address)? as usize;
+    let d = &page.data;
+    let u8 = *d.get(o)?;
+    let mut parts = vec![format!("u8 {u8}")];
+    if o + 1 < d.len() {
+        parts.push(format!("u16 {}", u16::from_le_bytes([d[o], d[o + 1]])));
+    }
+    if o + 3 < d.len() {
+        let v = u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        parts.push(format!("u32 0x{v:x} ({v})"));
+    }
+    Some(parts.join(" · "))
 }
 
 impl MemoryEditor {
@@ -406,79 +486,88 @@ impl Render for MemoryEditor {
             .map(|s| (s.id.clone(), s.name.clone()))
             .collect();
         let live = self.live;
-        let toolbar =
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(4.))
-                .border_b_1()
-                .border_color(theme::widget_border())
-                .text_size(px(12.))
-                .font_family(theme::UI_FONT)
-                .child(
-                    Button::new("memory-space")
-                        .label(space.name.clone())
-                        .dropdown_caret(true)
-                        .outline()
-                        .xsmall()
-                        .bg(theme::dropdown_bg())
-                        .border_color(theme::dropdown_border())
-                        .rounded(px(2.))
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (id, name) in &options {
-                                let weak = weak.clone();
-                                let id = id.clone();
-                                menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                    move |_, _, cx| {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.space = Some(id.clone());
-                                            this.top_row = 0;
-                                            this.cursor = None;
-                                            this.page = None;
-                                            this.read(cx);
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
+        let toolbar = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .border_b_1()
+            .border_color(theme::widget_border())
+            .text_size(px(12.))
+            .font_family(theme::UI_FONT)
+            .child(
+                Button::new("memory-space")
+                    .label(space.name.clone())
+                    .dropdown_caret(true)
+                    .outline()
+                    .xsmall()
+                    .bg(theme::dropdown_bg())
+                    .border_color(theme::dropdown_border())
+                    .rounded(px(2.))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (id, name) in &options {
+                            let weak = weak.clone();
+                            let id = id.clone();
+                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.space = Some(id.clone());
+                                        this.top_row = 0;
+                                        this.cursor = None;
+                                        this.page = None;
+                                        this.read(cx);
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+            .child(div().w(px(170.)).child(Input::new(&self.goto).xsmall()))
+            .child(
+                parts::action_button(
+                    "memory-live",
+                    if live { icons::EYE } else { icons::EYE_CLOSED },
                 )
-                .child(div().w(px(170.)).child(Input::new(&self.goto).xsmall()))
-                .child(
-                    parts::action_button(
-                        "memory-live",
-                        if live { icons::EYE } else { icons::EYE_CLOSED },
-                    )
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(if live {
-                            "Live: refreshing while running"
-                        } else {
-                            "Live: off"
-                        })
-                        .build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        let live = !this.live;
-                        this.set_live(live, cx);
-                    })),
-                )
-                .child(
-                    parts::action_button("memory-refresh", icons::REFRESH)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Refresh").build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.read(cx))),
-                )
-                .child(div().text_color(theme::description_foreground()).child(
-                    if space.writable {
-                        String::new()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(if live {
+                        "Live: refreshing while running"
                     } else {
-                        "read-only".into()
-                    },
-                ));
+                        "Live: off"
+                    })
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let live = !this.live;
+                    this.set_live(live, cx);
+                })),
+            )
+            .child(
+                parts::action_button("memory-refresh", icons::REFRESH)
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Refresh").build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.read(cx))),
+            )
+            .child(div().text_color(theme::description_foreground()).child({
+                let at = self.cursor.unwrap_or(self.top_row * COLUMNS);
+                let region = region_at(&space.regions, at)
+                    .map(|r| {
+                        if r.view.is_empty() {
+                            r.name.clone()
+                        } else {
+                            format!("{} · {}", r.name, r.view)
+                        }
+                    })
+                    .unwrap_or_default();
+                match (region.is_empty(), space.writable) {
+                    (_, true) => region,
+                    (true, false) => "read-only".into(),
+                    (false, false) => format!("{region} · read-only"),
+                }
+            }));
 
         let header = div()
             .h(px(ROW))
@@ -497,6 +586,14 @@ impl Render for MemoryEditor {
         let page = self.page.as_ref();
         let cursor = self.cursor;
         let high = self.high;
+        // The CPU that sees this space, for Show in Disassembly and watchpoints.
+        let cpu = d
+            .cpus
+            .iter()
+            .find(|c| space.cpus.contains(&c.id))
+            .or(d.cpus.first())
+            .map(|c| (c.id.clone(), c.code_space == space.id));
+        let base = space.base;
         let rows = (0..self.rows).filter_map(|r| {
             let row_address = (self.top_row + r) * COLUMNS;
             if row_address >= space.size {
@@ -539,6 +636,74 @@ impl Render for MemoryEditor {
                         this.focus.focus(window, cx);
                         cx.notify();
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.cursor = Some(address);
+                            this.high = true;
+                            cx.notify();
+                        }),
+                    )
+                    .context_menu({
+                        let cpu = cpu.clone();
+                        let space_id = space.id.clone();
+                        move |menu, _, _| {
+                            let text = format!("{:0digits$X}", base + address);
+                            let code = cpu
+                                .as_ref()
+                                .filter(|(_, code)| *code)
+                                .map(|(c, _)| c.clone());
+                            let (w, r) = (cpu.clone(), cpu.clone());
+                            let (space_w, space_r) = (space_id.clone(), space_id.clone());
+                            menu.item(PopupMenuItem::new("Copy Address").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new("Show in Disassembly")
+                                    .disabled(code.is_none())
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(cpu) = &code {
+                                            super::disassembly::show(cpu, address, window, cx);
+                                        }
+                                    }),
+                            )
+                            .separator()
+                            .item(
+                                PopupMenuItem::new("Break on Write (4 bytes)")
+                                    .disabled(w.is_none())
+                                    .on_click(move |_, _, cx| {
+                                        if let Some((cpu, _)) = &w {
+                                            target::add_watchpoint(
+                                                cpu.clone(),
+                                                space_w.clone(),
+                                                address,
+                                                4,
+                                                pb::BreakpointKind::Write,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Break on Read (4 bytes)")
+                                    .disabled(r.is_none())
+                                    .on_click(move |_, _, cx| {
+                                        if let Some((cpu, _)) = &r {
+                                            target::add_watchpoint(
+                                                cpu.clone(),
+                                                space_r.clone(),
+                                                address,
+                                                4,
+                                                pb::BreakpointKind::Read,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                            )
+                        }
+                    })
             });
             let row = div()
                 .h(px(ROW))
@@ -608,8 +773,154 @@ impl Render for MemoryEditor {
                     )
                     .children(rows.collect::<Vec<_>>()),
             )
+            .when_some(
+                self.cursor
+                    .and_then(|c| register_panel(&space, c, self.page.as_ref())),
+                |d, panel| d.child(panel),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(12.))
+                    .py(px(3.))
+                    .border_t_1()
+                    .border_color(theme::panel_border())
+                    .font_family(theme::UI_FONT)
+                    .text_size(px(12.))
+                    .text_color(theme::description_foreground())
+                    .child(match self.cursor {
+                        Some(c) => {
+                            let values = self
+                                .page
+                                .as_ref()
+                                .filter(|p| c >= p.address && p.readable(c - p.address))
+                                .and_then(|p| values_at(p, c));
+                            match values {
+                                Some(v) => format!("{:0digits$X} = {v}", space.base + c),
+                                None => format!("{:0digits$X}", space.base + c),
+                            }
+                        }
+                        None => format!(
+                            "{}: {} bytes",
+                            space.name,
+                            super::map_views::thousands(space.size)
+                        ),
+                    }),
+            )
             .into_any_element()
     }
+}
+
+/// The device register under the cursor: its name and what it is, and its fields decoded from the bytes read.
+fn register_panel(
+    space: &pb::MemorySpace,
+    cursor: u64,
+    page: Option<&Page>,
+) -> Option<gpui_kit::AnyElement> {
+    let (register, region) = register_at(&space.regions, cursor)?;
+    let length = register_bytes(register);
+    let value = page.and_then(|p| {
+        let from = register.address.checked_sub(p.address)?;
+        if from + length > p.data.len() as u64
+            || length > 8
+            || !(from..from + length).all(|o| p.readable(o))
+        {
+            return None;
+        }
+        let mut bytes = [0u8; 8];
+        bytes[..length as usize].copy_from_slice(&p.data[from as usize..(from + length) as usize]);
+        Some(u64::from_le_bytes(bytes))
+    });
+    let access = match pb::IoAccess::try_from(register.access) {
+        Ok(pb::IoAccess::ReadOnly) => "read-only",
+        Ok(pb::IoAccess::WriteOnly) => "write-only",
+        _ => "",
+    };
+    let about = [
+        register.description.clone(),
+        region.name.clone(),
+        format!("{}-bit", register.bits),
+        access.to_owned(),
+    ]
+    .into_iter()
+    .filter(|t| !t.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let head =
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(rgb(0x9cdcfe))
+                    .child(register.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(theme::description_foreground())
+                    .child(about),
+            )
+            .child(match value {
+                Some(v) => div()
+                    .font_family(theme::MONO_FONT)
+                    .child(format!("0x{v:0width$x}", width = (length * 2) as usize)),
+                None => div().text_color(theme::description_foreground()).child(
+                    if access == "write-only" {
+                        "cannot be read back"
+                    } else {
+                        "not read"
+                    },
+                ),
+            });
+    let fields =
+        value.filter(|_| !register.fields.is_empty()).map(|v| {
+            div().flex().flex_wrap().gap(px(4.)).children(
+                decode_fields(register, v).into_iter().map(|(f, value)| {
+                    let bits = if f.width > 1 {
+                        format!("{}-{}", f.lsb, f.lsb + f.width - 1)
+                    } else {
+                        f.lsb.to_string()
+                    };
+                    let tip: SharedString = format!("{}\nbits {bits}", f.description).into();
+                    div()
+                        .id(SharedString::from(format!("field-{}", f.name)))
+                        .px(px(5.))
+                        .rounded(px(3.))
+                        .bg(if value != 0 {
+                            gpui_kit::rgba(0x0e639c66)
+                        } else {
+                            gpui_kit::rgba(0xffffff0d)
+                        })
+                        .child(format!("{} {}", f.name, field_text(f, value)))
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                        })
+                }),
+            )
+        });
+    Some(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(6.))
+            .border_t_1()
+            .border_color(theme::panel_border())
+            .font_family(theme::UI_FONT)
+            .text_size(px(12.))
+            .child(head)
+            .when_some(fields, |d, f| d.child(f))
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]
@@ -627,5 +938,64 @@ mod tests {
         assert!(!page.readable(1));
         assert_eq!(ascii(0x41), 'A');
         assert_eq!(ascii(0x7f), '.');
+    }
+
+    #[test]
+    fn finds_registers_and_decodes_fields() {
+        let field = |name: &str, lsb: u32, width: u32| pb::Bitfield {
+            name: name.into(),
+            lsb,
+            width,
+            values: [(1u64, "on".to_string())].into(),
+            ..Default::default()
+        };
+        let register = pb::IoRegister {
+            name: "CTRL".into(),
+            address: 0x1000_0010,
+            bits: 32,
+            fields: vec![field("HIGH", 4, 4), field("EN", 0, 1)],
+            ..Default::default()
+        };
+        let regions = vec![pb::Region {
+            name: "Timers".into(),
+            start: 0x1000_0000,
+            length: 0x100,
+            children: vec![pb::Region {
+                name: "Timer 0".into(),
+                start: 0x1000_0000,
+                length: 0x40,
+                io_registers: vec![register],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        assert_eq!(
+            region_at(&regions, 0x1000_0013).map(|r| r.name.as_str()),
+            Some("Timer 0")
+        );
+        assert_eq!(
+            region_at(&regions, 0x1000_0080).map(|r| r.name.as_str()),
+            Some("Timers")
+        );
+        let (hit, region) = register_at(&regions, 0x1000_0013).expect("inside CTRL");
+        assert_eq!(
+            (hit.name.as_str(), region.name.as_str()),
+            ("CTRL", "Timer 0")
+        );
+        assert!(register_at(&regions, 0x1000_0014).is_none());
+        let decoded: Vec<String> = decode_fields(hit, 0x31)
+            .into_iter()
+            .map(|(f, v)| format!("{} {}", f.name, field_text(f, v)))
+            .collect();
+        assert_eq!(decoded, ["EN 1 (on)", "HIGH 0x3"]);
+        let page = Page {
+            address: 0,
+            data: vec![1, 2, 3, 4],
+            unreadable: vec![],
+        };
+        assert_eq!(
+            values_at(&page, 0).as_deref(),
+            Some("u8 1 · u16 513 · u32 0x4030201 (67305985)")
+        );
     }
 }

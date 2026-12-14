@@ -1,5 +1,5 @@
 //! The Run and Debug panes and the Consoles container whose content has not moved to the native workbench yet
-//! (the web build's memory map, modules, cheats and console packs); each pane says so.
+//! (the web build's cheats and console packs); each pane says so.
 
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, div, px, relative};
 
@@ -22,15 +22,16 @@ fn not_yet(what: &'static str) -> impl Fn(&mut gpui_kit::Window, &mut App) -> An
 }
 
 pub fn activate(cx: &mut App) {
-    let panes = [
-        ("console.memoryMap", "Memory Map", true, "The memory map"),
-        ("console.modules", "Modules", true, "The modules view"),
-        ("console.cheats", "Cheats", false, "The cheats view"),
-    ];
-    for (order, (id, name, collapsed, what)) in panes.into_iter().enumerate() {
-        let view = View::new(id, "run", name, not_yet(what)).order(3 + order as i32);
-        contributions::register_view(cx, if collapsed { view.collapsed() } else { view });
-    }
+    contributions::register_view(
+        cx,
+        View::new(
+            "console.cheats",
+            "run",
+            "Cheats",
+            not_yet("The cheats view"),
+        )
+        .order(5),
+    );
 
     contributions::register_view_container(
         cx,

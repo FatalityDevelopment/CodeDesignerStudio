@@ -6,13 +6,16 @@ pub mod cdp;
 pub mod devices;
 mod disassembly;
 mod game;
+mod game_art;
 mod input_map;
 mod label_manager;
 mod label_sets;
 mod labels;
 mod launch;
+mod map_views;
 mod memory;
 mod placeholder_panes;
+mod run_info;
 mod setup;
 pub mod target;
 
@@ -63,6 +66,13 @@ fn register_settings(cx: &mut App) {
                 "Controller bindings per console and port, as Console Setup > Controllers saves them: {\"<console>\": {\"<port>\": {\"keyboard\": {\"KeyX\": \"cross\"}, \"gamepad\": {\"b0\": \"cross\", \"a0\": \"l-stick-x\"}}}}. Without one a port uses the defaults: arrows, X/C/Z/S, Q/E, 1/3, Enter and Right Shift on the keyboard, and the standard gamepad layout.",
             )
             .order(2),
+            Setting::new(
+                game_art::ARTWORK_FOLDERS,
+                Kind::Json,
+                json!([]),
+                "Folders of your own box covers, per console, shown ahead of the game database and the pack's covers: [{\"console\": \"ps2\", \"folder\": \"D:\\\\Covers\\\\PS2\"}]. Images are found by the game's name as No-Intro writes it (\"Mario Kart DS (USA).jpg\", or with the punctuation as dashes, \"Mario-Kart-DS--USA-.jpg\"), matched against the game file's name or its title, or named by serial (\"SCUS-97275.png\", a DS game code \"AMCE.jpg\").",
+            )
+            .order(3),
             Setting::new(
                 "debug.focusEditorOnBreak",
                 Kind::Boolean,
@@ -140,6 +150,7 @@ fn big_button(
 }
 
 fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
+    let cover = run_info::loaded_cover(cx);
     let Some(c) = target::console(cx) else {
         return idle_view(None);
     };
@@ -183,12 +194,6 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                 };
                 p.pcs.get(&cpu).map(|pc| format!("{cpu} {pc:08x}"))
             });
-            let hello = c
-                .hello
-                .as_ref()
-                .map(|h| format!("{} {}", h.emulator_name, h.emulator_version))
-                .unwrap_or_default();
-            let address = c.address.clone().unwrap_or_default();
             let status = div()
                 .m(px(10.))
                 .p(px(10.))
@@ -242,6 +247,16 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                 .tooltip(parts::command_tooltip("Memory", "console.openMemory"))
                                 .on_click(|_, window, cx| {
                                     commands::execute("console.openMemory", window, cx)
+                                }),
+                        )
+                        .child(
+                            parts::action_button("console-setup", icons::SETTINGS_GEAR)
+                                .tooltip(parts::command_tooltip(
+                                    "Console Setup: controllers, memory cards, accessories",
+                                    "console.setup",
+                                ))
+                                .on_click(|_, window, cx| {
+                                    commands::execute("console.setup", window, cx)
                                 }),
                         )
                         .child(
@@ -326,77 +341,13 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                             .child(format!("Stopped at {at}")),
                     )
                 });
-            let game = d
-                .game
-                .as_ref()
-                .filter(|g| !g.title.is_empty() || !g.serial.is_empty());
-            let card = div()
-                .mx(px(10.))
-                .mb(px(10.))
-                .p(px(10.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(theme::widget_border())
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(icon16(icons::GAME))
-                        .child(if game.is_some() {
-                            "Loaded game".to_owned()
-                        } else {
-                            d.system
-                                .as_ref()
-                                .map(|s| s.name.clone())
-                                .unwrap_or_default()
-                        }),
-                )
-                .child(match game {
-                    Some(g) => div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(div().text_size(px(14.)).child(if g.title.is_empty() {
-                            g.serial.clone()
-                        } else {
-                            g.title.clone()
-                        }))
-                        .child(
-                            div().flex().gap(px(6.)).text_size(px(11.)).children(
-                                [g.serial.clone(), g.region.clone()]
-                                    .into_iter()
-                                    .filter(|t| !t.is_empty())
-                                    .map(|t| {
-                                        div()
-                                            .px(px(6.))
-                                            .rounded(px(8.))
-                                            .bg(theme::input_bg())
-                                            .child(t)
-                                    }),
-                            ),
-                        )
-                        .into_any_element(),
-                    None => div()
-                        .text_color(theme::description_foreground())
-                        .child("No game loaded.")
-                        .into_any_element(),
-                })
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme::description_foreground())
-                        .child(format!("{hello} · {address}")),
-                );
             div()
                 .flex()
                 .flex_col()
                 .child(status)
-                .child(card)
+                .child(run_info::game_card(c, d, cover))
+                .child(run_info::regions(c, d))
+                .child(run_info::machine(c, d))
                 .into_any_element()
         }
     }
@@ -862,6 +813,7 @@ pub fn activate(cx: &mut App) {
         .order(2)
         .action("console.addBreakpoint", icons::ADD, "Add Breakpoint…"),
     );
+    map_views::activate(cx);
     placeholder_panes::activate(cx);
 
     let connected = |cx: &App| target::is_connected(cx);
