@@ -40,8 +40,16 @@ fn main() {
                         .collect();
                     window
                         .spawn(cx, async move |cx| {
-                            for id in ids {
-                                let arg = arg.take();
+                            for entry in ids {
+                                // "id=argument" gives a command its argument; STUDIO_RUN_ARG is the first one's.
+                                let (id, own) = match entry.split_once('=') {
+                                    Some((id, a)) => (
+                                        id.to_owned(),
+                                        Some(gpui_kit::SharedString::from(a.to_owned())),
+                                    ),
+                                    None => (entry, None),
+                                };
+                                let arg = own.or_else(|| arg.take());
                                 let _ = cx.update(|window, cx| {
                                     platform::commands::execute_with(id, arg, window, cx)
                                 });

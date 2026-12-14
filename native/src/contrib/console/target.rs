@@ -48,6 +48,8 @@ pub struct Console {
     /// Register values per CPU, read when the target pauses.
     pub registers: HashMap<String, HashMap<String, pb::Value>>,
     pub breakpoints: Vec<pb::Breakpoint>,
+    /// Counts pauses (and steps), so views refresh what they read on each.
+    pub pauses: u64,
     cdp: Option<Cdp>,
     child: Option<Arc<Mutex<Child>>>,
     port_file: Option<PathBuf>,
@@ -432,7 +434,11 @@ fn on_event(event: pb::Event, cx: &mut App) {
     use pb::event::Kind;
     match event.kind {
         Some(Kind::Paused(pause)) => {
-            update(cx, |c| c.paused = Some(pause));
+            super::reveal_on_break(&pause, cx);
+            update(cx, |c| {
+                c.paused = Some(pause);
+                c.pauses += 1;
+            });
             refresh_registers(cx);
             refresh_breakpoints(cx);
         }
@@ -479,7 +485,10 @@ pub fn refresh_status(cx: &mut App) {
         |s, cx| {
             let paused =
                 (s.state == pb::RunState::Paused as i32).then(|| s.pause.unwrap_or_default());
-            update(cx, |c| c.paused = paused);
+            update(cx, |c| {
+                c.pauses += 1;
+                c.paused = paused;
+            });
             refresh_registers(cx);
         },
     );
@@ -544,18 +553,36 @@ pub fn pause(cx: &mut App) {
         "Execution.Pause",
         |c| async move { c.execution_client().pause(pb::PauseRequest {}).await },
         |r, cx| {
-            update(cx, |c| c.paused = Some(r.pause.unwrap_or_default()));
+            update(cx, |c| {
+                c.paused = Some(r.pause.unwrap_or_default());
+                c.pauses += 1;
+            });
             refresh_registers(cx);
         },
     );
 }
 
+/// Marks the target running after a Resume or Run To replied, unless it paused again meanwhile: a breakpoint
+/// right after can stop it before the reply arrives, and its Paused event must win.
+fn running_unless_paused_since(pauses: u64, cx: &mut App) {
+    update(cx, |c| {
+        if c.pauses == pauses {
+            c.paused = None;
+        }
+    });
+}
+
+fn pause_count(cx: &App) -> u64 {
+    console(cx).map(|c| c.pauses).unwrap_or(0)
+}
+
 pub fn resume(cx: &mut App) {
+    let pauses = pause_count(cx);
     call(
         cx,
         "Execution.Resume",
         |c| async move { c.execution_client().resume(pb::ResumeRequest {}).await },
-        |_, cx| update(cx, |c| c.paused = None),
+        move |_, cx| running_unless_paused_since(pauses, cx),
     );
 }
 
@@ -574,7 +601,10 @@ pub fn step(kind: pb::StepKind, cx: &mut App) {
                 .await
         },
         |r, cx| {
-            update(cx, |c| c.paused = Some(r.pause.unwrap_or_default()));
+            update(cx, |c| {
+                c.paused = Some(r.pause.unwrap_or_default());
+                c.pauses += 1;
+            });
             refresh_registers(cx);
         },
     );
@@ -647,6 +677,46 @@ pub fn add_breakpoint(cpu: String, address: u64, cx: &mut App) {
         },
         |_, cx| refresh_breakpoints(cx),
     );
+}
+
+/// Runs until `cpu` reaches `address` (Run to Cursor).
+pub fn run_to(cpu: String, address: u64, cx: &mut App) {
+    let pauses = pause_count(cx);
+    call(
+        cx,
+        "Execution.RunTo",
+        move |c| async move {
+            c.execution_client()
+                .run_to(pb::RunToRequest { cpu, address })
+                .await
+        },
+        move |_, cx| running_unless_paused_since(pauses, cx),
+    );
+}
+
+/// The breakpoint on `cpu` at `address`, if any.
+pub fn breakpoint_at(cx: &App, cpu: &str, address: u64) -> Option<pb::Breakpoint> {
+    console(cx)?
+        .breakpoints
+        .iter()
+        .find(|b| {
+            b.cpu == cpu
+                && b.kind == pb::BreakpointKind::Execute as i32
+                && b.address.as_ref().is_some_and(|a| a.address == address)
+        })
+        .cloned()
+}
+
+/// Toggle Breakpoint (F9): removes the one at `address`, else adds one.
+pub fn toggle_breakpoint(cpu: String, address: u64, cx: &mut App) {
+    match breakpoint_at(cx, &cpu, address) {
+        Some(b) => remove_breakpoint(b.id, cx),
+        None => add_breakpoint(cpu, address, cx),
+    }
+}
+
+pub fn description(cx: &App) -> Option<&pb::TargetDescription> {
+    console(cx)?.description.as_ref()
 }
 
 #[cfg(test)]
