@@ -82,6 +82,7 @@ codicons! {
     TERMINAL = "terminal",
     TRASH = "trash",
     WARNING = "warning",
+    DEVICE_DESKTOP = "vm",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).

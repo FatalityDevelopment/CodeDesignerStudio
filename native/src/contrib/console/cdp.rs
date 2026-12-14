@@ -75,6 +75,8 @@ clients! {
     code_client => CodeClient,
     modules_client => ModulesClient,
     threads_client => ThreadsClient,
+    media_client => MediaClient,
+    input_client => InputClient,
 }
 
 impl Cdp {

@@ -4,6 +4,7 @@
 
 pub mod cdp;
 mod disassembly;
+mod game;
 mod launch;
 mod memory;
 mod placeholder_panes;
@@ -206,6 +207,13 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                 .child(reason),
                         )
                         .child(div().flex_1())
+                        .child(
+                            parts::action_button("console-game", icons::DEVICE_DESKTOP)
+                                .tooltip(parts::command_tooltip("Game", "console.openGame"))
+                                .on_click(|_, window, cx| {
+                                    commands::execute("console.openGame", window, cx)
+                                }),
+                        )
                         .child(
                             parts::action_button("console-disassembly", icons::SYMBOL_MISC)
                                 .tooltip(parts::command_tooltip(
@@ -660,6 +668,17 @@ pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
     });
 }
 
+/// Shows the game once an emulator connects, as the web build does.
+pub fn open_game_on_connect(cx: &mut App) {
+    cx.defer(|cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, cx| {
+                open_editor(game::GAME_VIEW, "Game", icons::DEVICE_DESKTOP, window, cx)
+            });
+        }
+    });
+}
+
 fn open_editor(
     type_id: &'static str,
     title: &'static str,
@@ -681,6 +700,14 @@ pub fn activate(cx: &mut App) {
     register_settings(cx);
     contributions::register_editor_type(cx, disassembly::DISASSEMBLY, |_, window, cx| {
         let view = cx.new(|cx| disassembly::Disassembly::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
+    contributions::register_editor_type(cx, game::GAME_VIEW, |_, _, cx| {
+        let view = cx.new(game::GameView::new);
         let mut instance = contributions::EditorInstance::new(view.clone());
         instance.focus = Some(Rc::new(move |window, cx| {
             view.read(cx).focus_handle(cx).focus(window, cx)
@@ -932,6 +959,15 @@ pub fn activate(cx: &mut App) {
                 MenuEntry::new("run", "3_breakpoints", 1., "console.addBreakpoint")
                     .title("New Breakpoint…"),
             ),
+        ),
+        (
+            Command::new("console.openGame", "Show Game", |window, cx| {
+                open_editor(game::GAME_VIEW, "Game", icons::DEVICE_DESKTOP, window, cx)
+            })
+            .category("Run")
+            .enabled(connected),
+            &[],
+            None,
         ),
         (
             Command::new("console.openDisassembly", "Disassembly", |window, cx| {
