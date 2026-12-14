@@ -128,9 +128,76 @@ fn window_control(
         .child(icon16(glyph).when(close, |i| {
             i.group_hover(id, |s| s.text_color(rgb(0xffffff)))
         }))
+        // Minimise and Maximise/Restore act on the press: GPUI hands caption clicks to the window's elements
+        // first, and on a maximised window Windows never delivers the release to the button.
+        .when(matches!(area, WindowControlArea::Min), |d| {
+            d.on_mouse_down(gpui_kit::MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.minimize_window();
+            })
+        })
+        .when(matches!(area, WindowControlArea::Max), |d| {
+            d.on_mouse_down(gpui_kit::MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                toggle_maximized(window);
+            })
+        })
 }
 
-pub fn render(wb: &mut Workbench, _: &mut Window, cx: &mut Context<Workbench>) -> impl IntoElement {
+/// Whether the window is maximised, as Windows says (GPUI's own answer does not follow a window that draws its
+/// own title bar).
+#[cfg(windows)]
+fn is_maximized(window: &Window) -> bool {
+    unsafe extern "system" {
+        fn IsZoomed(hwnd: isize) -> i32;
+    }
+    hwnd(window).is_some_and(|h| unsafe { IsZoomed(h) } != 0)
+}
+
+#[cfg(not(windows))]
+fn is_maximized(window: &Window) -> bool {
+    window.is_maximized()
+}
+
+#[cfg(windows)]
+fn hwnd(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // The trait's window_handle (Window has an inherent one of the same name for GPUI's handle).
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Maximise, or restore a maximised window (GPUI can maximise one but has no call to restore it).
+#[cfg(windows)]
+fn toggle_maximized(window: &Window) {
+    unsafe extern "system" {
+        fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
+    }
+    const SW_MAXIMIZE: i32 = 3;
+    const SW_RESTORE: i32 = 9;
+    if let Some(h) = hwnd(window) {
+        let cmd = if is_maximized(window) {
+            SW_RESTORE
+        } else {
+            SW_MAXIMIZE
+        };
+        unsafe { ShowWindowAsync(h, cmd) };
+    }
+}
+
+#[cfg(not(windows))]
+fn toggle_maximized(window: &Window) {
+    window.zoom_window();
+}
+
+pub fn render(
+    wb: &mut Workbench,
+    window: &mut Window,
+    cx: &mut Context<Workbench>,
+) -> impl IntoElement {
+    let maximized = is_maximized(window);
     let folder: SharedString =
         crate::contrib::files::workspace_name(cx).unwrap_or_else(|| "Code Designer".into());
     // As the CSS grid `1fr minmax(160px, 600px) 1fr`: the menus keep their width, the command center takes what
@@ -221,7 +288,11 @@ pub fn render(wb: &mut Workbench, _: &mut Window, cx: &mut Context<Workbench>) -
         ))
         .child(window_control(
             "max",
-            icons::CHROME_MAXIMIZE,
+            if maximized {
+                icons::CHROME_RESTORE
+            } else {
+                icons::CHROME_MAXIMIZE
+            },
             WindowControlArea::Max,
             false,
         ))

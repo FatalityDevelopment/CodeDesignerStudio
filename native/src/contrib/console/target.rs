@@ -47,6 +47,8 @@ pub struct Console {
     pub paused: Option<pb::PauseInfo>,
     /// Register values per CPU, read when the target pauses.
     pub registers: HashMap<String, HashMap<String, pb::Value>>,
+    /// The values before the last read, to show which changed.
+    pub registers_previous: HashMap<String, HashMap<String, pb::Value>>,
     pub breakpoints: Vec<pb::Breakpoint>,
     /// Counts pauses (and steps), so views refresh what they read on each.
     pub pauses: u64,
@@ -501,25 +503,55 @@ pub fn refresh_registers(cx: &mut App) {
         .map(|d| d.cpus.iter().map(|c| c.id.clone()).collect())
         .unwrap_or_default();
     for cpu in cpus {
-        let id = cpu.clone();
-        call(
-            cx,
-            "Registers.Read",
-            move |c| async move {
-                c.registers_client()
-                    .read(pb::ReadRegistersRequest {
-                        cpu,
-                        groups: vec![],
-                    })
-                    .await
-            },
-            move |r, cx| {
-                update(cx, |c| {
-                    c.registers.insert(id, r.values);
-                })
-            },
-        );
+        refresh_cpu_registers(cpu, cx);
     }
+}
+
+/// Reads one CPU's registers (while running too: a snapshot), keeping the last values to show what changed.
+pub fn refresh_cpu_registers(cpu: String, cx: &mut App) {
+    let id = cpu.clone();
+    call(
+        cx,
+        "Registers.Read",
+        move |c| async move {
+            c.registers_client()
+                .read(pb::ReadRegistersRequest {
+                    cpu,
+                    groups: vec![],
+                })
+                .await
+        },
+        move |r, cx| {
+            update(cx, |c| {
+                if let Some(old) = c.registers.insert(id.clone(), r.values) {
+                    c.registers_previous.insert(id, old);
+                }
+            })
+        },
+    );
+}
+
+/// Writes a register (Set PC, an edited value), then reads the CPU's registers again.
+pub fn write_register(cpu: String, register: String, bytes: Vec<u8>, cx: &mut App) {
+    let id = cpu.clone();
+    call(
+        cx,
+        "Registers.Write",
+        move |c| async move {
+            c.registers_client()
+                .write(pb::WriteRegisterRequest {
+                    cpu,
+                    register,
+                    value: Some(pb::Value { bytes, u64: None }),
+                })
+                .await
+        },
+        move |_, cx| {
+            refresh_cpu_registers(id, cx);
+            // A moved PC shows in the pause's program counters, which Session.Status reads again.
+            refresh_status(cx);
+        },
+    );
 }
 
 pub fn refresh_breakpoints(cx: &mut App) {

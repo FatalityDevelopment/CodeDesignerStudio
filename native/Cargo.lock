@@ -1131,6 +1131,7 @@ dependencies = [
  "gpui-kit",
  "prost",
  "protox",
+ "raw-window-handle",
  "serde_json",
  "tokio",
  "tonic",
