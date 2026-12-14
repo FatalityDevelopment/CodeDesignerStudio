@@ -1,0 +1,28 @@
+//! Every feature registers itself here, in order (`web/src/contrib/index.ts`). A feature moved over from the web
+//! build becomes one more `activate` call.
+
+pub mod console;
+pub mod explorer;
+pub mod files;
+pub mod hex;
+pub mod output;
+pub mod settings;
+pub mod terminal;
+pub mod welcome;
+pub mod workbench_actions;
+
+use gpui_kit::App;
+
+pub fn activate_contributions(cx: &mut App) {
+    settings::activate(cx);
+    workbench_actions::activate(cx);
+    explorer::activate(cx);
+    files::activate(cx);
+    output::activate(cx);
+    terminal::activate(cx);
+    console::activate(cx);
+    welcome::activate(cx);
+    // After every container is registered.
+    workbench_actions::activate_container_commands(cx);
+    crate::platform::output::log(cx, "Code Designer started");
+}

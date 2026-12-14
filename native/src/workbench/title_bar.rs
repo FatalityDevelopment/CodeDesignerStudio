@@ -1,0 +1,248 @@
+//! The title bar (`web/src/workbench/parts/TitleBar.tsx`): app icon, the menu bar, the command center, the layout
+//! toggles and Windows' caption buttons. The menus are gpui-component's in-window menu bar, filled from the menu
+//! registry, so each item shows its keybinding and runs its command.
+
+use std::sync::Arc;
+
+use gpui_kit::{
+    App, AppContext, ClickEvent, Context, Entity, Image, ImageFormat, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    WindowControlArea, base::GlobalState, canvas, component::menu::AppMenuBar, div, img,
+    prelude::FluentBuilder, px, rgb,
+};
+
+use super::{TITLE_BAR_HEIGHT, Workbench};
+use crate::{
+    base::icons::{self, Glyph, icon, icon16},
+    platform::{commands, menus},
+    theme,
+};
+
+pub struct MenuBar {
+    bar: Entity<AppMenuBar>,
+    logo: Arc<Image>,
+}
+
+impl MenuBar {
+    /// The menu bar shows the menus [`install_menus`] put in place before the window opened.
+    pub fn new(_: &mut Window, cx: &mut App) -> Entity<Self> {
+        let bar = AppMenuBar::new(cx);
+        cx.new(|_| Self {
+            bar,
+            logo: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../assets/codedesigner-icon.png").to_vec(),
+            )),
+        })
+    }
+}
+
+impl Render for MenuBar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .h_full()
+            .child(
+                img(self.logo.clone())
+                    .flex_none()
+                    .size(px(16.))
+                    .ml(px(13.))
+                    .mr(px(9.)),
+            )
+            .child(
+                div()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .child(self.bar.clone()),
+            )
+    }
+}
+
+/// Builds the menus from the registry for the window's menu bar (and the platform's).
+pub fn install_menus(cx: &mut App) {
+    let owned = menus::build(cx).into_iter().map(|m| m.owned()).collect();
+    GlobalState::global_mut(cx).set_app_menus(owned);
+    let menus = menus::build(cx);
+    cx.set_menus(menus);
+}
+
+/// Called by `menus::refresh`: the menu bar shows the rebuilt menus (check marks, disabled items).
+pub fn reload_menus(cx: &mut App) {
+    install_menus(cx);
+    let bar = super::read(cx, |wb, cx| wb.menu_bar.read(cx).bar.clone());
+    if let Some(bar) = bar {
+        bar.update(cx, |bar, cx| bar.reload(cx));
+    }
+}
+
+fn title_action(
+    id: &'static str,
+    glyph: Glyph,
+    title: &'static str,
+    command: &'static str,
+    cx: &mut Context<Workbench>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .tooltip(super::parts::command_tooltip(title, command))
+        .w(px(28.))
+        .h(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .hover(|s| s.bg(theme::toolbar_hover()))
+        .child(icon16(glyph))
+        .on_click(
+            cx.listener(move |_, _: &ClickEvent, window, cx| {
+                commands::execute(command, window, cx)
+            }),
+        )
+}
+
+/// Windows' caption buttons. The window control areas make them the real caption buttons (snap layouts included).
+fn window_control(
+    id: &'static str,
+    glyph: Glyph,
+    area: WindowControlArea,
+    close: bool,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .group(id)
+        .window_control_area(area)
+        .w(px(46.))
+        .h(px(TITLE_BAR_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| {
+            if close {
+                s.bg(theme::close_hover())
+            } else {
+                s.bg(theme::toolbar_hover())
+            }
+        })
+        .child(icon16(glyph).when(close, |i| {
+            i.group_hover(id, |s| s.text_color(rgb(0xffffff)))
+        }))
+}
+
+pub fn render(wb: &mut Workbench, _: &mut Window, cx: &mut Context<Workbench>) -> impl IntoElement {
+    let folder: SharedString =
+        crate::contrib::files::workspace_name(cx).unwrap_or_else(|| "Code Designer".into());
+    // As the CSS grid `1fr minmax(160px, 600px) 1fr`: the menus keep their width, the command center takes what
+    // is left up to 600px, centred in it.
+    let center = div()
+        .flex()
+        .flex_1()
+        .min_w(px(160.))
+        .justify_center()
+        .px(px(8.))
+        .child(
+            div()
+                .id("command-center")
+                .w_full()
+                .max_w(px(600.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .bg(theme::command_center_bg())
+                .border_1()
+                .border_color(theme::command_center_border())
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .hover(|s| s.bg(theme::command_center_hover()))
+                .relative()
+                .child({
+                    let bounds = wb.command_center.clone();
+                    canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                        .absolute()
+                        .size_full()
+                })
+                .child(icon(icons::SEARCH, px(14.)))
+                .child(folder)
+                .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                    commands::execute("workbench.action.quickOpen", window, cx)
+                })),
+        );
+
+    let sidebar_icon = if wb.sidebar_visible {
+        icons::LAYOUT_SIDEBAR_LEFT
+    } else {
+        icons::LAYOUT_SIDEBAR_LEFT_OFF
+    };
+    let panel_icon = if wb.panel_visible {
+        icons::LAYOUT_PANEL
+    } else {
+        icons::LAYOUT_PANEL_OFF
+    };
+    let right = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h_full()
+        .child(
+            div()
+                .flex()
+                .gap(px(2.))
+                .pr(px(8.))
+                .child(title_action(
+                    "toggle-sidebar",
+                    sidebar_icon,
+                    "Toggle Primary Side Bar",
+                    "workbench.action.toggleSidebarVisibility",
+                    cx,
+                ))
+                .child(title_action(
+                    "toggle-panel",
+                    panel_icon,
+                    "Toggle Panel",
+                    "workbench.action.togglePanel",
+                    cx,
+                ))
+                .child(title_action(
+                    "toggle-aux",
+                    icons::LAYOUT_SIDEBAR_RIGHT_OFF,
+                    "Toggle Secondary Side Bar",
+                    "workbench.action.toggleAuxiliaryBar",
+                    cx,
+                )),
+        )
+        .child(window_control(
+            "min",
+            icons::CHROME_MINIMIZE,
+            WindowControlArea::Min,
+            false,
+        ))
+        .child(window_control(
+            "max",
+            icons::CHROME_MAXIMIZE,
+            WindowControlArea::Max,
+            false,
+        ))
+        .child(window_control(
+            "close",
+            icons::CHROME_CLOSE,
+            WindowControlArea::Close,
+            true,
+        ));
+
+    div()
+        .id("titlebar")
+        .window_control_area(WindowControlArea::Drag)
+        .h(px(TITLE_BAR_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .bg(theme::title_bar_bg())
+        .border_b_1()
+        .border_color(theme::title_bar_border())
+        .child(div().flex_none().h_full().child(wb.menu_bar.clone()))
+        .child(center)
+        .child(right)
+}
