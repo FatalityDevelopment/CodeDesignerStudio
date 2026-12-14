@@ -156,6 +156,32 @@ pub fn find(cx: &App, key: &str) -> Option<Setting> {
         .cloned()
 }
 
+/// A section's settings as JSON, keyed without the section's prefix (`ps2Online.logLevel` as `logLevel`), as the web
+/// build's `sectionSettingsJson` writes them for the emulator: every setting's value, defaults included, except
+/// those left empty with an empty default.
+pub fn section_json(cx: &App, section: &str) -> String {
+    let prefix = format!("{section}.");
+    let empty = |v: &Value| {
+        v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(|a| a.is_empty())
+    };
+    let mut values = Map::new();
+    let settings: Vec<Setting> = cx
+        .try_global::<Configuration>()
+        .map(|c| c.sections.iter().flat_map(|s| s.settings.clone()).collect())
+        .unwrap_or_default();
+    for setting in settings {
+        let Some(name) = setting.key.strip_prefix(&prefix) else {
+            continue;
+        };
+        let value = get(cx, setting.key);
+        if empty(&value) && empty(&setting.default) {
+            continue;
+        }
+        values.insert(name.to_owned(), value);
+    }
+    serde_json::to_string_pretty(&Value::Object(values)).unwrap_or_else(|_| "{}".into())
+}
+
 /// The user's value when it is set and of the right kind, else the default.
 pub fn get(cx: &App, key: &str) -> Value {
     let Some(setting) = find(cx, key) else {

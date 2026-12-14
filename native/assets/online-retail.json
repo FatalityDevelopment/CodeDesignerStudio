@@ -1,0 +1,270 @@
+{
+ "rooms": [
+  {
+   "name": "ENSIGNS ONLY",
+   "worldId": 64,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 1048577,
+   "password": ""
+  },
+  {
+   "name": "LIEUTENANTS ONLY",
+   "worldId": 65,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 33554434,
+   "password": ""
+  },
+  {
+   "name": "LT COMMANDERS ONLY",
+   "worldId": 66,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 50331652,
+   "password": ""
+  },
+  {
+   "name": "CAPTAINS ONLY",
+   "worldId": 67,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 67108872,
+   "password": ""
+  },
+  {
+   "name": "US EAST",
+   "worldId": 68,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 83886080,
+   "password": ""
+  },
+  {
+   "name": "US CENTRAL",
+   "worldId": 69,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 100663296,
+   "password": ""
+  },
+  {
+   "name": "US WEST",
+   "worldId": 70,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 117440512,
+   "password": ""
+  },
+  {
+   "name": "CANADA EAST",
+   "worldId": 71,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 134217728,
+   "password": ""
+  },
+  {
+   "name": "CANADA WEST",
+   "worldId": 72,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 150994944,
+   "password": ""
+  },
+  {
+   "name": "CLAN GAMES",
+   "worldId": 73,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 167772160,
+   "password": ""
+  },
+  {
+   "name": "E-SEALs",
+   "worldId": 74,
+   "maxPlayers": 256,
+   "securityLevel": 0,
+   "genericField": 184549376,
+   "password": ""
+  }
+ ],
+ "games": [
+  {
+   "name": "Breach Medley",
+   "maps": [
+    61,
+    62,
+    73
+   ]
+  },
+  {
+   "name": "Demolition Medley",
+   "maps": [
+    72,
+    83,
+    7,
+    9
+   ]
+  },
+  {
+   "name": "Escort Medley",
+   "maps": [
+    52,
+    53,
+    82
+   ]
+  },
+  {
+   "name": "Extraction Medley",
+   "maps": [
+    6,
+    10,
+    11,
+    71
+   ]
+  },
+  {
+   "name": "Suppression Medley",
+   "maps": [
+    2,
+    5,
+    8,
+    51
+   ]
+  },
+  {
+   "name": "Vigilance",
+   "maps": [
+    51
+   ]
+  },
+  {
+   "name": "The Mixer",
+   "maps": [
+    52
+   ]
+  },
+  {
+   "name": "Foxhunt",
+   "maps": [
+    53
+   ]
+  },
+  {
+   "name": "Sujo",
+   "maps": [
+    61
+   ]
+  },
+  {
+   "name": "Enowapi",
+   "maps": [
+    62
+   ]
+  },
+  {
+   "name": "Shadow Falls",
+   "maps": [
+    64
+   ]
+  },
+  {
+   "name": "Fish Hook",
+   "maps": [
+    71
+   ]
+  },
+  {
+   "name": "Crossroads",
+   "maps": [
+    72
+   ]
+  },
+  {
+   "name": "Sandstorm",
+   "maps": [
+    73
+   ]
+  },
+  {
+   "name": "Chain Reaction",
+   "maps": [
+    81
+   ]
+  },
+  {
+   "name": "Guidance",
+   "maps": [
+    82
+   ]
+  },
+  {
+   "name": "Requiem",
+   "maps": [
+    83
+   ]
+  },
+  {
+   "name": "Blizzard",
+   "maps": [
+    1
+   ]
+  },
+  {
+   "name": "Frostfire",
+   "maps": [
+    2
+   ]
+  },
+  {
+   "name": "Abandoned",
+   "maps": [
+    5
+   ]
+  },
+  {
+   "name": "The Ruins",
+   "maps": [
+    12
+   ]
+  },
+  {
+   "name": "Desert Glory",
+   "maps": [
+    6
+   ]
+  },
+  {
+   "name": "Night Stalker",
+   "maps": [
+    7
+   ]
+  },
+  {
+   "name": "Rat's Nest",
+   "maps": [
+    8
+   ]
+  },
+  {
+   "name": "Bitter Jungle",
+   "maps": [
+    9
+   ]
+  },
+  {
+   "name": "Blood Lake",
+   "maps": [
+    10
+   ]
+  },
+  {
+   "name": "Death Trap",
+   "maps": [
+    11
+   ]
+  }
+ ],
+ "patchUrl": "http://192.0.2.1:80/_socom2-prod/currentpatch/"
+}
