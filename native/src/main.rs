@@ -13,6 +13,10 @@ mod theme;
 mod workbench;
 
 fn main() {
+    // Claude Code starts this executable as the chat's studio MCP server: serve that, with no window.
+    if contrib::chat::studio::serve_if_asked() {
+        return;
+    }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {

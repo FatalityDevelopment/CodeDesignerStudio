@@ -5,7 +5,9 @@
 
 mod display;
 mod session;
+pub mod studio;
 mod transcript;
+pub mod ui_control;
 
 use std::collections::{HashMap, HashSet};
 
@@ -104,7 +106,26 @@ fn options(cx: &App) -> Options {
         effort: configuration::get_string(cx, "chat.claude.effort").to_string(),
         permission_mode: configuration::get_string(cx, "chat.claude.permissionMode").to_string(),
         claude_path: (!path.is_empty()).then(|| path.to_string().into()),
+        mcp_config: studio_config(cx),
     }
+}
+
+/// The studio MCP server for Claude Code: this executable in its MCP mode, told where the app listens. Left out
+/// when the user switched it off (chat.disabledMcpServers, as the web build's MCP Servers page sets it).
+fn studio_config(cx: &App) -> Option<String> {
+    let off = configuration::get(cx, "chat.disabledMcpServers")
+        .as_array()
+        .is_some_and(|a| a.iter().any(|s| s.as_str() == Some("studio")));
+    let server = ui_control::server(cx).filter(|_| !off)?;
+    let exe = std::env::current_exe().ok()?;
+    Some(
+        json!({ "mcpServers": { "studio": {
+            "command": exe.to_string_lossy(),
+            "args": ["--mcp-studio", "--port", server.port.to_string()],
+            "env": { "CDS_STUDIO_TOKEN": server.token },
+        } } })
+        .to_string(),
+    )
 }
 
 pub struct ChatView {
@@ -1287,6 +1308,13 @@ fn register_settings(cx: &mut App) {
                     "Path to the Claude Code executable (claude.exe). Empty finds it on PATH or where its installers put it.",
                 )
                 .order(5),
+                s(
+                    "chat.disabledMcpServers",
+                    Kind::Json,
+                    json!([]),
+                    "MCP servers kept out of the chat, by name: their tools are not sent, which saves tokens. Code Designer's own (studio) is not started at all.",
+                )
+                .order(6),
             ],
         },
     );
@@ -1294,6 +1322,7 @@ fn register_settings(cx: &mut App) {
 
 pub fn activate(cx: &mut App) {
     register_settings(cx);
+    ui_control::start(cx);
     contributions::register_view_container(
         cx,
         ViewContainer {

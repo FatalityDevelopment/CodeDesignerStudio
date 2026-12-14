@@ -29,6 +29,8 @@ pub struct Options {
     /// "ask" asks before edits and commands; the others are Claude Code's permission modes.
     pub permission_mode: String,
     pub claude_path: Option<PathBuf>,
+    /// The MCP servers Code Designer adds itself (the studio server), as Claude Code's --mcp-config takes them.
+    pub mcp_config: Option<String>,
 }
 
 /// The command-line arguments for a chat's Claude Code process.
@@ -57,6 +59,9 @@ pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
     }
     if !options.effort.is_empty() && options.effort != "default" {
         args.extend(["--effort".into(), options.effort.clone()]);
+    }
+    if let Some(config) = &options.mcp_config {
+        args.extend(["--mcp-config".into(), config.clone()]);
     }
     if let Some(id) = resume {
         args.extend(["--resume".into(), id.to_owned()]);
