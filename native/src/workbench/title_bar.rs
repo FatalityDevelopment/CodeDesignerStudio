@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, Image, ImageFormat, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    WindowControlArea, base::GlobalState, canvas, component::menu::AppMenuBar, div, img,
-    prelude::FluentBuilder, px, rgb,
+    App, AppContext, Context, Entity, Image, ImageFormat, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Window, WindowControlArea, base::GlobalState, canvas, component::menu::AppMenuBar, div,
+    img, prelude::FluentBuilder, px, rgb,
 };
 
 use super::{TITLE_BAR_HEIGHT, Workbench};
@@ -95,11 +95,20 @@ fn title_action(
         .rounded(px(5.))
         .hover(|s| s.bg(theme::toolbar_hover()))
         .child(icon16(glyph))
-        .on_click(
-            cx.listener(move |_, _: &ClickEvent, window, cx| {
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                claim_press(window, cx);
                 commands::execute(command, window, cx)
             }),
         )
+}
+
+/// Claims a press on the title bar: unclaimed, Windows takes it as the start of a window drag, so the release (and
+/// so a click) never arrives, and two presses are a caption double-click, which maximises or restores the window.
+fn claim_press(window: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
+    window.prevent_default();
 }
 
 /// Windows' caption buttons, as plain buttons acting on the press. They are not marked as window control areas: GPUI
@@ -132,8 +141,8 @@ fn window_control(
         }))
         // On the press, claimed: unclaimed, a press on the title bar starts Windows' window drag, and the release
         // (and so a click) never arrives.
-        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
-            cx.stop_propagation();
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            claim_press(window, cx);
             match area {
                 WindowControlArea::Min => window.minimize_window(),
                 WindowControlArea::Max => toggle_maximized(window),
@@ -259,9 +268,13 @@ pub fn render(
                 })
                 .child(icon(icons::SEARCH, px(14.)))
                 .child(folder)
-                .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
-                    commands::execute("workbench.action.quickOpen", window, cx)
-                })),
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, window, cx| {
+                        claim_press(window, cx);
+                        commands::execute("workbench.action.quickOpen", window, cx)
+                    }),
+                ),
         );
 
     let sidebar_icon = if wb.sidebar_visible {
