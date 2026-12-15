@@ -104,7 +104,7 @@ fn generation(cx: &App) -> u64 {
     console(cx).map(|c| c.generation).unwrap_or(0)
 }
 
-fn log(cx: &mut App, line: impl Into<String>) {
+pub fn log(cx: &mut App, line: impl Into<String>) {
     output::append(cx, OUTPUT_CHANNEL, line.into());
 }
 

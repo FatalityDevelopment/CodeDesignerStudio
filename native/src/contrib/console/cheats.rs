@@ -1,0 +1,979 @@
+//! Cheats (`web/src/contrib/console/cheatModel.ts`, `cheatLists.ts`, `cdsLanguage.ts`): a game's cheat lists, each
+//! cheat a name, a section, on or off, and its source (raw codes and Code Designer Script, mixed: a raw
+//! `AAAAAAAA VVVVVVVV` line is CDS too), with notes. Lists are JSON files, `cheats/<serial>/<list>.json` in the open
+//! folder (in Studio's own folder with none open), the same files the web build writes. Scripts compile with the
+//! emulator's own compiler (`<program> cds compile - --json`), so what is written here is what the emulator runs.
+//! Codes go to the emulator once (memory writes) or to its cheat engine (Cheats.Add, applied every frame).
+
+use std::{
+    collections::HashMap,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use gpui_kit::{App, AsyncApp, Global};
+use serde_json::Value;
+
+use super::{
+    cdp::{self, pb},
+    launch, target,
+};
+use crate::{base::storage, platform::configuration};
+
+pub const FOLDER: &str = "cheats";
+
+// ── The model ───────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Cheat {
+    pub name: String,
+    pub section: Option<String>,
+    pub enabled: bool,
+    /// Raw codes and CDS.
+    pub source: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CheatList {
+    pub title: String,
+    /// The game's serial.
+    pub game: Option<String>,
+    pub cheats: Vec<Cheat>,
+}
+
+fn text(v: &Value, k: &str) -> String {
+    v.get(k)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn some(s: String) -> Option<String> {
+    (!s.is_empty()).then_some(s)
+}
+
+/// A list from its file's text; a cheat without a name or source is kept with defaults.
+pub fn parse_list(json: &str, fallback_title: &str) -> Result<CheatList, String> {
+    let data: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let cheats = data
+        .get("cheats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| c.is_object())
+        .map(|c| Cheat {
+            name: text(c, "name"),
+            section: some(text(c, "section")),
+            enabled: c.get("enabled").and_then(Value::as_bool) != Some(false),
+            source: text(c, "source"),
+            notes: some(text(c, "notes")),
+        })
+        .collect();
+    Ok(CheatList {
+        title: some(text(&data, "title")).unwrap_or_else(|| fallback_title.to_owned()),
+        game: some(text(&data, "game")),
+        cheats,
+    })
+}
+
+/// A list as its file holds it (2-space JSON, empty fields left out).
+pub fn serialize_list(list: &CheatList) -> String {
+    let cheats: Vec<Value> = list
+        .cheats
+        .iter()
+        .map(|c| {
+            let mut o = serde_json::Map::new();
+            o.insert("name".into(), c.name.clone().into());
+            if let Some(s) = &c.section {
+                o.insert("section".into(), s.clone().into());
+            }
+            o.insert("enabled".into(), c.enabled.into());
+            o.insert("source".into(), c.source.clone().into());
+            if let Some(n) = &c.notes {
+                o.insert("notes".into(), n.clone().into());
+            }
+            Value::Object(o)
+        })
+        .collect();
+    let mut o = serde_json::Map::new();
+    o.insert("title".into(), list.title.clone().into());
+    if let Some(g) = &list.game {
+        o.insert("game".into(), g.clone().into());
+    }
+    o.insert("cheats".into(), cheats.into());
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default()
+    )
+}
+
+/// A raw `AAAAAAAA VVVVVVVV` line.
+pub fn is_raw_line(line: &str) -> bool {
+    let mut parts = line.split_whitespace();
+    let hex8 = |p: Option<&str>| {
+        p.is_some_and(|p| p.len() == 8 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+    hex8(parts.next()) && hex8(parts.next()) && parts.next().is_none()
+}
+
+/// Pasted text as cheats: each `#Name`, `[Name]` or plain name line starts a cheat, the code lines under it are its
+/// source. Lines before any name become one cheat named "Pasted".
+pub fn parse_pasted(pasted: &str) -> Vec<Cheat> {
+    let mut cheats: Vec<Cheat> = Vec::new();
+    for raw in pasted.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let bracket = line
+            .strip_prefix('[')
+            .and_then(|l| l.strip_suffix(']'))
+            .filter(|l| !l.is_empty());
+        let hash = line
+            .strip_prefix('#')
+            .map(str::trim)
+            .filter(|l| !l.is_empty());
+        if bracket.is_some() || hash.is_some() || !is_raw_line(line) {
+            cheats.push(Cheat {
+                name: bracket.or(hash).unwrap_or(line).trim().to_owned(),
+                enabled: true,
+                ..Default::default()
+            });
+            continue;
+        }
+        if cheats.is_empty() {
+            cheats.push(Cheat {
+                name: "Pasted".into(),
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        let current = cheats.last_mut().unwrap();
+        let code = line
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_uppercase();
+        if !current.source.is_empty() {
+            current.source.push('\n');
+        }
+        current.source.push_str(&code);
+    }
+    cheats.retain(|c| !c.source.is_empty());
+    cheats
+}
+
+/// A raw code as numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Code {
+    pub code: u32,
+    pub value: u32,
+}
+
+pub fn code_text(c: &Code) -> String {
+    format!("{:08X} {:08X}", c.code, c.value)
+}
+
+/// Codes as memory writes, for sending once: 0/1/2 codes are byte, half and word writes to EE RAM. The others
+/// (increments, conditionals, timers, serial writes) only make sense applied every frame, so they are counted, not
+/// written.
+pub fn once_writes(codes: &[Code]) -> (Vec<(u64, Vec<u8>)>, usize) {
+    let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut engine_only = 0;
+    for c in codes {
+        let size = match c.code >> 28 {
+            0 => 1,
+            1 => 2,
+            2 => 4,
+            _ => {
+                engine_only += 1;
+                continue;
+            }
+        };
+        let address = u64::from(c.code & 0x01ff_ffff);
+        let bytes = c.value.to_le_bytes()[..size].to_vec();
+        match writes.last_mut() {
+            Some((at, data)) if *at + data.len() as u64 == address => data.extend(bytes),
+            _ => writes.push((address, bytes)),
+        }
+    }
+    (writes, engine_only)
+}
+
+/// Codes as a .bin of raw pairs: code then value, each a little-endian word.
+pub fn codes_binary(codes: &[Code]) -> Vec<u8> {
+    codes
+        .iter()
+        .flat_map(|c| {
+            c.code
+                .to_le_bytes()
+                .into_iter()
+                .chain(c.value.to_le_bytes())
+        })
+        .collect()
+}
+
+/// The name a list's codes are applied under by the emulator's cheat engine.
+pub fn engine_name(list: &CheatList) -> String {
+    format!("list: {}", list.title)
+}
+
+/// `3 codes`, `1 code`.
+pub fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+// ── What the compiler reports (`ps2 cds … --json`) ──────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub error: bool,
+    pub line: u32,
+    pub column: u32,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CdsResult {
+    pub errors: bool,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Code, value and the source line it came from.
+    pub codes: Vec<(Code, u32)>,
+}
+
+impl CdsResult {
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            errors: true,
+            diagnostics: vec![Diagnostic {
+                error: true,
+                line: 1,
+                column: 1,
+                message: message.into(),
+            }],
+            codes: Vec::new(),
+        }
+    }
+
+    pub fn code_list(&self) -> Vec<Code> {
+        self.codes.iter().map(|(c, _)| *c).collect()
+    }
+
+    pub fn codes_text(&self) -> String {
+        self.codes
+            .iter()
+            .map(|(c, _)| code_text(c))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn first_error(&self) -> Option<&Diagnostic> {
+        self.diagnostics.iter().find(|d| d.error)
+    }
+}
+
+fn hex(v: &Value, k: &str) -> Option<u32> {
+    u32::from_str_radix(v.get(k)?.as_str()?.trim_start_matches("0x"), 16).ok()
+}
+
+pub fn parse_result(v: &Value) -> CdsResult {
+    let num = |d: &Value, k: &str| d.get(k).and_then(Value::as_u64).unwrap_or(1) as u32;
+    CdsResult {
+        errors: v.get("errors").and_then(Value::as_bool).unwrap_or(false),
+        diagnostics: v
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|d| Diagnostic {
+                error: text(d, "severity") != "warning",
+                line: num(d, "line"),
+                column: num(d, "column"),
+                message: text(d, "message"),
+            })
+            .collect(),
+        codes: v
+            .get("codes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                Some((
+                    Code {
+                        code: hex(c, "code")?,
+                        value: hex(c, "value")?,
+                    },
+                    num(c, "line"),
+                ))
+            })
+            .collect(),
+    }
+}
+
+/// Plain codes (a console without a CDS compiler): each `AAAAAAAA VVVVVVVV` line as it is.
+pub fn compile_plain(source: &str) -> CdsResult {
+    let mut r = CdsResult::default();
+    for (i, line) in source.lines().enumerate() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with("//") || l.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = l
+            .split(|c: char| c.is_whitespace() || c == ':')
+            .filter(|p| !p.is_empty())
+            .collect();
+        match parts.as_slice() {
+            [a, b] if is_raw_line(&format!("{a} {b}")) => r.codes.push((
+                Code {
+                    code: u32::from_str_radix(a, 16).unwrap_or(0),
+                    value: u32::from_str_radix(b, 16).unwrap_or(0),
+                },
+                i as u32 + 1,
+            )),
+            _ => {
+                r.errors = true;
+                r.diagnostics.push(Diagnostic {
+                    error: true,
+                    line: i as u32 + 1,
+                    column: 1,
+                    message: "Not a code (AAAAAAAA VVVVVVVV).".into(),
+                });
+            }
+        }
+    }
+    r
+}
+
+/// Whether the connected console's cheats are Code Designer Script (the PS2's); other consoles' are plain codes.
+pub fn uses_cds(cx: &App) -> bool {
+    target::description(cx)
+        .and_then(|d| d.system.as_ref())
+        .is_none_or(|s| s.id.is_empty() || s.id == "ps2")
+}
+
+/// The emulator that compiles scripts: the first launch configuration's program.
+pub fn compiler_program(cx: &App) -> Option<String> {
+    let config = launch::configurations(cx).into_iter().next()?;
+    let mut program = config.program;
+    while let Some(start) = program.find("${config:") {
+        let len = program[start..].find('}')?;
+        let key = program[start + 9..start + len].to_owned();
+        let value = match configuration::get(cx, &key) {
+            Value::String(s) => s,
+            _ => String::new(),
+        };
+        program.replace_range(start..start + len + 1, &value);
+    }
+    (!program.trim().is_empty()).then_some(program)
+}
+
+/// Runs the compiler (off the UI thread): `<program> cds compile - --json`, the script on standard input, includes
+/// found from `dir`.
+pub fn run_cds(program: &str, source: &str, dir: Option<&Path>) -> Result<CdsResult, String> {
+    let mut command = Command::new(program);
+    command
+        .args(["cds", "compile", "-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = dir.filter(|d| d.is_dir()) {
+        command.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("The CDS compiler ({program}) could not start: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(source.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let text = stdout.trim();
+    if text.starts_with('{')
+        && let Ok(v) = serde_json::from_str::<Value>(text)
+    {
+        return Ok(parse_result(&v));
+    }
+    let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let detail = if detail.is_empty() {
+        "no output".into()
+    } else {
+        detail
+    };
+    Err(
+        if detail.to_lowercase().contains("unknown command")
+            || detail.to_lowercase().contains("usage")
+        {
+            format!("This emulator has no CDS compiler (`cds` command): {detail}")
+        } else {
+            format!("The CDS compiler failed: {detail}")
+        },
+    )
+}
+
+// ── The game's lists ────────────────────────────────────────────────────────
+
+/// A list and the file it is kept in (its name without `.json`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListFile {
+    pub file: String,
+    pub list: CheatList,
+}
+
+#[derive(Default)]
+pub struct Lists {
+    pub game: String,
+    pub lists: Vec<ListFile>,
+    /// The list the manager shows, by file.
+    pub active: String,
+    /// Compiles by source (and console), so unchanged cheats are not compiled again.
+    compiled: HashMap<String, CdsResult>,
+    loaded_for: Option<(String, Option<PathBuf>)>,
+}
+
+impl Global for Lists {}
+
+/// The running game's serial, or "unknown".
+pub fn game_key(cx: &App) -> String {
+    target::description(cx)
+        .and_then(|d| d.game.as_ref())
+        .map(|g| g.serial.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// Where lists are kept: `cheats/` in the open folder, else in Studio's own folder.
+pub fn cheats_dir(cx: &App) -> PathBuf {
+    crate::contrib::files::folder(cx)
+        .map(|f| f.join(FOLDER))
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
+                .join("CodeDesignerStudio")
+                .join(FOLDER)
+        })
+}
+
+/// Where scripts find their includes: the open folder.
+pub fn script_folder(cx: &App) -> Option<PathBuf> {
+    crate::contrib::files::folder(cx)
+}
+
+pub fn file_name_for(title: &str) -> String {
+    let name: String = title
+        .chars()
+        .map(|c| {
+            if "<>:\"/\\|?*".contains(c) || (c as u32) < 32 {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        "cheats".into()
+    } else {
+        name
+    }
+}
+
+fn read_lists(dir: &Path) -> (Vec<ListFile>, Vec<String>) {
+    let mut lists = Vec::new();
+    let mut errors = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = e.path();
+        if !path.is_file()
+            || !path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+        {
+            continue;
+        }
+        let file = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| parse_list(&t, &file))
+        {
+            Ok(list) => lists.push(ListFile { file, list }),
+            Err(err) => errors.push(format!(
+                "Cheat list {} could not be read: {err}",
+                path.display()
+            )),
+        }
+    }
+    lists.sort_by(|a, b| {
+        a.list
+            .title
+            .to_lowercase()
+            .cmp(&b.list.title.to_lowercase())
+    });
+    (lists, errors)
+}
+
+/// Loads the running game's lists when the game or the folder changed (views call this as they draw).
+pub fn ensure_loaded(cx: &mut App) {
+    let game = game_key(cx);
+    let folder = crate::contrib::files::folder(cx);
+    let key = (game.clone(), folder);
+    if cx.default_global::<Lists>().loaded_for.as_ref() == Some(&key) {
+        return;
+    }
+    reload(cx);
+}
+
+/// Reads the running game's lists again from disk.
+pub fn reload(cx: &mut App) {
+    let game = game_key(cx);
+    let folder = crate::contrib::files::folder(cx);
+    let (lists, errors) = read_lists(&cheats_dir(cx).join(&game));
+    for e in errors {
+        target::log(cx, format!("[error] {e}"));
+    }
+    let remembered = storage::get_string(&format!("cheatLists.active.{game}")).unwrap_or_default();
+    let state = cx.default_global::<Lists>();
+    state.active = if lists.iter().any(|l| l.file == remembered) {
+        remembered
+    } else {
+        lists.first().map(|l| l.file.clone()).unwrap_or_default()
+    };
+    state.game = game.clone();
+    state.lists = lists;
+    state.loaded_for = Some((game, folder));
+    cx.refresh_windows();
+}
+
+pub fn lists(cx: &App) -> &[ListFile] {
+    cx.try_global::<Lists>()
+        .map(|l| l.lists.as_slice())
+        .unwrap_or_default()
+}
+
+pub fn active(cx: &App) -> Option<&ListFile> {
+    let state = cx.try_global::<Lists>()?;
+    state
+        .lists
+        .iter()
+        .find(|l| l.file == state.active)
+        .or(state.lists.first())
+}
+
+pub fn set_active(cx: &mut App, file: &str) {
+    let state = cx.default_global::<Lists>();
+    state.active = file.to_owned();
+    storage::set(&format!("cheatLists.active.{}", state.game), file);
+    cx.refresh_windows();
+}
+
+/// Writes a list's file.
+fn write_list(cx: &App, game: &str, entry: &ListFile) -> Result<(), String> {
+    let dir = cheats_dir(cx).join(game);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut list = entry.list.clone();
+    list.game.get_or_insert_with(|| game.to_owned());
+    std::fs::write(
+        dir.join(format!("{}.json", entry.file)),
+        serialize_list(&list),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Replaces a list (by file) and saves it.
+pub fn put_list(cx: &mut App, file: &str, list: CheatList) {
+    let state = cx.default_global::<Lists>();
+    let entry = ListFile {
+        file: file.to_owned(),
+        list,
+    };
+    match state.lists.iter_mut().find(|l| l.file == file) {
+        Some(l) => *l = entry.clone(),
+        None => state.lists.push(entry.clone()),
+    }
+    let game = state.game.clone();
+    if let Err(e) = write_list(cx, &game, &entry) {
+        target::log(
+            cx,
+            format!("[error] The cheat list could not be saved: {e}"),
+        );
+    }
+    cx.refresh_windows();
+}
+
+pub fn create_list(cx: &mut App, title: &str) -> String {
+    let state = cx.default_global::<Lists>();
+    let taken: Vec<String> = state.lists.iter().map(|l| l.file.to_lowercase()).collect();
+    let base = file_name_for(title);
+    let mut file = base.clone();
+    let mut n = 2;
+    while taken.contains(&file.to_lowercase()) {
+        file = format!("{base} {n}");
+        n += 1;
+    }
+    let game = state.game.clone();
+    put_list(
+        cx,
+        &file,
+        CheatList {
+            title: title.to_owned(),
+            game: Some(game),
+            cheats: Vec::new(),
+        },
+    );
+    set_active(cx, &file);
+    file
+}
+
+pub fn delete_list(cx: &mut App, file: &str) {
+    let state = cx.default_global::<Lists>();
+    state.lists.retain(|l| l.file != file);
+    let game = state.game.clone();
+    let path = cheats_dir(cx).join(game).join(format!("{file}.json"));
+    let _ = std::fs::remove_file(path);
+    cx.refresh_windows();
+}
+
+/// Adds cheats to a list (the active one, or a new "Cheats" list when there is none).
+pub fn add_cheats(cx: &mut App, cheats: Vec<Cheat>) {
+    ensure_loaded(cx);
+    let file = match active(cx) {
+        Some(l) => l.file.clone(),
+        None => create_list(cx, "Cheats"),
+    };
+    let Some(mut list) = lists(cx)
+        .iter()
+        .find(|l| l.file == file)
+        .map(|l| l.list.clone())
+    else {
+        return;
+    };
+    list.cheats.extend(cheats);
+    put_list(cx, &file, list);
+}
+
+// ── Compiling and sending ───────────────────────────────────────────────────
+
+fn compile_key(cx: &App, source: &str) -> String {
+    format!(
+        "{}\n{}\n{source}",
+        target::description(cx)
+            .and_then(|d| d.system.as_ref())
+            .map(|s| s.id.clone())
+            .unwrap_or_default(),
+        script_folder(cx)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    )
+}
+
+/// A compile already done for this source, if any.
+pub fn compiled(cx: &App, source: &str) -> Option<CdsResult> {
+    cx.try_global::<Lists>()?
+        .compiled
+        .get(&compile_key(cx, source))
+        .cloned()
+}
+
+/// Compiles a cheat's source (off the UI thread for scripts); `done` gets the result on the UI thread.
+pub fn compile(cx: &mut App, source: String, done: impl FnOnce(CdsResult, &mut App) + 'static) {
+    if source.trim().is_empty() {
+        done(CdsResult::default(), cx);
+        return;
+    }
+    if !uses_cds(cx) {
+        done(compile_plain(&source), cx);
+        return;
+    }
+    let key = compile_key(cx, &source);
+    if let Some(r) = cx.default_global::<Lists>().compiled.get(&key).cloned() {
+        done(r, cx);
+        return;
+    }
+    let Some(program) = compiler_program(cx) else {
+        done(
+            CdsResult::failed(
+                "No emulator to compile with: set Ps2Emulator's path, or add a launch configuration.",
+            ),
+            cx,
+        );
+        return;
+    };
+    let dir = script_folder(cx);
+    let task = cx
+        .background_executor()
+        .spawn(async move { run_cds(&program, &source, dir.as_deref()) });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = task.await.unwrap_or_else(CdsResult::failed);
+        cx.update(|cx| {
+            let cache = &mut cx.default_global::<Lists>().compiled;
+            if cache.len() > 500 {
+                cache.clear();
+            }
+            cache.insert(key, result.clone());
+            done(result, cx);
+        });
+    })
+    .detach();
+}
+
+/// What compiling a list gives: its codes, or the first cheat that did not compile and why.
+pub type ListCodes = Result<Vec<Code>, (Cheat, CdsResult)>;
+type ListDone = Box<dyn FnOnce(ListCodes, &mut App)>;
+
+/// Compiles a list's ticked cheats; `done` gets their codes, or the first cheat that did not compile.
+pub fn list_codes(cx: &mut App, list: CheatList, done: impl FnOnce(ListCodes, &mut App) + 'static) {
+    let cheats: Vec<Cheat> = list
+        .cheats
+        .into_iter()
+        .filter(|c| c.enabled && !c.source.trim().is_empty())
+        .collect();
+    fn step(
+        cx: &mut App,
+        mut rest: std::vec::IntoIter<Cheat>,
+        mut codes: Vec<Code>,
+        done: ListDone,
+    ) {
+        let Some(cheat) = rest.next() else {
+            done(Ok(codes), cx);
+            return;
+        };
+        compile(cx, cheat.source.clone(), move |r, cx| {
+            if r.errors {
+                done(Err((cheat, r)), cx);
+                return;
+            }
+            codes.extend(r.code_list());
+            step(cx, rest, codes, done);
+        });
+    }
+    step(cx, cheats.into_iter(), Vec::new(), Box::new(done));
+}
+
+/// The format codes go to the engine in: the PS2's raw codes, else the engine's first format.
+pub fn engine_format(cx: &App) -> String {
+    if uses_cds(cx) {
+        return "ps2-raw".into();
+    }
+    target::description(cx)
+        .and_then(|d| d.cheat_formats.first().cloned())
+        .unwrap_or_else(|| "raw".into())
+}
+
+/// Sends codes to the emulator's cheat engine under `name` (replacing what it held under it), or removes them when
+/// there are none. `done` says what happened.
+pub fn send_to_engine(
+    cx: &mut App,
+    name: String,
+    codes: Vec<Code>,
+    done: impl FnOnce(Result<String, String>, &mut App) + 'static,
+) {
+    let Some(cdp) = target::connection(cx) else {
+        done(Err("No emulator is connected.".into()), cx);
+        return;
+    };
+    let format = engine_format(cx);
+    let count = codes.len();
+    let code = codes.iter().map(code_text).collect::<Vec<_>>().join("\n");
+    let task = cdp::run(async move {
+        let mut client = cdp.cheats_client();
+        let _ = client
+            .remove(pb::RemoveCheatRequest { id: name.clone() })
+            .await;
+        if count == 0 {
+            return Ok(tonic::Response::new(()));
+        }
+        client
+            .add(pb::AddCheatRequest {
+                cheat: Some(pb::Cheat {
+                    id: String::new(),
+                    name,
+                    format,
+                    code,
+                    enabled: true,
+                }),
+            })
+            .await
+            .map(|_| tonic::Response::new(()))
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = task.await;
+        cx.update(|cx| {
+            done(
+                match result {
+                    Ok(Ok(_)) if count == 0 => {
+                        Ok("No cheat is ticked: the engine applies none of these.".into())
+                    }
+                    Ok(Ok(_)) => Ok(format!(
+                        "The cheat engine applies {} every frame.",
+                        plural(count, "code")
+                    )),
+                    Ok(Err(s)) => Err(cdp::describe(&s)),
+                    Err(e) => Err(e),
+                },
+                cx,
+            )
+        });
+    })
+    .detach();
+}
+
+/// Stops the engine applying what it holds under `name`.
+pub fn remove_from_engine(cx: &mut App, name: String) {
+    send_to_engine(cx, name, Vec::new(), |_, _| {});
+}
+
+/// Writes codes once (0/1/2 codes as memory writes); says how many bytes, and how many only the engine can apply.
+pub fn send_once(
+    cx: &mut App,
+    codes: Vec<Code>,
+    done: impl FnOnce(Result<String, String>, &mut App) + 'static,
+) {
+    let Some(cdp) = target::connection(cx) else {
+        done(Err("No emulator is connected.".into()), cx);
+        return;
+    };
+    let space = target::description(cx)
+        .and_then(|d| d.cpus.iter().find(|c| c.id == "ee").or(d.cpus.first()))
+        .map(|c| c.code_space.clone())
+        .unwrap_or_else(|| "ee".into());
+    let (writes, engine_only) = once_writes(&codes);
+    let task = cdp::run(async move {
+        let mut client = cdp.memory_client();
+        let mut bytes = 0;
+        for (address, data) in writes {
+            bytes += data.len();
+            client
+                .write(pb::WriteMemoryRequest {
+                    address: Some(pb::Address {
+                        space: space.clone(),
+                        address,
+                    }),
+                    data,
+                })
+                .await?;
+        }
+        Ok(tonic::Response::new(bytes))
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = task.await;
+        cx.update(|cx| {
+            done(
+                match result {
+                    Ok(Ok(r)) => Ok(format!(
+                        "Wrote {} bytes{}.",
+                        r.into_inner(),
+                        if engine_only > 0 {
+                            format!("; {engine_only} codes (conditionals, timers…) only work in the cheat engine")
+                        } else {
+                            String::new()
+                        }
+                    )),
+                    Ok(Err(s)) => Err(cdp::describe(&s)),
+                    Err(e) => Err(e),
+                },
+                cx,
+            )
+        });
+    })
+    .detach();
+}
+
+/// Whether the engine holds `name` now; `done` gets the answer (false when it cannot say).
+pub fn engine_holds(cx: &mut App, name: String, done: impl FnOnce(bool, &mut App) + 'static) {
+    let Some(cdp) = target::connection(cx) else {
+        done(false, cx);
+        return;
+    };
+    let task = cdp::run(async move { cdp.cheats_client().list(pb::ListCheatsRequest {}).await });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = task.await;
+        let holds = matches!(&result, Ok(Ok(r)) if r.get_ref().cheats.iter().any(|c| c.id == name && c.enabled));
+        cx.update(|cx| done(holds, cx));
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_and_writes_lists_as_the_web_build() {
+        let list = parse_list(
+            r#"{"title":"SOCOM","cheats":[{"name":"Ammo","enabled":false,"source":"20123456 000003E8","section":"Weapons"},{"source":"x"}]}"#,
+            "file",
+        )
+        .unwrap();
+        assert_eq!(list.title, "SOCOM");
+        assert!(!list.cheats[0].enabled);
+        assert!(list.cheats[1].enabled);
+        assert_eq!(list.cheats[0].section.as_deref(), Some("Weapons"));
+        let again = parse_list(&serialize_list(&list), "file").unwrap();
+        assert_eq!(again, list);
+        assert!(!serialize_list(&list).contains("notes"));
+    }
+
+    #[test]
+    fn splits_pasted_codes_into_cheats() {
+        let c = parse_pasted(
+            "20000000 00000001\n#Health\n20123456 000003e8\n[Ammo]\n20789abc   000001f4\n201000aa 00000001\n",
+        );
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[0].name, "Pasted");
+        assert_eq!(c[1].source, "20123456 000003E8");
+        assert_eq!(c[2].name, "Ammo");
+        assert_eq!(c[2].source, "20789ABC 000001F4\n201000AA 00000001");
+    }
+
+    #[test]
+    fn writes_simple_codes_once_and_counts_the_rest() {
+        let codes = [
+            Code {
+                code: 0x2010_0000,
+                value: 0x1122_3344,
+            },
+            Code {
+                code: 0x1010_0004,
+                value: 0x5566,
+            },
+            Code {
+                code: 0xD010_0000,
+                value: 1,
+            },
+        ];
+        let (writes, engine_only) = once_writes(&codes);
+        assert_eq!(engine_only, 1);
+        assert_eq!(
+            writes,
+            vec![(0x0010_0000, vec![0x44, 0x33, 0x22, 0x11, 0x66, 0x55])]
+        );
+        assert_eq!(
+            codes_binary(&codes[..1]),
+            [0, 0, 0x10, 0x20, 0x44, 0x33, 0x22, 0x11]
+        );
+    }
+
+    #[test]
+    fn reads_the_compiler_json() {
+        let r = parse_result(&serde_json::json!({
+            "errors": true,
+            "diagnostics": [{"severity":"error","code":null,"line":2,"column":5,"message":"unknown"}],
+            "codes": [{"code":"20123456","value":"000003E8","line":1}],
+        }));
+        assert!(r.errors);
+        assert_eq!(r.first_error().unwrap().line, 2);
+        assert_eq!(r.codes_text(), "20123456 000003E8");
+        let p = compile_plain("20123456 000003e8\n\nnot a code");
+        assert_eq!(p.codes.len(), 1);
+        assert!(p.errors);
+        assert_eq!(p.diagnostics[0].line, 3);
+    }
+}
