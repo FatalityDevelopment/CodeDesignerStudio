@@ -1401,7 +1401,7 @@ fn register_settings(cx: &mut App) {
                     "chat.disabledMcpServers",
                     Kind::Json,
                     json!([]),
-                    "MCP servers kept out of the chat, by name: their tools are not sent, which saves tokens. Code Designer's own (studio) is not started at all.",
+                    "MCP servers kept out of the chat, by name: their tools are not sent, which saves tokens. Code Designer Studio's own (studio) is not started at all.",
                 )
                 .order(6),
             ],

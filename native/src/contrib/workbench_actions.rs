@@ -210,7 +210,7 @@ pub fn activate(cx: &mut App) {
         ),
         (
             Command::new("workbench.action.showAboutDialog", "About", |_, cx| {
-                output::log(cx, "Code Designer 0.1.0 (native): a PlayStation 2 debugger workbench for Ps2Emulator.");
+                output::log(cx, "Code Designer Studio 0.1.0 (native): a workbench for hacking and debugging PlayStation 2 games with Ps2Emulator.");
                 workbench::update(cx, |wb, cx| wb.show_panel_container("output", cx));
             })
             .category("Help"),

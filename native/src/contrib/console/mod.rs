@@ -106,7 +106,7 @@ fn register_settings(cx: &mut App) {
             settings: vec![
                 s("ps2Emulator.path", Kind::String, json!(""), "Path to Ps2Emulator (ps2.exe).").order(1).common(),
                 s("ps2Emulator.debugServer", Kind::String, json!("127.0.0.1:28100"), "Address of Ps2Emulator's debug server (ps2 … --debug-server).").order(2),
-                s("ps2Emulator.bios", Kind::String, json!(""), "The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer: use your own dump.").order(3).common(),
+                s("ps2Emulator.bios", Kind::String, json!(""), "The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer Studio: use your own dump.").order(3).common(),
                 s("ps2Emulator.nvram", Kind::String, json!(""), "The NVRAM file beside the BIOS (scphNNNNN.nvm). Empty: Ps2Emulator uses its own.").order(4),
                 s("ps2Emulator.memoryCard1", Kind::String, json!(""), "The memory card in slot 1 when Studio starts Ps2Emulator (--memcard): a card image (.ps2) or a folder of saves. Created blank if missing; saved when the emulator stops. Empty: the slot starts empty.").order(5).common(),
                 s("ps2Emulator.memoryCard2", Kind::String, json!(""), "The memory card in slot 2 (--memcard2): a card image or a folder of saves, as for slot 1.").order(6),

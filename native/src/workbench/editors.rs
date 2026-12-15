@@ -189,14 +189,14 @@ pub fn update_title(window: &mut Window, cx: &mut App) {
     let title = read(cx, |wb, cx| {
         wb.active_editor().map(|e| {
             format!(
-                "{}{} - Code Designer",
+                "{}{} - Code Designer Studio",
                 if e.is_dirty(cx) { "● " } else { "" },
                 e.input.title
             )
         })
     })
     .flatten()
-    .unwrap_or_else(|| "Code Designer".into());
+    .unwrap_or_else(|| "Code Designer Studio".into());
     window.set_window_title(&title);
 }
 

@@ -28,5 +28,5 @@ pub fn activate_contributions(cx: &mut App) {
     chat::activate(cx);
     // After every container is registered.
     workbench_actions::activate_container_commands(cx);
-    crate::platform::output::log(cx, "Code Designer started");
+    crate::platform::output::log(cx, "Code Designer Studio started");
 }

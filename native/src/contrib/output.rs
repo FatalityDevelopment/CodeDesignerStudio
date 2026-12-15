@@ -19,8 +19,13 @@ use crate::{
     theme, workbench,
 };
 
-fn active_channel(_: &App) -> SharedString {
+fn active_channel(cx: &App) -> SharedString {
+    // A saved channel that is gone (the main channel's old name) falls back to the main one.
     crate::base::storage::get_string("output.channel")
+        .filter(|name| {
+            cx.try_global::<Channels>()
+                .is_some_and(|c| c.channels.iter().any(|(n, _)| n == name))
+        })
         .map(Into::into)
         .unwrap_or_else(|| output::MAIN_CHANNEL.into())
 }

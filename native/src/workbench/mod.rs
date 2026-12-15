@@ -337,7 +337,7 @@ pub fn open_window(cx: &mut App, on_ready: impl FnOnce(&mut Window, &mut App) + 
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Code Designer".into()),
+                title: Some("Code Designer Studio".into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),

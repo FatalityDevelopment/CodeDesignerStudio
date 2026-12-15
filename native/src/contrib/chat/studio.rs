@@ -171,7 +171,7 @@ pub fn tools() -> Value {
         ),
         tool(
             "ui_read_output",
-            "The text of an Output channel (the whole of it, beyond what a screenshot shows): Emulator, Code Designer, Claude... Without channel, lists the channels.",
+            "The text of an Output channel (the whole of it, beyond what a screenshot shows): Emulator, Code Designer Studio, Claude... Without channel, lists the channels.",
             schema(
                 json!({
                     "channel": str_prop("The channel's name."), "last": num_prop("Only the last this many lines."),
