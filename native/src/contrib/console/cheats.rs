@@ -176,10 +176,10 @@ pub fn code_text(c: &Code) -> String {
     format!("{:08X} {:08X}", c.code, c.value)
 }
 
-/// Codes as memory writes, for sending once: 0/1/2 codes are byte, half and word writes to EE RAM. The others
-/// (increments, conditionals, timers, serial writes) only make sense applied every frame, so they are counted, not
-/// written.
-pub fn once_writes(codes: &[Code]) -> (Vec<(u64, Vec<u8>)>, usize) {
+/// Codes as memory writes, for sending once: 0/1/2 codes are byte, half and word writes at the address `mask` keeps
+/// (EE RAM's offset on the PS2, the CPU's address elsewhere). The others (increments, conditionals, timers, serial
+/// writes) only make sense applied every frame, so they are counted, not written.
+pub fn once_writes(codes: &[Code], mask: u32) -> (Vec<(u64, Vec<u8>)>, usize) {
     let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut engine_only = 0;
     for c in codes {
@@ -192,7 +192,7 @@ pub fn once_writes(codes: &[Code]) -> (Vec<(u64, Vec<u8>)>, usize) {
                 continue;
             }
         };
-        let address = u64::from(c.code & 0x01ff_ffff);
+        let address = u64::from(c.code & mask);
         let bytes = c.value.to_le_bytes()[..size].to_vec();
         match writes.last_mut() {
             Some((at, data)) if *at + data.len() as u64 == address => data.extend(bytes),
@@ -346,17 +346,55 @@ pub fn compile_plain(source: &str) -> CdsResult {
     r
 }
 
-/// Whether the connected console's cheats are Code Designer Script (the PS2's); other consoles' are plain codes.
-pub fn uses_cds(cx: &App) -> bool {
+/// The connected console ("ps2", "nds", "xbox"), or the PS2 with none connected.
+pub fn console_id(cx: &App) -> String {
     target::description(cx)
         .and_then(|d| d.system.as_ref())
-        .is_none_or(|s| s.id.is_empty() || s.id == "ps2")
+        .map(|s| s.id.clone())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "ps2".into())
 }
 
-/// The emulator that compiles scripts: the first launch configuration's program.
-pub fn compiler_program(cx: &App) -> Option<String> {
-    let config = launch::configurations(cx).into_iter().next()?;
-    let mut program = config.program;
+/// Whether a source goes through a CDS compiler: every PS2 source (raw codes are CDS too); on another console with a
+/// dialect, a source that reads as a script; elsewhere plain codes.
+pub fn is_script(cx: &App, source: &str) -> bool {
+    let console = console_id(cx);
+    console == "ps2" || (super::consoles::dialect(&console).is_some() && looks_like_script(source))
+}
+
+/// A source with a line that is not a code and starts like a statement (a word, a `:label` or a brace).
+pub fn looks_like_script(source: &str) -> bool {
+    source.lines().any(|raw| {
+        let line = raw
+            .split("//")
+            .next()
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        !line.is_empty()
+            && !is_raw_line(&line.replace(':', " "))
+            && line.starts_with(|c: char| c.is_ascii_alphabetic() || "_:{}".contains(c))
+    })
+}
+
+/// The emulator that compiles a console's scripts: its pack's first launch configuration's program (any
+/// configuration's when its pack has none).
+pub fn compiler_program(cx: &App, console: &str) -> Option<String> {
+    let mut program = crate::contrib::packs::launch_configurations_for(cx, console)
+        .into_iter()
+        .find_map(|c| c.get("program").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| {
+            (console == "ps2")
+                .then(|| {
+                    launch::configurations(cx)
+                        .into_iter()
+                        .next()
+                        .map(|c| c.program)
+                })
+                .flatten()
+        })?;
     while let Some(start) = program.find("${config:") {
         let len = program[start..].find('}')?;
         let key = program[start + 9..start + len].to_owned();
@@ -693,20 +731,21 @@ pub fn compile(cx: &mut App, source: String, done: impl FnOnce(CdsResult, &mut A
         done(CdsResult::default(), cx);
         return;
     }
-    if !uses_cds(cx) {
+    if !is_script(cx, &source) {
         done(compile_plain(&source), cx);
         return;
     }
+    let console = super::consoles::script_console(&source, Some(&console_id(cx))).to_owned();
     let key = compile_key(cx, &source);
     if let Some(r) = cx.default_global::<Lists>().compiled.get(&key).cloned() {
         done(r, cx);
         return;
     }
-    let Some(program) = compiler_program(cx) else {
+    let Some(program) = compiler_program(cx, &console) else {
         done(
-            CdsResult::failed(
-                "No emulator to compile with: set Ps2Emulator's path, or add a launch configuration.",
-            ),
+            CdsResult::failed(format!(
+                "No {console} emulator to compile with: set its path in Consoles, or add a launch configuration."
+            )),
             cx,
         );
         return;
@@ -764,12 +803,14 @@ pub fn list_codes(cx: &mut App, list: CheatList, done: impl FnOnce(ListCodes, &m
 
 /// The format codes go to the engine in: the PS2's raw codes, else the engine's first format.
 pub fn engine_format(cx: &App) -> String {
-    if uses_cds(cx) {
-        return "ps2-raw".into();
+    let formats = target::description(cx)
+        .map(|d| d.cheat_formats.clone())
+        .unwrap_or_default();
+    // A console with a dialect takes its scripts' format when the engine runs it (the DS's Action Replay codes).
+    match super::consoles::dialect(&console_id(cx)) {
+        Some(d) if formats.is_empty() || formats.iter().any(|f| f == d.format) => d.format.into(),
+        _ => formats.first().cloned().unwrap_or_else(|| "raw".into()),
     }
-    target::description(cx)
-        .and_then(|d| d.cheat_formats.first().cloned())
-        .unwrap_or_else(|| "raw".into())
 }
 
 /// Sends codes to the emulator's cheat engine under `name` (replacing what it held under it), or removes them when
@@ -845,11 +886,24 @@ pub fn send_once(
         done(Err("No emulator is connected.".into()), cx);
         return;
     };
+    // Written on the console's main CPU's bus; PS2 codes hold EE RAM's offset.
+    let console = console_id(cx);
+    let cpu = super::consoles::dialect(&console).map(|d| d.cpu);
     let space = target::description(cx)
-        .and_then(|d| d.cpus.iter().find(|c| c.id == "ee").or(d.cpus.first()))
+        .and_then(|d| {
+            d.cpus
+                .iter()
+                .find(|c| Some(c.id.as_str()) == cpu)
+                .or(d.cpus.first())
+        })
         .map(|c| c.code_space.clone())
         .unwrap_or_else(|| "ee".into());
-    let (writes, engine_only) = once_writes(&codes);
+    let mask = if console == "ps2" {
+        0x01ff_ffff
+    } else {
+        0x0fff_ffff
+    };
+    let (writes, engine_only) = once_writes(&codes, mask);
     let task = cdp::run(async move {
         let mut client = cdp.memory_client();
         let mut bytes = 0;
@@ -954,7 +1008,7 @@ mod tests {
                 value: 1,
             },
         ];
-        let (writes, engine_only) = once_writes(&codes);
+        let (writes, engine_only) = once_writes(&codes, 0x01ff_ffff);
         assert_eq!(engine_only, 1);
         assert_eq!(
             writes,

@@ -381,10 +381,31 @@ fn set_emulator_path(cx: &mut App, e: &Emulator, path: String) {
     }
 }
 
+/// The launch configurations of the enabled pack for `console` ("nds"), filled as [`launch_configurations`] fills them.
+pub fn launch_configurations_for(cx: &App, console: &str) -> Vec<Value> {
+    let ids: Vec<String> = active(cx)
+        .iter()
+        .filter(|p| p.console_id == console)
+        .map(|p| p.id.clone())
+        .collect();
+    let mut out = Vec::new();
+    for p in active(cx).iter().filter(|p| ids.contains(&p.id)) {
+        out.extend(fill_configurations(cx, p));
+    }
+    out
+}
+
 /// Every enabled pack's launch configurations (their raw JSON), `${emulator:<id>}` filled with that emulator's path.
 pub fn launch_configurations(cx: &App) -> Vec<Value> {
+    active(cx)
+        .iter()
+        .flat_map(|p| fill_configurations(cx, p))
+        .collect()
+}
+
+fn fill_configurations(cx: &App, p: &Pack) -> Vec<Value> {
     let mut out = Vec::new();
-    for p in active(cx) {
+    {
         let list = p.manifest["contributes"]["launchConfigurations"]
             .as_array()
             .cloned()

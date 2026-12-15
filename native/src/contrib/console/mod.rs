@@ -8,6 +8,7 @@ mod cds_language;
 mod cheat_manager;
 mod cheats;
 mod cheats_view;
+mod consoles;
 mod controller;
 mod debug_toolbar;
 pub mod devices;

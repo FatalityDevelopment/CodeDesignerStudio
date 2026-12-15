@@ -90,8 +90,15 @@ The same split as `web/src`:
   bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
   frame.
 
-Live members in the listing, data formats, search, the chat's Agents & Skills and hooks, file
-checkpoints and attachments, cheats, packs and the rest of `web/src/contrib` have not moved over yet.
+- Every console with a CDS dialect (the PS2's MIPS, the DS's ARM/Thumb, the Xbox's x86) is handled alike
+  (`console/consoles.rs`): a script's dialect comes from its own lines (`thumb`, `cpu arm7`; `eax`, `ptr`; `$v0`),
+  else the connected console. Its words are coloured, it is compiled by that console's pack emulator (`<emulator>
+  cds compile - --json`) and applied in its format to its CPU (ps2-raw on the EE, nds-ar on the ARM9, xbox-raw on
+  the x86); the Cheat Scanner and Memory Diff copy codes in the console's format; Access Trace traces the CPUs'
+  buses the emulator describes. Controller pictures may be SVG (the DS pack's), drawn with resvg.
+
+Live members in the listing, data formats, disassembly search, file checkpoints and attachments, packs' scripts
+and the rest of `web/src/contrib` have not moved over yet.
 
 For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for
 the first one's argument (a path for `workbench.action.files.openPath`, an address for `console.attach`), `id=argument` for any

@@ -83,6 +83,8 @@ pub struct Diff {
     pub label_a: String,
     pub label_b: String,
     pub space: String,
+    /// The console the memory is from, whose raw codes Codes copies.
+    pub console: String,
     pub min_row: u64,
     pub max_row: u64,
     pub runs: Vec<Run>,
@@ -218,9 +220,14 @@ pub fn hunk_codes(d: &Diff, h: &Hunk) -> Vec<String> {
             if at + 4 > d.a.len() || at + 4 > d.b.len() || d.a[at..at + 4] == d.b[at..at + 4] {
                 continue;
             }
-            let value = u32::from_le_bytes(d.b[at..at + 4].try_into().unwrap());
-            let address = (d.base + at as u64) & 0x01ff_ffff;
-            out.push(format!("2{address:07X} {value:08X}"));
+            if let Some(codes) = super::consoles::write_codes(
+                &d.console,
+                &d.space,
+                d.base + at as u64,
+                &d.b[at..at + 4],
+            ) {
+                out.extend(codes);
+            }
         }
     }
     out
@@ -435,6 +442,7 @@ impl MemoryDiff {
             }
         };
         let (label_a, label_b) = (a.label(), b.label());
+        let console = super::cheats::console_id(cx);
         let task = cdp::run(async move {
             let (base, bytes_a) = load(a, cdp.clone(), space.clone()).await?;
             let (_, bytes_b) = load(b, cdp, space.clone()).await?;
@@ -462,6 +470,7 @@ impl MemoryDiff {
                 label_a,
                 label_b,
                 space,
+                console,
                 min_row,
                 max_row,
             })
