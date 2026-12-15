@@ -60,7 +60,7 @@ impl Scope {
     }
     fn title(self) -> &'static str {
         match self {
-            Scope::App => "Code Designer",
+            Scope::App => "Code Designer Studio",
             Scope::User => "User",
             Scope::Local => "This folder (private)",
             Scope::Project => "This folder (shared)",
@@ -68,7 +68,7 @@ impl Scope {
     }
     fn note(self) -> &'static str {
         match self {
-            Scope::App => "Added to every chat by Code Designer itself.",
+            Scope::App => "Added to every chat by Code Designer Studio itself.",
             Scope::User => "Your servers, in every folder (Claude Code's user scope).",
             Scope::Local => "Only in the open folder, not shared (Claude Code's local scope).",
             Scope::Project => "In the open folder's .mcp.json, shared with the repository.",
@@ -611,7 +611,7 @@ impl McpEditor {
                 env: HashMap::from([("CDS_STUDIO_TOKEN".into(), server.token.clone())]),
                 url: String::new(),
                 description: Some(
-                    "Code Designer itself: the AI reads the screen, clicks, types, runs commands and opens editors, and works with \
+                    "Code Designer Studio itself: the AI reads the screen, clicks, types, runs commands and opens editors, and works with \
                      the emulator's memory cards, hard disk and accessories."
                         .into(),
                 ),

@@ -234,7 +234,7 @@ pub fn render(
 ) -> impl IntoElement {
     let maximized = is_maximized(window);
     let folder: SharedString =
-        crate::contrib::files::workspace_name(cx).unwrap_or_else(|| "Code Designer".into());
+        crate::contrib::files::workspace_name(cx).unwrap_or_else(|| "Code Designer Studio".into());
     // As the CSS grid `1fr minmax(160px, 600px) 1fr`: the menus keep their width, the command center takes what
     // is left up to 600px, centred in it.
     let center = div()

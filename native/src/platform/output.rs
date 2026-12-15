@@ -3,7 +3,7 @@
 
 use gpui_kit::{App, Global, SharedString};
 
-pub const MAIN_CHANNEL: &str = "Code Designer";
+pub const MAIN_CHANNEL: &str = "Code Designer Studio";
 
 #[derive(Default)]
 pub struct Channels {
