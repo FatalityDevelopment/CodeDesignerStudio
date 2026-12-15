@@ -21,6 +21,7 @@ use super::{
     target,
 };
 use crate::platform::{
+    code_colors::{self, Role, Token},
     commands::{self, Command},
     contributions::{self, TextLanguage, TextProblem},
     output,
@@ -142,7 +143,7 @@ pub fn tokens(text: &str, dialect: &Dialect) -> Vec<(Range<usize>, &'static str)
                 || PREPROCESSOR.contains(&lower.as_str())
             {
                 Some("keyword")
-            } else if dialect.mnemonics.contains(&lower.as_str()) {
+            } else if is_mnemonic(dialect, &lower) {
                 Some("function")
             } else if dialect.registers.contains(&lower.as_str()) {
                 Some("variable")
@@ -164,10 +165,51 @@ pub fn tokens(text: &str, dialect: &Dialect) -> Vec<(Range<usize>, &'static str)
     out
 }
 
-/// The highlight names of a fenced code block (a chat reply's), when its language is Code Designer's: `cds`, a
-/// console's assembly (`mips`, `arm`, `x86`), or plain `asm`, whose console its lines tell. Colouring with these
-/// names makes the block look as the editor shows a `.cds` file. None for any other language.
-pub fn fence_tokens(lang: &str, code: &str) -> Option<Vec<(Range<usize>, &'static str)>> {
+/// Whether a word (lower case) is one of the dialect's instructions. ARM's may carry a condition code
+/// (`bne`, `addeq`, `movsne`), which the dialect's list leaves out.
+fn is_mnemonic(dialect: &Dialect, word: &str) -> bool {
+    let known = |w: &str| dialect.mnemonics.contains(&w);
+    known(word)
+        || dialect.console == "nds"
+            && code_colors::ARM_CONDITIONS.iter().any(|c| {
+                word.strip_suffix(c).is_some_and(|base| {
+                    !base.is_empty() && (known(base) || base.strip_suffix('s').is_some_and(known))
+                })
+            })
+}
+
+/// A highlight name of `tokens`, with the text it covers, as the code colours every view shares see it: a register
+/// by its role, an instruction as a branch or not, on this console.
+pub fn code_token(name: &str, text: &str, console: &str) -> Token {
+    match name {
+        "comment" => Token::Comment,
+        "string" => Token::String,
+        "number" => Token::Number,
+        "type" => Token::Label,
+        "keyword" => Token::Keyword,
+        "function" if code_colors::is_branch(text, console) => Token::Branch,
+        "function" => Token::Mnemonic,
+        "variable" => Token::Register(code_colors::register_role(text).unwrap_or(Role::Special)),
+        _ => Token::Text,
+    }
+}
+
+/// A script's tokens in the shared code colours' terms, so it is coloured as the Disassembly colours code.
+pub fn code_tokens(text: &str, dialect: &Dialect) -> Vec<(Range<usize>, Token)> {
+    tokens(text, dialect)
+        .into_iter()
+        .map(|(r, name)| {
+            let token = code_token(name, &text[r.clone()], dialect.console);
+            (r, token)
+        })
+        .collect()
+}
+
+/// The tokens of a fenced code block (a chat reply's), when its language is Code Designer's: `cds`, a console's
+/// assembly (`mips`, `arm`, `x86`), or plain `asm`, whose console its lines tell. Coloured with the shared code
+/// colours, the block looks as the editor shows a `.cds` file and the Disassembly shows code. None for any other
+/// language.
+pub fn fence_tokens(lang: &str, code: &str) -> Option<Vec<(Range<usize>, Token)>> {
     let console = match lang.to_ascii_lowercase().as_str() {
         "cds" | "codedesigner" | "code-designer" | "asm" | "assembly" => script_console(code, None),
         "mips" | "mipsasm" | "mips-asm" | "ee" | "r5900" | "iop" | "r3000" | "ps2" => "ps2",
@@ -175,12 +217,12 @@ pub fn fence_tokens(lang: &str, code: &str) -> Option<Vec<(Range<usize>, &'stati
         "x86" | "x86asm" | "x86-asm" | "i386" | "nasm" | "masm" | "xbox" => "xbox",
         _ => return None,
     };
-    Some(tokens(code, &dialect(console).unwrap_or(PS2)))
+    Some(code_tokens(code, &dialect(console).unwrap_or(PS2)))
 }
 
 /// The highlighter the editor asks for styles: the text tokenised again on each change (scripts are short).
 struct CdsHighlighter {
-    tokens: Vec<(Range<usize>, &'static str)>,
+    tokens: Vec<(Range<usize>, Token)>,
 }
 
 impl InputHighlighter for CdsHighlighter {
@@ -199,17 +241,19 @@ impl InputHighlighter for CdsHighlighter {
         // The script's own dialect: its lines say which, else the connected console's.
         let text = text.to_string();
         let dialect = dialect(script_console(&text, Some(&cheats::console_id(cx)))).unwrap_or(PS2);
-        self.tokens = tokens(&text, &dialect);
+        self.tokens = code_tokens(&text, &dialect);
     }
 
     fn styles(
         &self,
         range: &Range<usize>,
-        resolver: &dyn HighlightStyleResolver,
+        _: &dyn HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
+        // The shared code colours, not the editor theme's: a script looks as the Disassembly does.
+        let palette = code_colors::current();
         let mut out = Vec::new();
         let mut at = range.start;
-        for (r, name) in &self.tokens {
+        for (r, token) in &self.tokens {
             if r.end <= range.start || r.start >= range.end {
                 continue;
             }
@@ -218,7 +262,14 @@ impl InputHighlighter for CdsHighlighter {
             if start > at {
                 out.push((at..start, HighlightStyle::default()));
             }
-            out.push((start..end, resolver.style(name).unwrap_or_default()));
+            let colour = palette.get(*token);
+            out.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(colour.into()),
+                    ..Default::default()
+                },
+            ));
             at = end;
         }
         if at < range.end {
@@ -677,18 +728,21 @@ mod tests {
 
     #[test]
     fn colours_a_chat_code_block_by_its_fence() {
-        let name_at = |tokens: &[(Range<usize>, &'static str)], at: usize| {
-            tokens.iter().find(|(r, _)| r.start == at).map(|(_, n)| *n)
+        let at = |tokens: &[(Range<usize>, Token)], at: usize| {
+            tokens.iter().find(|(r, _)| r.start == at).map(|(_, t)| *t)
         };
         // An ARM register is one in `arm`, not in `mips`; `#` starts an immediate there, a comment on the PS2.
-        let arm = fence_tokens("arm", "mov r0, #1").unwrap();
-        assert_eq!(name_at(&arm, 4), Some("variable"));
-        let mips = fence_tokens("MIPS", "addiu sp, sp, -16 # frame").unwrap();
-        assert_eq!(name_at(&mips, 0), Some("function"));
-        assert_eq!(name_at(&mips, 18), Some("comment"));
+        let arm = fence_tokens("arm", "mov r0, #1\nbne loop").unwrap();
+        assert_eq!(at(&arm, 4), Some(Token::Register(Role::Argument)));
+        assert_eq!(at(&arm, 11), Some(Token::Branch));
+        let mips = fence_tokens("MIPS", "addiu sp, sp, -16 # frame\njal $00100000").unwrap();
+        assert_eq!(at(&mips, 0), Some(Token::Mnemonic));
+        assert_eq!(at(&mips, 6), Some(Token::Register(Role::Saved)));
+        assert_eq!(at(&mips, 18), Some(Token::Comment));
+        assert_eq!(at(&mips, 26), Some(Token::Branch));
         // Plain `asm` takes the console its lines tell.
         let x86 = fence_tokens("asm", "mov eax, dword ptr [ecx]").unwrap();
-        assert_eq!(name_at(&x86, 4), Some("variable"));
+        assert_eq!(at(&x86, 4), Some(Token::Register(Role::Return)));
         assert!(fence_tokens("rust", "fn main() {}").is_none());
     }
 

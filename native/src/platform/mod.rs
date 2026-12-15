@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod cheats;
+pub mod code_colors;
 pub mod commands;
 pub mod configuration;
 pub mod contributions;

@@ -38,6 +38,7 @@ use crate::{
         icons::{self, Glyph, icon},
         storage,
     },
+    platform::code_colors,
     theme,
 };
 
@@ -92,34 +93,15 @@ pub(super) fn panel_border() -> Rgba {
     c(0x3e3e42)
 }
 
-/// A register name's colour by its MIPS role (`dis-reg-*`), as Code Designer's.
+/// A register name's colour by its role (`dis-reg-*`), in the code colours every view shares.
 fn register_colour(name: &str) -> Option<Rgba> {
-    let bare = name.trim_start_matches('$').to_ascii_lowercase();
-    let hex = match bare.as_str() {
-        "zero" => 0x8b949e,
-        "at" => 0xc586c0,
-        "v0" | "v1" | "ra" => 0xff6b7a,
-        "a0" | "a1" | "a2" | "a3" => 0x9cdcfe,
-        "t0" | "t1" | "t2" | "t3" | "t4" | "t5" | "t6" | "t7" | "t8" | "t9" => 0xb5cea8,
-        "s0" | "s1" | "s2" | "s3" | "s4" | "s5" | "s6" | "s7" | "s8" | "sp" | "fp" => 0xdcdcaa,
-        "k0" | "k1" => 0xf48771,
-        "gp" | "hi" | "lo" | "sa" | "acc" | "q" | "p" | "i" | "r" => 0x4ec9b0,
-        _ if name.starts_with('$') => 0x4ec9b0,
-        b if ["f", "vf", "vi"].iter().any(|p| {
-            b.strip_prefix(p)
-                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-        }) =>
-        {
-            0x4ec9b0
-        }
-        _ => return None,
-    };
-    Some(c(hex))
+    code_colors::current().register(name)
 }
 
 /// Operand text as coloured runs (`operandTokens`): registers by role, numbers, punctuation, names. The bool marks
 /// a number, which may be the branch target.
 pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba, bool)> {
+    let palette = code_colors::current();
     let mut out = Vec::new();
     let chars: Vec<char> = operands.chars().collect();
     let mut i = 0;
@@ -134,7 +116,7 @@ pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba, bool)> {
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
-            let colour = register_colour(&word).unwrap_or(c(0xd4d4d4));
+            let colour = register_colour(&word).unwrap_or(palette.text);
             out.push((word, colour, false));
         } else if ch.is_ascii_digit()
             || (ch == '-' && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()))
@@ -145,13 +127,13 @@ pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba, bool)> {
             {
                 i += 1;
             }
-            out.push((chars[start..i].iter().collect(), c(0xd7ba7d), true));
+            out.push((chars[start..i].iter().collect(), palette.number, true));
         } else if ",()[]+".contains(ch) {
             i += 1;
-            out.push((ch.to_string(), c(0x8b949e), false));
+            out.push((ch.to_string(), palette.punctuation, false));
         } else {
             i += 1;
-            out.push((ch.to_string(), c(0xd4d4d4), false));
+            out.push((ch.to_string(), palette.text, false));
         }
     }
     out
@@ -2218,6 +2200,7 @@ impl Disassembly {
         pc: Option<u64>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let palette = code_colors::current();
         let breakpoints: HashMap<u64, bool> = target::console(cx)
             .map(|c| {
                 c.breakpoints
@@ -2340,7 +2323,7 @@ impl Disassembly {
                                 !raw.get(i + 1).is_some_and(|(next, _)| names_next(next, n))
                             });
                         match name {
-                            Some(n) => (n, c(0x4ec9b0)),
+                            Some(n) => (n, palette.label),
                             None => (t.clone(), *colour),
                         }
                     })
@@ -2403,9 +2386,9 @@ impl Disassembly {
                 pb::InstructionFlow::Branch
                 | pb::InstructionFlow::Jump
                 | pb::InstructionFlow::Call
-                | pb::InstructionFlow::Return => c(0xdcdcaa),
+                | pb::InstructionFlow::Return => palette.branch,
                 pb::InstructionFlow::Invalid => theme::description_foreground(),
-                _ => c(0xe8e8e8),
+                _ => palette.mnemonic,
             };
             let bg: Option<Rgba> = if is_selected && current {
                 Some(c(0x6a5000))
@@ -2521,7 +2504,7 @@ impl Disassembly {
                     div()
                         .w(px(10. * CH))
                         .flex_none()
-                        .text_color(c(0x4fc1ff))
+                        .text_color(palette.address)
                         .child(format!("{address:0digits$X}")),
                 )
                 .child(
@@ -2540,7 +2523,7 @@ impl Disassembly {
                         .min_w_0()
                         .flex_shrink_1()
                         .overflow_hidden()
-                        .text_color(c(0x4ec9b0))
+                        .text_color(palette.label)
                         .when_some(named.name.clone(), |d, name| d.child(name))
                         .when_some(named.tip.clone(), |d, tip| {
                             d.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
@@ -2577,7 +2560,7 @@ impl Disassembly {
                                         .id(SharedString::from(format!(
                                             "cd-target-{address:x}-{i}"
                                         )))
-                                        .text_color(c(0xd7ba7d))
+                                        .text_color(palette.number)
                                         .tooltip({
                                             let tip = named
                                                 .target_name
@@ -2600,7 +2583,7 @@ impl Disassembly {
                                         .id(SharedString::from(format!(
                                             "cd-register-{address:x}-{i}"
                                         )))
-                                        .text_color(c(0x4ec9b0))
+                                        .text_color(palette.special)
                                         .tooltip(move |w, cx| {
                                             Tooltip::new(tip.clone()).build(w, cx)
                                         })
@@ -2612,7 +2595,7 @@ impl Disassembly {
                             },
                         ))
                         .when(branch, |d| {
-                            d.child(div().text_color(c(0x6a9955)).child(format!(
+                            d.child(div().text_color(palette.comment).child(format!(
                                 "\u{a0}({})",
                                 branch_distance(address, target_address.unwrap_or(0), size)
                             )))
