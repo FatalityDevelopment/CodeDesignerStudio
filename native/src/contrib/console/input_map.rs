@@ -1,6 +1,7 @@
 //! How the keyboard and gamepads drive a console's controller ports (`web/src/contrib/console/inputMap.ts`).
 //! Bindings are kept per console and port in the `console.controllers` setting; without one, defaults map by
-//! control id, so they fit every pad (X is the PlayStation's cross and Nintendo's A). Gamepads are read as the
+//! control id, so they fit every pad (X is the PlayStation's cross, Nintendo's A and the Xbox's A; the Xbox's
+//! triggers sit where the PlayStation's L2/R2 do, its White and Black where L1/R1 do). Gamepads are read as the
 //! standard layout; gamepad n drives port n+1. The game view plays with them and Console Setup edits them.
 
 use std::collections::{HashMap, HashSet};
@@ -23,15 +24,15 @@ const DEFAULT_KEYS: &[(&str, &[&str])] = &[
     ("KeyC", &["circle", "b"]),
     ("KeyZ", &["square", "y"]),
     ("KeyS", &["triangle", "x"]),
-    ("KeyQ", &["l1", "l"]),
-    ("KeyE", &["r1", "r"]),
-    ("Digit1", &["l2", "zl", "z"]),
-    ("Digit3", &["r2", "zr"]),
+    ("KeyQ", &["l1", "l", "white"]),
+    ("KeyE", &["r1", "r", "black"]),
+    ("Digit1", &["l2", "zl", "z", "lt"]),
+    ("Digit3", &["r2", "zr", "rt"]),
     ("Enter", &["start"]),
-    ("ShiftRight", &["select"]),
-    ("Backspace", &["select"]),
-    ("KeyA", &["l3"]),
-    ("KeyD", &["r3"]),
+    ("ShiftRight", &["select", "back"]),
+    ("Backspace", &["select", "back"]),
+    ("KeyA", &["l3", "ls"]),
+    ("KeyD", &["r3", "rs"]),
 ];
 
 /// The standard gamepad layout's buttons (`b<n>`) and sticks (`a<n>`) to candidate control ids.
@@ -40,22 +41,22 @@ const DEFAULT_GAMEPAD: &[(&str, &[&str])] = &[
     ("b1", &["circle", "b"]),
     ("b2", &["square", "y"]),
     ("b3", &["triangle", "x"]),
-    ("b4", &["l1", "l"]),
-    ("b5", &["r1", "r"]),
-    ("b6", &["l2", "zl", "z"]),
-    ("b7", &["r2", "zr"]),
-    ("b8", &["select"]),
+    ("b4", &["l1", "l", "white"]),
+    ("b5", &["r1", "r", "black"]),
+    ("b6", &["l2", "zl", "z", "lt"]),
+    ("b7", &["r2", "zr", "rt"]),
+    ("b8", &["select", "back"]),
     ("b9", &["start"]),
-    ("b10", &["l3"]),
-    ("b11", &["r3"]),
+    ("b10", &["l3", "ls"]),
+    ("b11", &["r3", "rs"]),
     ("b12", &["up", "dpad-up"]),
     ("b13", &["down", "dpad-down"]),
     ("b14", &["left", "dpad-left"]),
     ("b15", &["right", "dpad-right"]),
-    ("a0", &["l-stick-x", "stick-x"]),
-    ("a1", &["l-stick-y", "stick-y"]),
-    ("a2", &["r-stick-x", "c-stick-x"]),
-    ("a3", &["r-stick-y", "c-stick-y"]),
+    ("a0", &["l-stick-x", "stick-x", "lx"]),
+    ("a1", &["l-stick-y", "stick-y", "ly"]),
+    ("a2", &["r-stick-x", "c-stick-x", "rx"]),
+    ("a3", &["r-stick-y", "c-stick-y", "ry"]),
 ];
 
 const DEAD_ZONE: f64 = 0.2;
@@ -72,11 +73,16 @@ pub struct Bindings {
 
 /// The defaults resolved against a device: each input bound to the first candidate the device has.
 pub fn default_bindings(device: &pb::InputDevice) -> Bindings {
+    // A stick's axis binds an axis; a key or a pad button binds a button, or a trigger (pressed all the way).
     let has = |id: &str, axis: bool| {
-        device
-            .controls
-            .iter()
-            .any(|c| c.id == id && is_axis(c) == axis)
+        device.controls.iter().any(|c| {
+            c.id == id
+                && if axis {
+                    c.kind == pb::InputControlKind::Axis as i32
+                } else {
+                    !is_axis(c) || c.kind == pb::InputControlKind::Trigger as i32
+                }
+        })
     };
     let pick = |table: &[(&str, &[&str])], axis_inputs: bool| -> HashMap<String, String> {
         table
@@ -469,6 +475,52 @@ mod tests {
         assert_eq!(key_name("Digit1"), "1");
         assert_eq!(key_name("ArrowUp"), "↑");
         assert_eq!(key_name("ShiftRight"), "Shift Right");
+    }
+
+    #[test]
+    fn binds_every_xbox_control_by_default() {
+        use pb::InputControlKind::{Axis, Button, Trigger};
+        let ids = [
+            ("a", Button),
+            ("b", Button),
+            ("x", Button),
+            ("y", Button),
+            ("black", Button),
+            ("white", Button),
+            ("lt", Trigger),
+            ("rt", Trigger),
+            ("up", Button),
+            ("down", Button),
+            ("left", Button),
+            ("right", Button),
+            ("start", Button),
+            ("back", Button),
+            ("ls", Button),
+            ("rs", Button),
+            ("lx", Axis),
+            ("ly", Axis),
+            ("rx", Axis),
+            ("ry", Axis),
+        ];
+        let duke = pb::InputDevice {
+            id: "duke".into(),
+            name: "Xbox Controller".into(),
+            controls: ids
+                .iter()
+                .map(|(id, kind)| control(id, *kind, 0., 1.))
+                .collect(),
+        };
+        let b = default_bindings(&duke);
+        let pad: HashSet<&str> = b.gamepad.values().map(String::as_str).collect();
+        for (id, _) in ids {
+            assert!(pad.contains(id), "no gamepad input for {id}");
+        }
+        let keys: HashSet<&str> = b.keyboard.values().map(String::as_str).collect();
+        for id in [
+            "a", "b", "x", "y", "lt", "rt", "white", "black", "back", "start", "ls", "rs", "up",
+        ] {
+            assert!(keys.contains(id), "no key for {id}");
+        }
     }
 
     #[test]

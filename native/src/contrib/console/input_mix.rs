@@ -24,6 +24,8 @@ struct Inputs {
     devices: HashMap<String, Controls>,
     virtual_: HashMap<String, Controls>,
     sent: HashMap<String, Controls>,
+    /// Pointer controls held on each port (the DS's pen on its touch screen), sent with the controls.
+    pointers: HashMap<String, HashMap<String, pb::Pointer>>,
 }
 
 impl Global for Inputs {}
@@ -49,9 +51,33 @@ pub fn send(cx: &mut App, port: &str, controls: Controls, source: Source) {
         return;
     }
     inputs.sent.insert(port.to_owned(), merged.clone());
+    let pointers = inputs.pointers.get(port).cloned().unwrap_or_default();
+    set(cx, port, merged, pointers);
+}
+
+/// Puts a pointer control down (`Some`, in the screen's pixels) or lifts it (`None`), and sends the port's state.
+pub fn send_pointer(cx: &mut App, port: &str, control: &str, pointer: Option<pb::Pointer>) {
+    let inputs = cx.default_global::<Inputs>();
+    let held = inputs.pointers.entry(port.to_owned()).or_default();
+    match pointer {
+        Some(p) => held.insert(control.to_owned(), p),
+        None => held.remove(control),
+    };
+    let pointers = held.clone();
+    let controls = inputs
+        .sent
+        .get(port)
+        .cloned()
+        .unwrap_or_else(|| merge(inputs.devices.get(port), inputs.virtual_.get(port)));
+    set(cx, port, controls, pointers);
+}
+
+/// Sends a port's whole state: the emulator takes it at once.
+fn set(cx: &mut App, port: &str, controls: Controls, pointers: HashMap<String, pb::Pointer>) {
     let request = pb::SetInputRequest {
         port: port.to_owned(),
-        controls: merged,
+        controls,
+        pointers,
         ..Default::default()
     };
     target::call(

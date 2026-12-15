@@ -35,6 +35,68 @@ pub fn is_pad_button(id: &str) -> bool {
     pad_bit(id).is_some()
 }
 
+/// The DS buttons in the order combinations are shown.
+pub const DS_ORDER: [&str; 12] = [
+    "l", "r", "up", "down", "left", "right", "x", "y", "a", "b", "select", "start",
+];
+
+/// Where a DS button is read: KEYINPUT (`0400_0130`, bits 0-9), or for X and Y the copy of EXTKEYIN games keep at
+/// `027F_FFA8` (bits 10 and 11; EXTKEYIN itself is the ARM7's, out of the cheat engine's reach). Pressed reads 0.
+pub fn ds_bit(button: &str) -> Option<(u32, u16)> {
+    const KEYINPUT: u32 = 0x0400_0130;
+    const XY: u32 = 0x027F_FFA8;
+    Some(match button {
+        "a" => (KEYINPUT, 1 << 0),
+        "b" => (KEYINPUT, 1 << 1),
+        "select" => (KEYINPUT, 1 << 2),
+        "start" => (KEYINPUT, 1 << 3),
+        "right" => (KEYINPUT, 1 << 4),
+        "left" => (KEYINPUT, 1 << 5),
+        "up" => (KEYINPUT, 1 << 6),
+        "down" => (KEYINPUT, 1 << 7),
+        "r" => (KEYINPUT, 1 << 8),
+        "l" => (KEYINPUT, 1 << 9),
+        "x" => (XY, 1 << 10),
+        "y" => (XY, 1 << 11),
+        _ => return None,
+    })
+}
+
+/// The consoles Joker codes are built for: the PS2 (a pad word the game keeps, found live) and the DS (its key
+/// registers, at fixed addresses).
+pub fn has_joker(system: &str) -> bool {
+    matches!(system, "ps2" | "nds")
+}
+
+/// Whether `id` is a button a `system` combination can hold.
+pub fn is_combo_button(system: &str, id: &str) -> bool {
+    match system {
+        "nds" => ds_bit(id).is_some(),
+        _ => is_pad_button(id),
+    }
+}
+
+/// A DS Joker (Action Replay DS): a masked 16-bit test (`9`) per key register the combination uses, true while
+/// at least its buttons are held, then the codes to gate, then `D2` to close the tests.
+pub fn ds_joker_code(buttons: &[String], body: &[String]) -> Vec<String> {
+    let mut registers: Vec<(u32, u16)> = Vec::new();
+    for (address, bit) in buttons.iter().filter_map(|b| ds_bit(b)) {
+        match registers.iter_mut().find(|(a, _)| *a == address) {
+            Some((_, bits)) => *bits |= bit,
+            None => registers.push((address, bit)),
+        }
+    }
+    registers.sort();
+    // The mask clears every bit but the combination's, which must then read 0 (pressed).
+    let mut out: Vec<String> = registers
+        .iter()
+        .map(|(a, bits)| format!("9{:07X} {:04X}0000", a & 0x0fff_ffff, !bits))
+        .collect();
+    out.extend(body.iter().cloned());
+    out.push("D2000000 00000000".into());
+    out
+}
+
 pub fn label(button: &str) -> &str {
     match button {
         "l1" => "L1",
@@ -53,6 +115,12 @@ pub fn label(button: &str) -> &str {
         "start" => "Start",
         "l3" => "L3",
         "r3" => "R3",
+        "a" => "A",
+        "b" => "B",
+        "x" => "X",
+        "y" => "Y",
+        "l" => "L",
+        "r" => "R",
         other => other,
     }
 }
@@ -66,10 +134,13 @@ pub struct Encoding {
     pub swap: bool,
 }
 
-/// The buttons of `buttons` that are pad buttons, in display order.
+/// The buttons of `buttons` that are pad buttons (the PS2's, or the DS's), in display order.
 pub fn sort_combo<'a>(buttons: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let set: Vec<&str> = buttons.into_iter().collect();
-    PAD_ORDER
+    // The d-pad, Select and Start are on both; a button only the DS has makes it the DS's order.
+    let ds = set.iter().any(|b| ds_bit(b).is_some() && !is_pad_button(b));
+    let order = if !ds { &PAD_ORDER[..] } else { &DS_ORDER[..] };
+    order
         .iter()
         .filter(|b| set.contains(b))
         .map(|b| (*b).to_owned())
@@ -210,6 +281,28 @@ mod tests {
 
     fn combo(b: &[&str]) -> Vec<String> {
         b.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn writes_ds_jokers_on_the_key_registers() {
+        // L + R: KEYINPUT bits 9 and 8 read 0, the rest ignored.
+        assert_eq!(
+            ds_joker_code(&combo(&["l", "r"]), &[]),
+            ["94000130 FCFF0000", "D2000000 00000000"]
+        );
+        // With X: a second test on the copy of EXTKEYIN, then the codes.
+        assert_eq!(
+            ds_joker_code(&combo(&["a", "x"]), &["02000000 00000001".into()]),
+            [
+                "927FFFA8 FBFF0000",
+                "94000130 FFFE0000",
+                "02000000 00000001",
+                "D2000000 00000000"
+            ]
+        );
+        assert_eq!(sort_combo(["start", "l", "a"]), ["l", "a", "start"]);
+        assert!(is_combo_button("nds", "y") && !is_combo_button("nds", "l1"));
+        assert!(has_joker("nds") && !has_joker("xbox"));
     }
 
     #[test]

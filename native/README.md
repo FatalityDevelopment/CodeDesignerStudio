@@ -96,6 +96,9 @@ The same split as `web/src`:
   cds compile - --json`) and applied in its format to its CPU (ps2-raw on the EE, nds-ar on the ARM9, xbox-raw on
   the x86); the Cheat Scanner and Memory Diff copy codes in the console's format; Access Trace traces the CPUs'
   buses the emulator describes. Controller pictures may be SVG (the DS pack's), drawn with resvg.
+  Controls bind by default on every pad (the Xbox's triggers, White/Black, Back and sticks included); the DS's
+  touch screen is the mouse on it in the Game view; Joker codes are built for the DS too (Action Replay tests on
+  KEYINPUT and the X/Y copy at 027FFFA8), each console keeping its own combination.
 
 Live members in the listing, data formats, disassembly search, file checkpoints and attachments, packs' scripts
 and the rest of `web/src/contrib` have not moved over yet.

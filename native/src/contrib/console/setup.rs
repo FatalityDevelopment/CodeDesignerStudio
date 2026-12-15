@@ -727,6 +727,23 @@ impl Setup {
                 .child(header("Live", Some(90.))),
         );
         for c in &device.controls {
+            // A touch screen is the mouse on it in the Game view, not a key.
+            if c.kind == pb::InputControlKind::Pointer as i32 {
+                table = table.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(3.))
+                        .child(div().flex_1().min_w(px(0.)).child(c.name.clone()))
+                        .child(
+                            div()
+                                .text_color(theme::description_foreground())
+                                .child("The mouse on it in the Game view: press to touch, drag to move the pen"),
+                        ),
+                );
+                continue;
+            }
             let key = input_map::input_for(&bindings.keyboard, &c.id).map(input_map::key_name);
             let pad =
                 input_map::input_for(&bindings.gamepad, &c.id).map(input_map::gamepad_input_name);
