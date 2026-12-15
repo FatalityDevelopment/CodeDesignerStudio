@@ -239,8 +239,129 @@ pub struct ChatSession {
     /// The `initialize` request's id, and Claude Code's answer to it: its models, agents and commands (skills).
     init_request: Option<String>,
     pub capabilities: Option<Value>,
-    /// What the subagents' steps were last logged as (Output, Claude Agents): item id → its status.
-    logged: HashMap<String, ToolStatus>,
+    /// What of the subagents is already in Output, Claude Agents.
+    logged: AgentLog,
+}
+
+/// What of the subagents is already written to Output, Claude Agents.
+#[derive(Default)]
+pub struct AgentLog {
+    /// Tool calls (agents too): the status last written.
+    tools: HashMap<String, ToolStatus>,
+    /// Messages and thinking written whole.
+    texts: HashSet<String>,
+}
+
+/// The lines for Output, Claude Agents since `log` was last brought up to date: every subagent's task, what it says
+/// (each message once it is whole: the agent went on, or finished), each tool it runs and its result's state, and its
+/// report in full. The main chat's own steps are not written: the chat shows them.
+pub fn agent_log(items: &[ChatItem], log: &mut AgentLog) -> Vec<String> {
+    let label_of = |id: &str| {
+        items.iter().find_map(|i| match i {
+            ChatItem::Tool { id: t, input, .. } if t == id => Some(agent_label(input)),
+            _ => None,
+        })
+    };
+    let running = |id: &str| {
+        items.iter().any(
+            |i| matches!(i, ChatItem::Tool { id: t, status: ToolStatus::Running, .. } if t == id),
+        )
+    };
+    let block = |lines: &mut Vec<String>, label: &str, head: &str, text: &str| {
+        let mut rest = text.trim().lines();
+        let first = rest.next().unwrap_or_default();
+        lines.push(format!("[{label}] {head}{first}"));
+        lines.extend(rest.map(|l| format!("[{label}]     {l}")));
+    };
+    let (mut lines, mut ends) = (Vec::new(), Vec::new());
+    for (n, item) in items.iter().enumerate() {
+        match item {
+            ChatItem::Tool {
+                id,
+                name,
+                input,
+                status,
+                result,
+                parent,
+                ..
+            } => {
+                if log.tools.get(id) == Some(status) {
+                    continue;
+                }
+                if is_agent_tool(name) {
+                    let label = agent_label(input);
+                    if !log.tools.contains_key(id) {
+                        let by = parent.as_deref().and_then(label_of);
+                        lines.push(match by {
+                            Some(by) => format!("[{label}] started (by {by})"),
+                            None => format!("[{label}] started"),
+                        });
+                        if let Some(task) = input.get("prompt").and_then(Value::as_str) {
+                            block(&mut lines, &label, "task: ", task);
+                        }
+                    }
+                    // After its last words, which come later in the list.
+                    if *status != ToolStatus::Running {
+                        let word = if *status == ToolStatus::Done {
+                            "finished"
+                        } else {
+                            "failed"
+                        };
+                        match result.as_deref().filter(|r| !r.trim().is_empty()) {
+                            Some(r) => block(&mut ends, &label, &format!("{word}: "), r),
+                            None => ends.push(format!("[{label}] {word}")),
+                        }
+                    }
+                } else if let Some(agent) = parent.as_deref().and_then(label_of) {
+                    let d = super::display::describe_tool(name, input);
+                    let what = format!(
+                        "{}{}",
+                        d.verb,
+                        d.target.map(|t| format!(" {t}")).unwrap_or_default()
+                    );
+                    lines.push(match status {
+                        ToolStatus::Running => format!("[{agent}] → {what}"),
+                        ToolStatus::Done => format!("[{agent}] ✓ {what}"),
+                        ToolStatus::Error => format!("[{agent}] ✗ {what}"),
+                    });
+                }
+                log.tools.insert(id.clone(), *status);
+            }
+            ChatItem::Text {
+                id,
+                text,
+                parent: Some(p),
+            }
+            | ChatItem::Thinking {
+                id,
+                text,
+                parent: Some(p),
+            } => {
+                if log.texts.contains(id) {
+                    continue;
+                }
+                // Whole once the agent has gone on to something else, or is done.
+                let went_on = items[n + 1..]
+                    .iter()
+                    .any(|i| super::item_parent(i) == Some(p.as_str()));
+                if went_on || !running(p) {
+                    if !text.trim().is_empty() {
+                        let label = label_of(p).unwrap_or_else(|| "Agent".into());
+                        let head = if matches!(item, ChatItem::Thinking { .. }) {
+                            "thinking: "
+                        } else {
+                            "says: "
+                        };
+                        block(&mut lines, &label, head, text);
+                    }
+                    log.texts.insert(id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    lines.extend(ends);
+    lines
 }
 
 /// The Output channel the subagents' steps go to, so every agent can be followed as it works.
@@ -290,7 +411,7 @@ impl ChatSession {
             waiting: HashMap::new(),
             init_request: None,
             capabilities: None,
-            logged: HashMap::new(),
+            logged: AgentLog::default(),
         }
     }
 
@@ -323,6 +444,8 @@ impl ChatSession {
             .map(|a| a.iter().filter_map(ChatItem::from_json).collect())
             .unwrap_or_default();
         session.transcript = Transcript::new(items);
+        // What the saved chat's agents did is history: Output gets only what happens from here on.
+        agent_log(&session.transcript.items, &mut session.logged);
         session.transcript.images = saved
             .get("images")
             .and_then(Value::as_object)
@@ -640,66 +763,9 @@ impl ChatSession {
         cx.notify();
     }
 
-    /// Logs what each subagent started and finished since the last line (Output, Claude Agents).
+    /// Writes what each subagent did since the last line to Output, Claude Agents.
     fn log_agents(&mut self, cx: &mut Context<Self>) {
-        let mut lines = Vec::new();
-        for item in &self.transcript.items {
-            let ChatItem::Tool {
-                id,
-                name,
-                input,
-                status,
-                result,
-                parent,
-                ..
-            } = item
-            else {
-                continue;
-            };
-            let before = self.logged.get(id).copied();
-            if before == Some(*status) {
-                continue;
-            }
-            let agent = parent.as_ref().and_then(|p| match self.transcript.get(p) {
-                Some(ChatItem::Tool { input, .. }) => Some(agent_label(input)),
-                _ => None,
-            });
-            if is_agent_tool(name) {
-                let label = agent_label(input);
-                match status {
-                    ToolStatus::Running => lines.push(format!("[{label}] started")),
-                    ToolStatus::Done | ToolStatus::Error => {
-                        let word = if *status == ToolStatus::Done {
-                            "finished"
-                        } else {
-                            "failed"
-                        };
-                        let report: String = result
-                            .as_deref()
-                            .unwrap_or_default()
-                            .chars()
-                            .take(600)
-                            .collect();
-                        lines.push(format!("[{label}] {word}"));
-                        lines.extend(report.lines().map(|l| format!("[{label}]   {l}")));
-                    }
-                }
-            } else if let Some(agent) = agent {
-                let d = super::display::describe_tool(name, input);
-                let what = format!(
-                    "{}{}",
-                    d.verb,
-                    d.target.map(|t| format!(" {t}")).unwrap_or_default()
-                );
-                match status {
-                    ToolStatus::Running => lines.push(format!("[{agent}] → {what}")),
-                    ToolStatus::Done => lines.push(format!("[{agent}] ✓ {what}")),
-                    ToolStatus::Error => lines.push(format!("[{agent}] ✗ {what}")),
-                }
-            }
-            self.logged.insert(id.clone(), *status);
-        }
-        for line in lines {
+        for line in agent_log(&self.transcript.items, &mut self.logged) {
             let at = crate::platform::output::timestamp();
             crate::platform::output::append(cx, AGENTS_CHANNEL, format!("{at} {line}"));
         }
@@ -990,6 +1056,86 @@ mod tests {
                 .iter()
                 .any(|a| a == "--permission-mode")
         );
+    }
+
+    #[test]
+    fn writes_every_subagents_whole_conversation_to_output() {
+        let mut t = Transcript::new(Vec::new());
+        let mut log = AgentLog::default();
+        let assistant = |id: &str, parent: Value, content: Value| {
+            json!({ "type": "assistant", "parent_tool_use_id": parent,
+                    "message": { "id": id, "role": "assistant", "content": content } })
+        };
+        let result = |tool: &str, parent: Value, text: &str| {
+            json!({ "type": "user", "parent_tool_use_id": parent, "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": tool, "content": text } ] } })
+        };
+        let mut step = |t: &mut Transcript, line: Value| {
+            t.ingest(&line);
+            agent_log(&t.items, &mut log)
+        };
+        // The chat starts an agent; its task is written with it. The chat's own words are not.
+        let lines = step(
+            &mut t,
+            assistant(
+                "m1",
+                Value::Null,
+                json!([
+                    { "type": "text", "text": "Let me look." },
+                    { "type": "tool_use", "id": "task1", "name": "Agent", "input": {
+                        "description": "Find the pad read", "subagent_type": "Explore",
+                        "prompt": "Search for scePadRead.\nList the callers." } }
+                ]),
+            ),
+        );
+        assert_eq!(
+            lines,
+            [
+                "[Find the pad read] started",
+                "[Find the pad read] task: Search for scePadRead.",
+                "[Find the pad read]     List the callers.",
+            ]
+        );
+        // The agent speaks and runs a tool: its words are whole once it goes on.
+        let lines = step(
+            &mut t,
+            assistant(
+                "m2",
+                json!("task1"),
+                json!([
+                    { "type": "text", "text": "Searching the ELF." },
+                    { "type": "tool_use", "id": "g1", "name": "Grep", "input": { "pattern": "scePadRead" } }
+                ]),
+            ),
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], "[Find the pad read] says: Searching the ELF.");
+        assert!(lines[1].starts_with("[Find the pad read] → "), "{lines:?}");
+        let lines = step(&mut t, result("g1", json!("task1"), "2 matches"));
+        assert!(lines[0].starts_with("[Find the pad read] ✓ "), "{lines:?}");
+        // Its last words, while it still runs, wait until they are whole (here: until it finishes).
+        let lines = step(
+            &mut t,
+            assistant(
+                "m3",
+                json!("task1"),
+                json!([{ "type": "text", "text": "Two callers." }]),
+            ),
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+        let lines = step(
+            &mut t,
+            result("task1", Value::Null, "Callers: 0x100 and 0x200."),
+        );
+        assert_eq!(
+            lines,
+            [
+                "[Find the pad read] says: Two callers.",
+                "[Find the pad read] finished: Callers: 0x100 and 0x200.",
+            ]
+        );
+        // Nothing twice.
+        assert!(agent_log(&t.items, &mut log).is_empty());
     }
 
     #[test]

@@ -1140,10 +1140,9 @@ impl ChatView {
                         d.target.map(|t| format!(" {t}")).unwrap_or_default()
                     ))
                 }
-                ChatItem::Text { text, .. } => text
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .map(|l| l.trim().to_owned()),
+                ChatItem::Text { text, .. } => {
+                    text.lines().find(|l| !l.trim().is_empty()).map(plain_line)
+                }
                 _ => None,
             });
             (tools, latest)
@@ -2251,6 +2250,16 @@ fn shimmer_text(text: &str, elapsed: Duration, base: Rgba) -> AnyElement {
         .into_any_element()
 }
 
+/// One line of markdown as plain text, for a one-line preview: no emphasis or code marks, heading or list marker.
+fn plain_line(line: &str) -> String {
+    let line = line.trim().trim_start_matches('#').trim_start();
+    let line = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .unwrap_or(line);
+    line.replace("**", "").replace("__", "").replace('`', "")
+}
+
 /// The subagent an item belongs to (its Task call), if any.
 fn item_parent(item: &ChatItem) -> Option<&str> {
     match item {
@@ -3166,5 +3175,18 @@ fn when(ms: u64) -> String {
         1..60 => format!("{minutes} min ago"),
         60..1440 => format!("{} h ago", minutes / 60),
         _ => format!("{} days ago", minutes / 1440),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn previews_a_markdown_line_as_plain_text() {
+        assert_eq!(
+            super::plain_line("  Found **two callers**; at `0x100`."),
+            "Found two callers; at 0x100."
+        );
+        assert_eq!(super::plain_line("## Callers"), "Callers");
+        assert_eq!(super::plain_line("- one"), "one");
     }
 }
