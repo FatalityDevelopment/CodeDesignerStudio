@@ -12,6 +12,7 @@ mod consoles;
 mod controller;
 mod debug_toolbar;
 pub mod devices;
+mod disasm_search;
 mod disassembly;
 mod game;
 mod game_art;
