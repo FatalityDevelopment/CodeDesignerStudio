@@ -372,6 +372,11 @@ pub fn compiler_program(cx: &App) -> Option<String> {
 /// Runs the compiler (off the UI thread): `<program> cds compile - --json`, the script on standard input, includes
 /// found from `dir`.
 pub fn run_cds(program: &str, source: &str, dir: Option<&Path>) -> Result<CdsResult, String> {
+    run_cds_json(program, source, dir).map(|v| parse_result(&v))
+}
+
+/// The compiler's JSON as it gave it (with its sidecars: asserts, breakpoints, watchpoints, logs).
+pub fn run_cds_json(program: &str, source: &str, dir: Option<&Path>) -> Result<Value, String> {
     let mut command = Command::new(program);
     command
         .args(["cds", "compile", "-", "--json"])
@@ -398,7 +403,7 @@ pub fn run_cds(program: &str, source: &str, dir: Option<&Path>) -> Result<CdsRes
     if text.starts_with('{')
         && let Ok(v) = serde_json::from_str::<Value>(text)
     {
-        return Ok(parse_result(&v));
+        return Ok(v);
     }
     let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
     let detail = if detail.is_empty() {

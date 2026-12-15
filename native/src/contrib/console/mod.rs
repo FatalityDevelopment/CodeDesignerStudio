@@ -3,6 +3,7 @@
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
 pub mod cdp;
+mod cds_language;
 mod cheat_manager;
 mod cheats;
 mod cheats_view;
@@ -901,6 +902,7 @@ pub fn activate(cx: &mut App) {
         instance
     });
     contributions::register_floating(cx, debug_toolbar::render);
+    cds_language::activate(cx);
     contributions::register_editor_type(cx, cheat_manager::CHEAT_MANAGER, |_, window, cx| {
         let view = cx.new(|cx| cheat_manager::CheatManager::new(window, cx));
         contributions::EditorInstance::new(view)

@@ -1,0 +1,715 @@
+//! Code Designer Script in the editor (`web/src/contrib/console/cdsLanguage.ts`, `cdsEditor.ts`): `.cds` files are
+//! highlighted as Code Designer colours CDS, checked by the emulator's own compiler a moment after typing stops
+//! (errors and warnings under the text), and compiled (CDS: Compile, the codes to the CDS output) or applied to the
+//! running game (CDS: Apply: the codes as one cheat in the engine, the script's breakpoints and watchpoints set,
+//! its asserts checked first).
+
+use std::{ops::Range, path::PathBuf, rc::Rc};
+
+use gpui_kit::{
+    App, AsyncApp, Context, HighlightStyle, SharedString, Window,
+    component::input::{
+        EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
+    },
+};
+use serde_json::Value;
+
+use super::{
+    cdp::{self, pb},
+    cheats::{self, CdsResult},
+    target,
+};
+use crate::platform::{
+    commands::{self, Command},
+    contributions::{self, TextLanguage, TextProblem},
+    output,
+};
+
+pub const CHANNEL: &str = "CDS";
+
+/// Directives: lines the compiler reads itself.
+const DIRECTIVES: &[&str] = &[
+    "address",
+    "hexcode",
+    "string",
+    "setreg",
+    "li",
+    "la",
+    "load",
+    "store",
+    "mem",
+    "pointer",
+    "scope",
+    "freeze",
+    "cond",
+    "endcond",
+    "timer",
+    "endtimer",
+    "assert",
+    "breakpoint",
+    "watchpoint",
+    "log",
+    "print",
+];
+/// The preprocessor's words.
+const PREPROCESSOR: &[&str] = &[
+    "const",
+    "alias",
+    "macro",
+    "endmacro",
+    "include",
+    "if",
+    "else",
+    "endif",
+    "while",
+    "endwhile",
+    "repeat",
+    "endrepeat",
+    "function",
+    "extern",
+    "at",
+];
+/// R5900 instructions, with the pseudo-instructions CDS takes.
+const MNEMONICS: &[&str] = &[
+    "add", "addi", "addiu", "addu", "and", "andi", "beq", "beql", "bgez", "bgezal", "bgezall",
+    "bgezl", "bgtz", "bgtzl", "blez", "blezl", "bltz", "bltzal", "bltzall", "bltzl", "bne", "bnel",
+    "break", "dadd", "daddi", "daddiu", "daddu", "div", "divu", "dsll", "dsll32", "dsllv", "dsra",
+    "dsra32", "dsrav", "dsrl", "dsrl32", "dsrlv", "dsub", "dsubu", "j", "jal", "jalr", "jr", "lb",
+    "lbu", "ld", "ldl", "ldr", "lh", "lhu", "lq", "lui", "lw", "lwl", "lwr", "lwu", "lwc1", "mfhi",
+    "mflo", "mthi", "mtlo", "movn", "movz", "mult", "multu", "nor", "or", "ori", "sb", "sd", "sdl",
+    "sdr", "sh", "sll", "sllv", "slt", "slti", "sltiu", "sltu", "sq", "sra", "srav", "srl", "srlv",
+    "sub", "subu", "sw", "swl", "swr", "swc1", "sync", "syscall", "xor", "xori", "mfc0", "mtc0",
+    "mfc1", "mtc1", "add.s", "sub.s", "mul.s", "div.s", "mov.s", "neg.s", "abs.s", "sqrt.s",
+    "cvt.s.w", "cvt.w.s", "c.eq.s", "c.lt.s", "c.le.s", "bc1t", "bc1f", "bc1tl", "bc1fl", "mult1",
+    "div1", "mflo1", "mfhi1", "pand", "por", "pxor", "pnor", "paddw", "psubw", "pcpyld", "pcpyud",
+    "pextlw", "nop", "move", "b", "beqz", "bnez", "not", "neg", "negu", "blt", "bgt", "ble", "bge",
+    "bltu", "bgtu", "bleu", "bgeu",
+];
+const REGISTERS: &[&str] = &[
+    "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+    "t7", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp",
+    "ra",
+];
+
+// ── Highlighting ────────────────────────────────────────────────────────────
+
+/// The highlight names of a text, as byte ranges (the theme's names: keyword, comment, string, number...).
+pub fn tokens(text: &str) -> Vec<(Range<usize>, &'static str)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut line_start = true;
+    let word_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'.';
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\n' {
+            line_start = true;
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        // Comments: /* */, //, ; and #.
+        if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let end = text[i + 2..]
+                .find("*/")
+                .map(|e| i + 2 + e + 2)
+                .unwrap_or(bytes.len());
+            out.push((start..end, "comment"));
+            i = end;
+            continue;
+        }
+        if (c == b'/' && bytes.get(i + 1) == Some(&b'/')) || c == b';' || c == b'#' {
+            let end = text[i..].find('\n').map(|e| i + e).unwrap_or(bytes.len());
+            out.push((start..end, "comment"));
+            i = end;
+            continue;
+        }
+        if c == b'"' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != b'"' && bytes[j] != b'\n' {
+                if bytes[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let end = (j + 1).min(bytes.len());
+            out.push((start..end, "string"));
+            i = end;
+            continue;
+        }
+        // $hex and $register.
+        if c == b'$' {
+            let mut j = i + 1;
+            while j < bytes.len() && word_char(bytes[j]) {
+                j += 1;
+            }
+            let word = &text[i + 1..j];
+            let kind = if REGISTERS.contains(&word)
+                || word.starts_with('f')
+                    && word[1..].chars().all(|c| c.is_ascii_digit())
+                    && word.len() > 1
+            {
+                "variable"
+            } else {
+                "number"
+            };
+            out.push((start..j, kind));
+            i = j.max(i + 1);
+            line_start = false;
+            continue;
+        }
+        // :label references.
+        if c == b':'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        {
+            let mut j = i + 1;
+            while j < bytes.len() && word_char(bytes[j]) {
+                j += 1;
+            }
+            out.push((start..j, "type"));
+            i = j;
+            line_start = false;
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || c == b'_' {
+            let mut j = i;
+            while j < bytes.len() && word_char(bytes[j]) {
+                j += 1;
+            }
+            let word = &text[i..j];
+            let lower = word.to_ascii_lowercase();
+            // A label definition: `name:` first on its line.
+            let label = line_start && bytes.get(j) == Some(&b':');
+            let is_hex = word.len() >= 2
+                && word.chars().all(|c| c.is_ascii_hexdigit())
+                && word.chars().any(|c| c.is_ascii_digit());
+            let kind = if label {
+                Some("type")
+            } else if lower.starts_with("0x")
+                || is_hex && word.len() == 8
+                || word.chars().all(|c| c.is_ascii_digit())
+            {
+                Some("number")
+            } else if DIRECTIVES.contains(&lower.as_str()) || PREPROCESSOR.contains(&lower.as_str())
+            {
+                Some("keyword")
+            } else if MNEMONICS.contains(&lower.as_str()) {
+                Some("function")
+            } else if REGISTERS.contains(&lower.as_str()) {
+                Some("variable")
+            } else if lower == "hi" || lower == "lo" {
+                Some("keyword")
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                out.push((i..j + usize::from(label), kind));
+            }
+            i = j;
+            line_start = false;
+            continue;
+        }
+        line_start = false;
+        i += 1;
+    }
+    out
+}
+
+/// The highlighter the editor asks for styles: the text tokenised again on each change (scripts are short).
+struct CdsHighlighter {
+    tokens: Vec<(Range<usize>, &'static str)>,
+}
+
+impl InputHighlighter for CdsHighlighter {
+    fn language(&self) -> SharedString {
+        "cds".into()
+    }
+
+    fn update(
+        &mut self,
+        _: Option<InputEdit>,
+        text: &Rope,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<EditorState>,
+    ) {
+        self.tokens = tokens(&text.to_string());
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let mut out = Vec::new();
+        let mut at = range.start;
+        for (r, name) in &self.tokens {
+            if r.end <= range.start || r.start >= range.end {
+                continue;
+            }
+            let start = r.start.max(range.start);
+            let end = r.end.min(range.end);
+            if start > at {
+                out.push((at..start, HighlightStyle::default()));
+            }
+            out.push((start..end, resolver.style(name).unwrap_or_default()));
+            at = end;
+        }
+        if at < range.end {
+            out.push((at..range.end, HighlightStyle::default()));
+        }
+        out
+    }
+
+    fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
+        Vec::new()
+    }
+}
+
+// ── Checking, compiling, applying ───────────────────────────────────────────
+
+/// Problems in editor terms: 0-based lines; from the column to the end of the token there (the whole line from
+/// column 1), as the web build marks them.
+pub fn problems(r: &CdsResult, text: &str) -> Vec<TextProblem> {
+    let lines: Vec<&str> = text.lines().collect();
+    r.diagnostics
+        .iter()
+        .filter(|d| (d.line as usize) <= lines.len().max(1))
+        .map(|d| {
+            let line = lines
+                .get(d.line.saturating_sub(1) as usize)
+                .copied()
+                .unwrap_or("");
+            let chars: Vec<char> = line.chars().collect();
+            let (start, end) = if d.column > 1 {
+                let start = (d.column - 1) as usize;
+                let len = chars
+                    .iter()
+                    .skip(start)
+                    .take_while(|c| !c.is_whitespace() && !",()[]".contains(**c))
+                    .count()
+                    .max(1);
+                (start, start + len)
+            } else {
+                let indent = chars.iter().take_while(|c| c.is_whitespace()).count();
+                (indent, chars.len().max(indent + 1))
+            };
+            TextProblem {
+                line: d.line.saturating_sub(1),
+                start: start as u32,
+                end: end as u32,
+                error: d.error,
+                message: d.message.clone().into(),
+            }
+        })
+        .collect()
+}
+
+/// Compiles `source` from `path` (its includes are found from its folder), off the UI thread.
+fn compile_file(
+    cx: &mut App,
+    source: String,
+    path: Option<PathBuf>,
+    done: impl FnOnce(Result<(CdsResult, Value), String>, &mut App) + 'static,
+) {
+    let Some(program) = cheats::compiler_program(cx) else {
+        done(
+            Err("No emulator to compile with: set Ps2Emulator's path, or add a launch configuration.".into()),
+            cx,
+        );
+        return;
+    };
+    let dir = path
+        .as_ref()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let task = cx
+        .background_executor()
+        .spawn(async move { cheats::run_cds_json(&program, &source, dir.as_deref()) });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = task.await.map(|v| (cheats::parse_result(&v), v));
+        cx.update(|cx| done(result, cx));
+    })
+    .detach();
+}
+
+/// The open .cds file: its text and path.
+fn active_script(cx: &App) -> Option<(String, Option<PathBuf>)> {
+    let editor = crate::contrib::files::active_text_editor(cx)?;
+    let e = editor.read(cx);
+    if e.language != "cds" {
+        return None;
+    }
+    Some((e.state.read(cx).value().to_string(), e.path.clone()))
+}
+
+fn name_of(path: &Option<PathBuf>) -> String {
+    path.as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "script".into())
+}
+
+/// The compile as output text: diagnostics, then the codes.
+fn result_text(name: &str, r: &CdsResult) -> String {
+    let errors = r.diagnostics.iter().filter(|d| d.error).count();
+    let mut lines = vec![format!(
+        "{name}: {}; {errors} errors, {} warnings",
+        cheats::plural(r.codes.len(), "code"),
+        r.diagnostics.len() - errors
+    )];
+    for d in &r.diagnostics {
+        lines.push(format!(
+            "  {}:{} {}: {}",
+            d.line,
+            d.column,
+            if d.error { "error" } else { "warning" },
+            d.message
+        ));
+    }
+    lines.push(r.codes_text());
+    lines.join("\n")
+}
+
+fn compile_command(cx: &mut App) {
+    let Some((source, path)) = active_script(cx) else {
+        output::append(cx, CHANNEL, "Open a .cds file to compile it.");
+        return;
+    };
+    let name = name_of(&path);
+    compile_file(cx, source, path, move |result, cx| {
+        let text = match result {
+            Ok((r, _)) => result_text(&name, &r),
+            Err(e) => format!("{name}: {e}"),
+        };
+        for line in text.lines() {
+            output::append(cx, CHANNEL, line.to_owned());
+        }
+        show_output(cx);
+    });
+}
+
+/// Applying a script: its asserts checked first (memory as the script expects), then its codes as one cheat in the
+/// engine, its breakpoints and watchpoints set, and its log lines shown.
+fn apply_command(cx: &mut App) {
+    let Some((source, path)) = active_script(cx) else {
+        output::append(cx, CHANNEL, "Open a .cds file to apply it.");
+        return;
+    };
+    if !target::is_connected(cx) {
+        output::append(
+            cx,
+            CHANNEL,
+            "Start or attach to an emulator to apply a script.",
+        );
+        show_output(cx);
+        return;
+    }
+    let name = name_of(&path);
+    compile_file(cx, source, path, move |result, cx| {
+        let (r, raw) = match result {
+            Ok(x) => x,
+            Err(e) => {
+                output::append(cx, CHANNEL, format!("{name}: {e}"));
+                show_output(cx);
+                return;
+            }
+        };
+        if r.errors {
+            output::append(cx, CHANNEL, result_text(&name, &r));
+            output::append(
+                cx,
+                CHANNEL,
+                format!("{name} has errors and was not applied."),
+            );
+            show_output(cx);
+            return;
+        }
+        let plan = Plan::of(&raw);
+        let plan_marks = Plan::of(&raw);
+        let cdp = target::connection(cx);
+        let cpu = target::step_cpu(cx).unwrap_or_else(|| "ee".into());
+        let space = target::description(cx)
+            .and_then(|d| {
+                d.cpus
+                    .iter()
+                    .find(|c| c.id == cpu)
+                    .map(|c| c.code_space.clone())
+            })
+            .unwrap_or_else(|| "ee".into());
+        let codes = r.code_list();
+        let cheat_name = format!("cds: {name}");
+        let (mark_cpu, mark_space) = (cpu.clone(), space.clone());
+        let Some(cdp) = cdp else { return };
+        let task = cdp::run(async move {
+            let mut lines: Vec<String> = Vec::new();
+            for a in &plan.asserts {
+                let found = cdp
+                    .memory_client()
+                    .read(pb::ReadMemoryRequest {
+                        range: Some(pb::AddressRange {
+                            space: space.clone(),
+                            address: a.address,
+                            length: 4,
+                        }),
+                        peek: true,
+                    })
+                    .await?
+                    .into_inner()
+                    .data;
+                let value = u32::from_le_bytes([
+                    *found.first().unwrap_or(&0),
+                    *found.get(1).unwrap_or(&0),
+                    *found.get(2).unwrap_or(&0),
+                    *found.get(3).unwrap_or(&0),
+                ]);
+                if !a.holds(value) {
+                    lines.push(format!(
+                        "line {}: assert failed: mem[{:08X}] is {value:08X}, not {} {:08X}. Nothing was applied.",
+                        a.line, a.address, a.op, a.value
+                    ));
+                    return Ok(tonic::Response::new(lines));
+                }
+            }
+            let mut cheats = cdp.cheats_client();
+            let _ = cheats
+                .remove(pb::RemoveCheatRequest {
+                    id: cheat_name.clone(),
+                })
+                .await;
+            if !codes.is_empty() {
+                cheats
+                    .add(pb::AddCheatRequest {
+                        cheat: Some(pb::Cheat {
+                            id: String::new(),
+                            name: cheat_name.clone(),
+                            format: "ps2-raw".into(),
+                            code: codes
+                                .iter()
+                                .map(cheats::code_text)
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                            enabled: true,
+                        }),
+                    })
+                    .await?;
+                lines.push(format!(
+                    "The cheat engine applies {} every frame (as \"{cheat_name}\").",
+                    cheats::plural(codes.len(), "code")
+                ));
+            }
+            for (address, line) in &plan.breakpoints {
+                lines.push(format!("line {line}: breakpoint at {address:08X}"));
+            }
+            for (address, size, access, line) in &plan.watchpoints {
+                lines.push(format!(
+                    "line {line}: watchpoint ({access}) at {address:08X}, {size} bytes"
+                ));
+            }
+            lines.extend(plan.logs.iter().cloned());
+            Ok(tonic::Response::new(lines))
+        });
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let result = task.await;
+            cx.update(|cx| {
+                let applied = matches!(&result, Ok(Ok(r)) if !r.get_ref().iter().any(|l| l.contains("assert failed")));
+                if applied {
+                    for (address, _) in &plan_marks.breakpoints {
+                        target::add_breakpoint(mark_cpu.clone(), *address, cx);
+                    }
+                    for (address, size, access, _) in &plan_marks.watchpoints {
+                        let kind = match access.as_str() {
+                            "read" => pb::BreakpointKind::Read,
+                            "readwrite" => pb::BreakpointKind::Access,
+                            _ => pb::BreakpointKind::Write,
+                        };
+                        target::add_watchpoint(mark_cpu.clone(), mark_space.clone(), *address, *size, kind, cx);
+                    }
+                }
+                let lines = match result {
+                    Ok(Ok(r)) => r.into_inner(),
+                    Ok(Err(s)) => vec![format!("{name}: {}", cdp::describe(&s))],
+                    Err(e) => vec![format!("{name}: {e}")],
+                };
+                for l in lines {
+                    output::append(cx, CHANNEL, l);
+                }
+                show_output(cx);
+            });
+        })
+        .detach();
+    });
+}
+
+/// Brings the CDS output channel forward.
+fn show_output(cx: &mut App) {
+    crate::base::storage::set("output.channel", CHANNEL);
+    crate::workbench::update(cx, |wb, cx| wb.show_panel_container("output", cx));
+}
+
+struct Assert {
+    address: u64,
+    op: &'static str,
+    value: u32,
+    line: u64,
+}
+
+impl Assert {
+    fn holds(&self, found: u32) -> bool {
+        match self.op {
+            "==" => found == self.value,
+            "!=" => found != self.value,
+            "<" => found < self.value,
+            ">" => found > self.value,
+            _ => true,
+        }
+    }
+}
+
+/// What applying a script does besides its codes (its sidecars).
+#[derive(Default)]
+struct Plan {
+    asserts: Vec<Assert>,
+    breakpoints: Vec<(u64, u64)>,
+    /// Address, size, access, line.
+    watchpoints: Vec<(u64, u64, String, u64)>,
+    logs: Vec<String>,
+}
+
+impl Plan {
+    fn of(raw: &Value) -> Plan {
+        let mut plan = Plan::default();
+        let hex = |v: &Value, k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .and_then(|s| u64::from_str_radix(s, 16).ok())
+                .unwrap_or(0)
+        };
+        let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        for s in raw
+            .get("sidecars")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let line = num(s, "line");
+            match s.get("kind").and_then(Value::as_str) {
+                Some("assert") => plan.asserts.push(Assert {
+                    address: hex(s, "address"),
+                    op: match s.get("op").and_then(Value::as_str) {
+                        Some("<") => "<",
+                        Some(">") => ">",
+                        Some("!=") => "!=",
+                        Some("==") => "==",
+                        _ if s.get("equal").and_then(Value::as_bool) == Some(false) => "!=",
+                        _ => "==",
+                    },
+                    value: hex(s, "value") as u32,
+                    line,
+                }),
+                Some("breakpoint") => plan.breakpoints.push((hex(s, "address"), line)),
+                Some("watchpoint") => plan.watchpoints.push((
+                    hex(s, "address"),
+                    num(s, "size"),
+                    s.get("access")
+                        .and_then(Value::as_str)
+                        .unwrap_or("write")
+                        .to_owned(),
+                    line,
+                )),
+                Some("log") => plan.logs.push(
+                    s.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                ),
+                _ => {}
+            }
+        }
+        plan
+    }
+}
+
+pub fn activate(cx: &mut App) {
+    contributions::register_text_language(
+        cx,
+        TextLanguage {
+            extension: "cds",
+            id: "cds",
+            name: "Code Designer Script",
+            highlighter: Rc::new(|language| {
+                (language == "cds").then(|| {
+                    Box::new(CdsHighlighter { tokens: Vec::new() }) as Box<dyn InputHighlighter>
+                })
+            }),
+            check: Some(Rc::new(|text, path, cx, done| {
+                let source = text.clone();
+                compile_file(cx, source, path, move |result, cx| {
+                    match result {
+                        Ok((r, _)) => done(problems(&r, &text), cx),
+                        // No compiler (no emulator set up yet): no marks, rather than a mark on every line.
+                        Err(_) => done(Vec::new(), cx),
+                    }
+                });
+            })),
+        },
+    );
+    for command in [
+        Command::new("cds.compile", "CDS: Compile", |_, cx| compile_command(cx)).category("CDS"),
+        Command::new("cds.apply", "CDS: Apply to the Running Game", |_, cx| {
+            apply_command(cx)
+        })
+        .category("CDS"),
+    ] {
+        commands::register(cx, command);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlights_cds_as_code_designer_colours_it() {
+        let text = "// moon jump\nloop:\n  addiu v0, zero, 1\n  lw $t0, 0($sp)\nfreeze half $00347A52 = 03E7\nj :loop\n20123456 000003E8";
+        let t = tokens(text);
+        let at = |s: &str| {
+            let i = text.find(s).unwrap();
+            t.iter().find(|(r, _)| r.start == i).map(|x| x.1)
+        };
+        assert_eq!(at("// moon"), Some("comment"));
+        assert_eq!(at("loop:"), Some("type"));
+        assert_eq!(at("addiu"), Some("function"));
+        assert_eq!(at("v0"), Some("variable"));
+        assert_eq!(at("$t0"), Some("variable"));
+        assert_eq!(at("freeze"), Some("keyword"));
+        assert_eq!(at("$00347A52"), Some("number"));
+        assert_eq!(at(":loop"), Some("type"));
+        assert_eq!(at("20123456"), Some("number"));
+    }
+
+    #[test]
+    fn marks_the_token_a_diagnostic_points_at() {
+        let r = cheats::parse_result(&serde_json::json!({
+            "errors": true,
+            "diagnostics": [
+                {"severity":"error","line":2,"column":3,"message":"bad"},
+                {"severity":"warning","line":1,"column":1,"message":"whole line"},
+            ],
+        }));
+        let p = problems(&r, "  nop\n  bogus here");
+        assert_eq!(
+            (p[0].line, p[0].start, p[0].end, p[0].error),
+            (1, 2, 7, true)
+        );
+        assert_eq!(
+            (p[1].line, p[1].start, p[1].end, p[1].error),
+            (0, 2, 5, false)
+        );
+    }
+}

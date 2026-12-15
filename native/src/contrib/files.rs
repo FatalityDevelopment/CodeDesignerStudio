@@ -200,6 +200,9 @@ pub struct TextFileEditor {
     /// A binary file's bytes, shown in the hex view until Open as Text.
     binary: Option<std::sync::Arc<Vec<u8>>>,
     error: Option<String>,
+    /// A registered language's checker (Code Designer Script), run a moment after typing stops.
+    check: Option<crate::platform::contributions::TextCheck>,
+    checking: Option<gpui_kit::Task<()>>,
     _subscription: Subscription,
 }
 
@@ -225,13 +228,26 @@ impl TextFileEditor {
             },
             None => (String::new(), None, None),
         };
-        let language = language_for(path.as_deref());
+        let registered = path
+            .as_deref()
+            .and_then(|p| crate::platform::contributions::text_language(cx, p));
+        let language = registered
+            .as_ref()
+            .map(|l| l.id)
+            .unwrap_or_else(|| language_for(path.as_deref()));
         let state = cx.new(|cx| {
-            EditorState::new(window, cx)
+            let mut state = EditorState::new(window, cx)
                 .language(language)
-                .default_value(text)
+                .default_value(text);
+            if let Some(l) = &registered {
+                state.set_highlighter_factory(l.highlighter.clone(), cx);
+            }
+            state
         });
         let subscription = cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.schedule_check(cx);
+            }
             if matches!(event, InputEvent::Change) && !this.dirty {
                 this.dirty = true;
                 // Editing a preview tab keeps it, as in VS Code.
@@ -258,8 +274,77 @@ impl TextFileEditor {
             options: None,
             binary,
             error,
+            check: registered.and_then(|l| l.check.clone()),
+            checking: None,
             _subscription: subscription,
         }
+        .with_first_check(cx)
+    }
+
+    fn with_first_check(mut self, cx: &mut Context<Self>) -> Self {
+        self.schedule_check(cx);
+        self
+    }
+
+    /// Checks the text with its language's checker a moment after typing stops, and shows what it found.
+    fn schedule_check(&mut self, cx: &mut Context<Self>) {
+        let Some(check) = self.check.clone() else {
+            return;
+        };
+        let path = self.path.clone();
+        self.checking = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let text = this.state.read(cx).value().to_string();
+                let weak = cx.entity().downgrade();
+                check(
+                    text.clone(),
+                    path,
+                    cx,
+                    Box::new(move |problems, cx| {
+                        let _ = weak.update(cx, |this, cx| this.show_problems(&text, problems, cx));
+                    }),
+                );
+            });
+        }));
+    }
+
+    fn show_problems(
+        &mut self,
+        checked: &str,
+        problems: Vec<crate::platform::contributions::TextProblem>,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity};
+        use gpui_kit::component::input::Position;
+        self.state.update(cx, |state, cx| {
+            // Typed on since: a newer check follows.
+            if state.value() != checked {
+                return;
+            }
+            let rope = gpui_kit::component::input::Rope::from(checked);
+            let Some(set) = state.diagnostics_mut() else {
+                return;
+            };
+            set.reset(&rope);
+            for p in problems {
+                set.push(
+                    Diagnostic::new(
+                        Position::new(p.line, p.start)
+                            ..Position::new(p.line, p.end.max(p.start + 1)),
+                        p.message,
+                    )
+                    .with_severity(if p.error {
+                        DiagnosticSeverity::Error
+                    } else {
+                        DiagnosticSeverity::Warning
+                    }),
+                );
+            }
+            cx.notify();
+        });
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -896,7 +981,12 @@ pub fn activate(cx: &mut App) {
             alignment: Alignment::Right,
             priority: 99,
             text: Rc::new(|cx| {
-                Some(language_label(active_text_editor(cx)?.read(cx).language).into())
+                let language = active_text_editor(cx)?.read(cx).language;
+                Some(
+                    crate::platform::contributions::text_language_name(cx, language)
+                        .unwrap_or_else(|| language_label(language))
+                        .into(),
+                )
             }),
             command: None,
             tooltip: Some("Select Language Mode"),
