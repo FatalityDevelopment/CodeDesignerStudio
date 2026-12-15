@@ -22,8 +22,10 @@ mod labels;
 mod launch;
 mod map_views;
 mod memory;
+mod memory_diff;
 mod placeholder_panes;
 mod run_info;
+mod scanner;
 mod setup;
 mod snapshot_views;
 mod snapshots;
@@ -919,8 +921,12 @@ pub fn activate(cx: &mut App) {
         let view = cx.new(|cx| snapshot_views::SnapshotManager::new(window, cx));
         contributions::EditorInstance::new(view)
     });
-    contributions::register_editor_type(cx, snapshot_views::MEMORY_DIFF, |_, _, cx| {
-        let view = cx.new(snapshot_views::MemoryDiff::new);
+    contributions::register_editor_type(cx, memory_diff::MEMORY_DIFF, |_, window, cx| {
+        let view = cx.new(|cx| memory_diff::MemoryDiff::new(window, cx));
+        contributions::EditorInstance::new(view)
+    });
+    contributions::register_editor_type(cx, scanner::SCANNER, |_, window, cx| {
+        let view = cx.new(|cx| scanner::Scanner::new(window, cx));
         contributions::EditorInstance::new(view)
     });
     contributions::register_editor_type(cx, cheat_manager::CHEAT_MANAGER, |_, window, cx| {
@@ -1244,12 +1250,20 @@ pub fn activate(cx: &mut App) {
         (
             Command::new("console.memoryDiff", "Memory Diff", |window, cx| {
                 open_editor(
-                    snapshot_views::MEMORY_DIFF,
+                    memory_diff::MEMORY_DIFF,
                     "Memory Diff",
                     icons::DIFF,
                     window,
                     cx,
                 )
+            })
+            .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.scanner", "Cheat Scanner", |window, cx| {
+                open_editor(scanner::SCANNER, "Cheat Scanner", icons::SEARCH, window, cx)
             })
             .category("Run"),
             &[],

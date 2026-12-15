@@ -186,7 +186,11 @@ debugger and its memory regions.
 - **Snapshots and Memory Diff** (native): the Snapshot Manager (Run view's camera button) takes snapshots of the
   running game (the chosen memory, the screen, the machine state) into the web build's `snapshots/<serial>/`
   folders, restores, renames, notes, deletes and compares them, and reads one address in every snapshot (Address
-  History). Memory Diff shows the changed words between two snapshots or a snapshot and memory now, copied as codes.
+  History). Memory Diff is Code Designer's GitHub-style diff: side A and B (memory now or a snapshot) and a range,
+  16-byte rows in hunks with context and expanders, unified or split, bytes (with text) or words, a hunk navigator
+  and diffstat; a hunk's changed words copy as codes.
+- **Cheat Scanner** (native, Run: Cheat Scanner): first scan / next scan in the emulator (CDP Search) for integers,
+  floats, text or byte patterns, results with live values, write a value, copy as codes, pointer chains.
 - **Token Usage and Agents & Skills** (native, the chat's title bar): Token Usage asks Claude Code what fills the
   chat's context (its /context and /usage over the control channel) and adds up each turn and tool result; the
   context meter sits in the chat header and the status bar. Agents & Skills lists and creates agents, skills,
