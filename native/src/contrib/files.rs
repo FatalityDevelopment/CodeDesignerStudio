@@ -39,6 +39,8 @@ pub const TEXT_EDITOR: &str = "workbench.editors.files.textFileEditor";
 pub struct Workspace {
     pub folder: Option<PathBuf>,
     untitled_counter: usize,
+    /// The text untitled editors start with (New Text File given some), by resource, until they open.
+    untitled_text: std::collections::HashMap<SharedString, String>,
 }
 
 impl Global for Workspace {}
@@ -226,8 +228,17 @@ impl TextFileEditor {
                     Some(format!("Unable to open '{}': {e}", p.display())),
                 ),
             },
-            None => (String::new(), None, None),
+            None => (
+                cx.default_global::<Workspace>()
+                    .untitled_text
+                    .remove(&resource)
+                    .unwrap_or_default(),
+                None,
+                None,
+            ),
         };
+        // An untitled editor that starts with text is unsaved work.
+        let dirty = path.is_none() && !text.is_empty();
         let registered = path
             .as_deref()
             .and_then(|p| crate::platform::contributions::text_language(cx, p));
@@ -269,7 +280,7 @@ impl TextFileEditor {
             resource,
             state,
             language,
-            dirty: false,
+            dirty,
             wrap: None,
             options: None,
             binary,
@@ -560,17 +571,21 @@ fn create_text_editor(input: &EditorInput, window: &mut Window, cx: &mut App) ->
 
 // ── Commands ─────────────────────────────────────────────────────────────────
 
-fn new_untitled(window: &mut Window, cx: &mut App) {
-    let n = {
+/// A new untitled editor, holding `text` when given (the web build's `newUntitledFile` argument).
+fn new_untitled(text: Option<SharedString>, window: &mut Window, cx: &mut App) {
+    let name = {
         let w = cx.default_global::<Workspace>();
         w.untitled_counter += 1;
-        w.untitled_counter
+        let name: SharedString = format!("Untitled-{}", w.untitled_counter).into();
+        if let Some(text) = text.filter(|t| !t.is_empty()) {
+            w.untitled_text.insert(name.clone(), text.to_string());
+        }
+        name
     };
-    let name = format!("Untitled-{n}");
     let input = EditorInput {
         type_id: TEXT_EDITOR,
-        resource: name.clone().into(),
-        title: name.into(),
+        resource: name.clone(),
+        title: name,
         icon: icons::FILE,
         description: None,
     };
@@ -705,7 +720,7 @@ pub fn activate(cx: &mut App) {
 
     let list: Vec<(Command, &[&str], Option<MenuEntry>)> = vec![
         (
-            Command::new(
+            Command::with_arg(
                 "workbench.action.files.newUntitledFile",
                 "New Text File",
                 new_untitled,

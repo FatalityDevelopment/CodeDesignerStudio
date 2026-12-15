@@ -4,6 +4,9 @@
 //! folder (in Studio's own folder with none open), the same files the web build writes. Scripts compile with the
 //! emulator's own compiler (`<program> cds compile - --json`), so what is written here is what the emulator runs.
 //! Codes go to the emulator once (memory writes) or to its cheat engine (Cheats.Add, applied every frame).
+//! Codes in a device's own format (CodeBreaker v7, Action Replay MAX, GameShark…) are recognised and read through the
+//! console's cheat formats (`platform::cheats`) first: on the PS2 into raw codes, elsewhere into the format the
+//! engine runs.
 
 use std::{
     collections::HashMap,
@@ -19,7 +22,13 @@ use super::{
     cdp::{self, pb},
     launch, target,
 };
-use crate::{base::storage, platform::configuration};
+use crate::{
+    base::storage,
+    platform::{
+        cheats::{self as formats, CheatFormat, OptionValues},
+        configuration,
+    },
+};
 
 pub const FOLDER: &str = "cheats";
 
@@ -344,6 +353,138 @@ pub fn compile_plain(source: &str) -> CdsResult {
         }
     }
     r
+}
+
+/// A code line's words: `AAAAAAAA VVVVVVVV` (or with a colon between).
+fn code_words(line: &str) -> Option<Code> {
+    let parts: Vec<&str> = line
+        .split(|c: char| c.is_whitespace() || c == ':')
+        .filter(|p| !p.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [a, b] if is_raw_line(&format!("{a} {b}")) => Some(Code {
+            code: u32::from_str_radix(a, 16).ok()?,
+            value: u32::from_str_radix(b, 16).ok()?,
+        }),
+        _ => None,
+    }
+}
+
+/// The codes of a converted list, each with its line in it.
+fn codes_of(text: &str) -> Vec<(Code, u32)> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, l)| Some((code_words(l)?, i as u32 + 1)))
+        .collect()
+}
+
+/// A conversion that failed, as a compile result: its "Line N: …" at that line, else at the first.
+fn conversion_failed(from: &CheatFormat, message: &str) -> CdsResult {
+    let at = message.strip_prefix("Line ").and_then(|rest| {
+        let (n, text) = rest.split_once(": ")?;
+        Some((n.parse::<u32>().ok()?, text))
+    });
+    let (line, text) = at.unwrap_or((1, message));
+    CdsResult {
+        errors: true,
+        diagnostics: vec![Diagnostic {
+            error: true,
+            line,
+            column: 1,
+            message: format!("{}: {text}", from.name),
+        }],
+        codes: Vec::new(),
+    }
+}
+
+/// Codes in one of the console's device formats (not its raw one): the format they are in, and them as raw codes
+/// (titles and notes kept), or why they could not be read. None for raw codes, scripts and text without codes.
+pub fn device_codes_as_raw(
+    list: &[CheatFormat],
+    source: &str,
+) -> Option<(CheatFormat, Result<String, String>)> {
+    let from = formats::detect(list, source).filter(|f| !f.raw)?;
+    let raw = list.iter().find(|f| f.raw)?;
+    Some((
+        from,
+        formats::convert(source, &from, raw, &OptionValues::new()),
+    ))
+}
+
+/// Device codes read as raw codes, as a compile result: the codes, and the notes the conversion added on codes it
+/// could not translate (`// …` lines the source did not have) as errors.
+fn device_result(source: &str, raw: &str) -> CdsResult {
+    let diagnostics: Vec<Diagnostic> = raw
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("// ") && !source.lines().any(|s| s == *l))
+        .map(|(i, l)| Diagnostic {
+            error: true,
+            line: i as u32 + 1,
+            column: 1,
+            message: l[3..].to_owned(),
+        })
+        .collect();
+    CdsResult {
+        errors: !diagnostics.is_empty(),
+        diagnostics,
+        codes: codes_of(raw),
+    }
+}
+
+/// Plain codes (a console without a CDS script here) in whichever of the console's formats they are, written in
+/// the engine's (`engine`, as the engine names it: "nds-ar"). Codes already in it are read as they are.
+pub fn compile_plain_in(list: &[CheatFormat], engine: &str, source: &str) -> CdsResult {
+    let engine = engine.replacen('-', ".", 1);
+    let Some(target) = list
+        .iter()
+        .find(|f| f.id == engine)
+        .or_else(|| list.iter().find(|f| f.raw))
+    else {
+        return compile_plain(source);
+    };
+    let from = formats::detect(list, source).unwrap_or(*target);
+    if from == *target {
+        return compile_plain(source);
+    }
+    match formats::convert(source, &from, target, &OptionValues::new()) {
+        Ok(text) => CdsResult {
+            codes: codes_of(&text),
+            ..Default::default()
+        },
+        Err(e) => conversion_failed(&from, &e),
+    }
+}
+
+/// The cheat formats Studio has for a console: none while its pack is turned off.
+pub fn console_formats(cx: &App, console: &str) -> Vec<CheatFormat> {
+    if !crate::contrib::packs::is_enabled(cx, console) {
+        return Vec::new();
+    }
+    formats::formats(cx, Some(console))
+}
+
+/// Codes in the engine's format as raw codes (0/1/2 writing 8/16/32 bits), for writing once; None when they cannot
+/// be read so.
+fn engine_codes_as_raw(cx: &App, codes: &[Code]) -> Option<Vec<Code>> {
+    let console = console_id(cx);
+    if console == "ps2" {
+        return Some(codes.to_vec());
+    }
+    let list = console_formats(cx, &console);
+    let engine = engine_format(cx).replacen('-', ".", 1);
+    let (Some(studio), Some(raw)) = (
+        list.iter().find(|f| f.id == engine),
+        list.iter().find(|f| f.raw),
+    ) else {
+        return Some(codes.to_vec());
+    };
+    if studio.raw {
+        return Some(codes.to_vec());
+    }
+    let text = codes.iter().map(code_text).collect::<Vec<_>>().join("\n");
+    let raw = formats::convert(&text, studio, raw, &OptionValues::new()).ok()?;
+    Some(codes_of(&raw).into_iter().map(|(c, _)| c).collect())
 }
 
 /// The connected console ("ps2", "nds", "xbox"), or the PS2 with none connected.
@@ -725,22 +866,54 @@ pub fn compiled(cx: &App, source: &str) -> Option<CdsResult> {
         .cloned()
 }
 
+fn remember(cx: &mut App, key: String, result: CdsResult) {
+    let cache = &mut cx.default_global::<Lists>().compiled;
+    if cache.len() > 500 {
+        cache.clear();
+    }
+    cache.insert(key, result);
+}
+
 /// Compiles a cheat's source (off the UI thread for scripts); `done` gets the result on the UI thread.
 pub fn compile(cx: &mut App, source: String, done: impl FnOnce(CdsResult, &mut App) + 'static) {
     if source.trim().is_empty() {
         done(CdsResult::default(), cx);
         return;
     }
-    if !is_script(cx, &source) {
-        done(compile_plain(&source), cx);
-        return;
-    }
-    let console = super::consoles::script_console(&source, Some(&console_id(cx))).to_owned();
     let key = compile_key(cx, &source);
     if let Some(r) = cx.default_global::<Lists>().compiled.get(&key).cloned() {
         done(r, cx);
         return;
     }
+    let mut source = source;
+    // PS2 codes in a device's format (CodeBreaker v7, Action Replay MAX, GameShark…) are its raw codes first: as
+    // they are when nothing else is there, else in the script they are part of.
+    if console_id(cx) == "ps2"
+        && let Some((from, raw)) = device_codes_as_raw(&console_formats(cx, "ps2"), &source)
+    {
+        let result = match raw {
+            Err(e) => Some(conversion_failed(&from, &e)),
+            Ok(raw) if !looks_like_script(&raw) => Some(device_result(&source, &raw)),
+            Ok(raw) => {
+                source = raw;
+                None
+            }
+        };
+        if let Some(result) = result {
+            remember(cx, key, result.clone());
+            done(result, cx);
+            return;
+        }
+    }
+    if !is_script(cx, &source) {
+        let console = console_id(cx);
+        done(
+            compile_plain_in(&console_formats(cx, &console), &engine_format(cx), &source),
+            cx,
+        );
+        return;
+    }
+    let console = super::consoles::script_console(&source, Some(&console_id(cx))).to_owned();
     let Some(program) = compiler_program(cx, &console) else {
         done(
             CdsResult::failed(format!(
@@ -757,11 +930,7 @@ pub fn compile(cx: &mut App, source: String, done: impl FnOnce(CdsResult, &mut A
     cx.spawn(async move |cx: &mut AsyncApp| {
         let result = task.await.unwrap_or_else(CdsResult::failed);
         cx.update(|cx| {
-            let cache = &mut cx.default_global::<Lists>().compiled;
-            if cache.len() > 500 {
-                cache.clear();
-            }
-            cache.insert(key, result.clone());
+            remember(cx, key, result.clone());
             done(result, cx);
         });
     })
@@ -903,7 +1072,11 @@ pub fn send_once(
     } else {
         0x0fff_ffff
     };
-    let (writes, engine_only) = once_writes(&codes, mask);
+    // Codes in another format than raw (the DS's Action Replay codes) are written as the raw codes they say.
+    let (writes, engine_only) = match engine_codes_as_raw(cx, &codes) {
+        Some(raw) => once_writes(&raw, mask),
+        None => (Vec::new(), codes.len()),
+    };
     let task = cdp::run(async move {
         let mut client = cdp.memory_client();
         let mut bytes = 0;

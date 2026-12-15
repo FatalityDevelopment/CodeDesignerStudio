@@ -5,6 +5,8 @@
 mod access_trace;
 pub mod cdp;
 mod cds_language;
+mod cheat_converter;
+mod cheat_formats;
 mod cheat_manager;
 mod cheats;
 mod cheats_view;
@@ -935,6 +937,11 @@ pub fn activate(cx: &mut App) {
         let view = cx.new(|cx| scanner::Scanner::new(window, cx));
         contributions::EditorInstance::new(view)
     });
+    cheat_formats::activate(cx);
+    contributions::register_editor_type(cx, cheat_converter::CONVERTER, |_, window, cx| {
+        let view = cx.new(|cx| cheat_converter::CheatConverter::new(window, cx));
+        contributions::EditorInstance::new(view)
+    });
     contributions::register_editor_type(cx, cheat_manager::CHEAT_MANAGER, |_, window, cx| {
         let view = cx.new(|cx| cheat_manager::CheatManager::new(window, cx));
         contributions::EditorInstance::new(view)
@@ -1299,6 +1306,25 @@ pub fn activate(cx: &mut App) {
                 )
             })
             .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::new(
+                "cheats.convert",
+                "Code Converter (Convert Cheat Codes)",
+                |window, cx| {
+                    let input = contributions::EditorInput {
+                        type_id: cheat_converter::CONVERTER,
+                        resource: "cheats-converter".into(),
+                        title: "Code Converter".into(),
+                        icon: icons::ARROW_SWAP,
+                        description: None,
+                    };
+                    crate::workbench::editors::open_editor(input, true, window, cx);
+                },
+            )
+            .category("Cheats"),
             &[],
             None,
         ),
