@@ -325,6 +325,8 @@ pub struct Transcript {
     /// The context after the latest main-thread message (its input, cache and output), for the turn's result.
     context_tokens: Option<u64>,
     counter: u64,
+    /// Pictures by item: the user's attachments and the images tool results returned, as files (see `images`).
+    pub images: HashMap<String, Vec<String>>,
 }
 
 impl Transcript {
@@ -587,7 +589,19 @@ impl Transcript {
                         .get("is_error")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    let text = result_text(block.get("content").unwrap_or(&Value::Null));
+                    let content = block.get("content").unwrap_or(&Value::Null);
+                    let text = result_text(content);
+                    let pictures: Vec<String> = content
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+                        .filter_map(super::images::store_block)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    if !pictures.is_empty() {
+                        self.images.insert(id.clone(), pictures);
+                    }
                     self.upsert(ChatItem::Tool {
                         id,
                         name,

@@ -12,7 +12,7 @@ pub struct Channels {
 
 impl Global for Channels {}
 
-fn timestamp() -> String {
+pub fn timestamp() -> String {
     // Local wall time from the Windows clock, without a date crate.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
