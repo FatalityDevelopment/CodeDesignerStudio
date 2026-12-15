@@ -2,7 +2,8 @@
 //! - view containers: an activity-bar entry (side bar) or a panel tab, holding views;
 //! - views: a pane inside a container;
 //! - editor types: what an editor tab shows for a given input;
-//! - status bar items.
+//! - status bar items;
+//! - floating widgets over the editor area (the debug toolbar).
 //!
 //! The workbench only renders what is registered.
 
@@ -196,12 +197,17 @@ pub struct StatusItem {
     pub tooltip: Option<&'static str>,
 }
 
+/// A widget floating over the top of the editor area, centred (VS Code's debug toolbar). It renders nothing
+/// (`None`) while it has nothing to show.
+pub type RenderFloating = Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
+
 #[derive(Default)]
 pub struct Contributions {
     pub containers: Vec<ViewContainer>,
     pub views: Vec<Rc<View>>,
     pub editor_types: Vec<EditorType>,
     pub status_items: Vec<Rc<StatusItem>>,
+    pub floating: Vec<RenderFloating>,
 }
 
 impl Global for Contributions {}
@@ -235,6 +241,21 @@ pub fn register_status_item(cx: &mut App, item: StatusItem) {
     let c = cx.default_global::<Contributions>();
     c.status_items.push(Rc::new(item));
     c.status_items.sort_by_key(|i| -i.priority);
+}
+
+pub fn register_floating(
+    cx: &mut App,
+    render: impl Fn(&mut Window, &mut App) -> Option<AnyElement> + 'static,
+) {
+    cx.default_global::<Contributions>()
+        .floating
+        .push(Rc::new(render));
+}
+
+pub fn floating(cx: &App) -> Vec<RenderFloating> {
+    cx.try_global::<Contributions>()
+        .map(|c| c.floating.clone())
+        .unwrap_or_default()
 }
 
 pub fn containers(cx: &App, location: Location) -> Vec<(&'static str, &'static str, Glyph)> {

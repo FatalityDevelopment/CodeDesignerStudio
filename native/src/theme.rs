@@ -65,6 +65,10 @@ pub fn editor_bg() -> Rgba {
 pub fn editor_widget_bg() -> Rgba {
     rgb(0x202020)
 }
+/// `--vscode-debugToolBar-background`.
+pub fn debug_toolbar_bg() -> Rgba {
+    rgb(0x333333)
+}
 pub fn tabs_bg() -> Rgba {
     rgb(0x181818)
 }

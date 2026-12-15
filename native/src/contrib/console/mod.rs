@@ -4,6 +4,7 @@
 
 pub mod cdp;
 mod controller;
+mod debug_toolbar;
 pub mod devices;
 mod disassembly;
 mod game;
@@ -77,6 +78,16 @@ fn register_settings(cx: &mut App) {
             )
             .order(3),
             Setting::new(
+                debug_toolbar::LOCATION,
+                Kind::Enum(vec![
+                    ("floating", Some("Floats over the top of the editor area while an emulator runs.")),
+                    ("hidden", Some("Not shown: use the Run and Debug view, the Run menu or the keys.")),
+                ]),
+                json!("floating"),
+                "Where the debug toolbar is: Continue/Pause, Step Over (F10), Step Into (F11), Step Out (Shift+F11), Reset, Controller and Stop.",
+            )
+            .order(4),
+            Setting::new(
                 "debug.focusEditorOnBreak",
                 Kind::Boolean,
                 json!(true),
@@ -128,6 +139,7 @@ fn big_button(
     label: &'static str,
     enabled: bool,
     command: &'static str,
+    (border, text): (u32, u32),
 ) -> impl IntoElement {
     div()
         .id(id)
@@ -138,13 +150,24 @@ fn big_button(
         .flex_1()
         .h(px(28.))
         .rounded(px(4.))
-        .bg(theme::input_bg())
         .border_1()
-        .border_color(theme::input_border())
+        .border_color(rgb(border))
+        .text_color(rgb(text))
         .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| d.hover(|s| s.bg(theme::dropdown_border())))
-        .child(icon16(glyph))
+        .when(enabled, |d| {
+            d.hover(|s| s.bg(gpui_kit::hsla(0., 0., 1., 0.08)))
+        })
+        .child(icon16(glyph).text_color(rgb(text)))
         .child(label)
+        .tooltip(parts::command_tooltip(
+            match command {
+                "console.stepInto" => "Step: run one instruction",
+                "console.stepOver" => "Step Over: one instruction, running over calls",
+                "console.stepOut" => "Step Out: run until the function returns",
+                _ => label,
+            },
+            command,
+        ))
         .on_click(move |_, window, cx| {
             if enabled {
                 commands::execute(command, window, cx)
@@ -152,13 +175,65 @@ fn big_button(
         })
 }
 
+/// The Emulator card's colours, as the web build's `.cd-status`: grey with no emulator, green while it runs, red
+/// while paused, and amber while an AI is at work (the chat answering, an agent driving Studio).
+struct CardLook {
+    border: u32,
+    top: u32,
+    bottom: u32,
+    dot: u32,
+    word: u32,
+    /// The big buttons' border and text.
+    button: (u32, u32),
+}
+
+fn card_look(idle: bool, paused: bool, ai: bool) -> CardLook {
+    if ai {
+        CardLook {
+            border: 0x7a5500,
+            top: 0x3a2a0c,
+            bottom: 0x2a1f0a,
+            dot: 0xe8a030,
+            word: 0xe8a030,
+            button: (0x8a6414, 0xe8a030),
+        }
+    } else if idle {
+        CardLook {
+            border: 0x3c3c3c,
+            top: 0x1f1f1f,
+            bottom: 0x1f1f1f,
+            dot: 0x8b8b8b,
+            word: 0xcccccc,
+            button: (0x3c3c3c, 0xcccccc),
+        }
+    } else if paused {
+        CardLook {
+            border: 0x7a2a2a,
+            top: 0x3a1416,
+            bottom: 0x2a1214,
+            dot: 0xf14c4c,
+            word: 0xf48771,
+            button: (0xa33a3a, 0xf48771),
+        }
+    } else {
+        CardLook {
+            border: 0x2f6b2f,
+            top: 0x173a1a,
+            bottom: 0x132a15,
+            dot: 0x89d185,
+            word: 0x89d185,
+            button: (0x3c8a3c, 0x89d185),
+        }
+    }
+}
+
 fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
     let cover = run_info::loaded_cover(cx);
     let Some(c) = target::console(cx) else {
-        return idle_view(None);
+        return idle_view(None, cx);
     };
     match c.state {
-        State::Idle | State::Exited | State::Error => idle_view(c.error.clone()),
+        State::Idle | State::Exited | State::Error => idle_view(c.error.clone(), cx),
         State::Launching => div()
             .px(px(20.))
             .py(px(10.))
@@ -174,19 +249,23 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                     .into_any_element();
             };
             let paused = c.paused.as_ref();
+            // Why it stopped, said so it does not read as a button ("after a step", not "step").
             let reason = paused
-                .map(|p| {
-                    pb::PauseReason::try_from(p.reason)
-                        .map(|r| r.as_str_name())
-                        .unwrap_or("")
+                .and_then(|p| pb::PauseReason::try_from(p.reason).ok())
+                .map(|r| match r {
+                    pb::PauseReason::Requested => "by request",
+                    pb::PauseReason::Breakpoint => "at a breakpoint",
+                    pb::PauseReason::Watchpoint => "at a watchpoint",
+                    pb::PauseReason::Step => "after a step",
+                    pb::PauseReason::RunTo => "at the cursor",
+                    pb::PauseReason::FrameAdvance => "after a frame",
+                    pb::PauseReason::Exception => "on an exception",
+                    pb::PauseReason::GameLoaded => "game loaded",
+                    pb::PauseReason::Unspecified => "",
                 })
-                .map(|r| {
-                    r.trim_start_matches("PAUSE_REASON_")
-                        .replace('_', " ")
-                        .to_lowercase()
-                })
-                .filter(|r| r != "unspecified")
                 .unwrap_or_default();
+            let ai = crate::platform::activity::ai_active(cx);
+            let look = card_look(false, paused.is_some(), ai);
             let launched = c.launched;
             // Where the CPU that stopped is ("ee bfc00010"), from the pause's program counters.
             let stopped_at = paused.and_then(|p| {
@@ -202,26 +281,37 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                 .p(px(10.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(theme::widget_border())
-                .bg(theme::editor_bg())
+                .border_color(rgb(look.border))
+                .bg(gpui_kit::linear_gradient(
+                    180.,
+                    gpui_kit::linear_color_stop(rgb(look.top), 0.),
+                    gpui_kit::linear_color_stop(rgb(look.bottom), 1.),
+                ))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
                 .child(
+                    // Wraps in a narrow side bar, so no button is cut off.
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(6.))
-                        .child(div().size(px(8.)).rounded_full().bg(if paused.is_some() {
-                            rgb(0xcca700)
-                        } else {
-                            rgb(0x2ea043)
-                        }))
+                        .child(div().size(px(8.)).rounded_full().bg(rgb(look.dot)))
                         .child(
                             div()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child(if paused.is_some() { "Paused" } else { "Live" }),
+                                .font_weight(gpui_kit::FontWeight::BOLD)
+                                .text_color(rgb(look.word))
+                                .child(if paused.is_some() { "PAUSED" } else { "LIVE" }),
                         )
+                        .when(ai, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(look.word))
+                                    .child("AI at work"),
+                            )
+                        })
                         .child(
                             div()
                                 .text_color(theme::description_foreground())
@@ -311,6 +401,7 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                 "Resume",
                                 true,
                                 "console.resume",
+                                look.button,
                             )
                             .into_any_element()
                         } else {
@@ -320,6 +411,7 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                 "Pause",
                                 true,
                                 "console.pause",
+                                look.button,
                             )
                             .into_any_element()
                         })
@@ -329,13 +421,15 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                             "Over",
                             paused.is_some(),
                             "console.stepOver",
+                            look.button,
                         ))
                         .child(big_button(
                             "console-into",
                             icons::DEBUG_STEP_INTO,
-                            "Into",
+                            "Step",
                             paused.is_some(),
                             "console.stepInto",
+                            look.button,
                         ))
                         .child(big_button(
                             "console-out",
@@ -343,6 +437,7 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                             "Out",
                             paused.is_some(),
                             "console.stepOut",
+                            look.button,
                         )),
                 )
                 .when_some(stopped_at, |d, at| {
@@ -366,13 +461,44 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
     }
 }
 
-fn idle_view(error: Option<String>) -> AnyElement {
+fn idle_view(error: Option<String>, cx: &App) -> AnyElement {
+    let ai = crate::platform::activity::ai_active(cx);
+    let look = card_look(true, false, ai);
     div()
-        .px(px(20.))
-        .py(px(10.))
+        .m(px(10.))
+        .p(px(10.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(look.border))
+        .bg(gpui_kit::linear_gradient(
+            180.,
+            gpui_kit::linear_color_stop(rgb(look.top), 0.),
+            gpui_kit::linear_color_stop(rgb(look.bottom), 1.),
+        ))
         .flex()
         .flex_col()
         .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().size(px(8.)).rounded_full().bg(rgb(look.dot)))
+                .child(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .text_color(rgb(look.word))
+                        .child("IDLE"),
+                )
+                .when(ai, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(look.word))
+                            .child("AI at work"),
+                    )
+                }),
+        )
         .when_some(error, |d, e| {
             d.child(
                 div()
@@ -771,6 +897,7 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_floating(cx, debug_toolbar::render);
     contributions::register_editor_type(cx, controller::CONTROLLER, |_, window, cx| {
         let view = cx.new(|cx| controller::Controller::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1117,6 +1244,7 @@ pub fn activate(cx: &mut App) {
             Command::new("console.showOutput", "Show Emulator Output", |_, cx| {
                 crate::base::storage::set("output.channel", target::OUTPUT_CHANNEL);
                 workbench::update(cx, |wb, cx| wb.show_panel_container("output", cx));
+                crate::contrib::output::scroll_to_end(cx);
             })
             .category("Run"),
             &[],
