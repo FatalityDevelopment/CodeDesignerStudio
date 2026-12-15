@@ -126,6 +126,14 @@ codicons! {
     LINK_EXTERNAL = "link-external",
     GIT_BRANCH = "git-branch",
     SCREEN_NORMAL = "screen-normal",
+    QUESTION = "question",
+    JSON = "json",
+    DEBUG_CONSOLE = "debug-console",
+    PASS = "pass",
+    RECORD = "record",
+    RADIO_TOWER = "radio-tower",
+    BROADCAST = "broadcast",
+    SERVER_PROCESS = "server-process",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).

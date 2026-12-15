@@ -556,7 +556,26 @@ fn active(cx: &App) -> Option<Entity<TerminalInstance>> {
     t.active.and_then(|ix| t.list.get(ix).cloned())
 }
 
+/// A new terminal in `cwd` (the open folder when None) that runs `command` (the web build's `newTerminal(_, cwd,
+/// line)`): the Debug page's scripts run this way, in the terminal the user sees and can type into.
+pub fn run_in_new_terminal(cwd: Option<PathBuf>, command: &str, window: &mut Window, cx: &mut App) {
+    open_terminal(None, cwd, window, cx);
+    if let Some(term) = active(cx) {
+        term.read(cx).write(format!("{command}\r").into_bytes());
+    }
+}
+
 fn new_terminal(profile: Option<Profile>, window: &mut Window, cx: &mut App) {
+    let cwd = super::files::folder(cx);
+    open_terminal(profile, cwd, window, cx);
+}
+
+fn open_terminal(
+    profile: Option<Profile>,
+    cwd: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     // terminal.integrated.defaultProfile.windows names the default; empty is the first one found.
     let preferred = crate::platform::configuration::get_string(
         cx,
@@ -577,7 +596,6 @@ fn new_terminal(profile: Option<Profile>, window: &mut Window, cx: &mut App) {
         t.next_id += 1;
         t.next_id
     };
-    let cwd = super::files::folder(cx);
     let started = match start(id, &profile, cwd) {
         Ok(started) => started,
         Err(e) => {

@@ -96,6 +96,26 @@
     "onOpenFile:*hdd*.raw"
   ],
   "contributes": {
+    "onlineServices": [
+      {
+        "id": "ps2online",
+        "name": "PS2 Online",
+        "description": "The private online servers of SOCOM II and the other Medius games: DNS, the DNAS gateway, the patch server and the Medius servers (MUIS, MAS, MLS, NAT, DME), as Code Designer's multiplayer server ran them. Real PS2s, other emulators and Ps2Emulator (--online-server) connect to it.",
+        "program": "${config:ps2Online.serverPath}",
+        "defaultProgram": "${dirOf:ps2Emulator.path}/ps2-online.exe",
+        "args": [
+          "--settings",
+          "${settingsFile:ps2Online}",
+          "--control-port",
+          "0",
+          "--port-file",
+          "${portFile}"
+        ],
+        "settings": "pack.ps2.online",
+        "protocol": "medius",
+        "logChannel": "PS2 Online"
+      }
+    ],
     "configuration": {
       "title": "PlayStation 2",
       "properties": {
@@ -195,6 +215,14 @@
           "title": "Online",
           "order": 1,
           "properties": {
+            "ps2Online.serverPath": {
+              "type": "string",
+              "default": "",
+              "path": "file",
+              "order": 0,
+              "common": true,
+              "description": "The PS2 online server program (ps2-online.exe) Studio starts from Online Servers. Empty: ps2-online.exe next to Ps2Emulator (Ps2Emulator: Path)."
+            },
             "ps2Online.dnasCertificates": {
               "type": "string",
               "default": "",

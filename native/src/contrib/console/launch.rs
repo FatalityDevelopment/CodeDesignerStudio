@@ -240,6 +240,18 @@ fn write_section_file(cx: &App, section: &str) -> Option<String> {
     Some(path.display().to_string())
 }
 
+/// Fills `config`'s placeholders from the settings (no file dialogs), as a launch does: other programs Studio
+/// starts the same way (a pack's online server) use it.
+pub fn resolve_from_settings(config: &LaunchConfig, cx: &App) -> Resolve {
+    let workspace = super::super::files::folder(cx)
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let setting = |k: &str| setting_text(cx, k);
+    let flag = |k: &str| configuration::get_bool(cx, k);
+    let section_file = |section: &str| write_section_file(cx, section);
+    resolve(config, &[], &setting, &flag, &section_file, &workspace)
+}
+
 /// Resolves `config` (asking for the files it names) and launches it.
 pub fn start(config: LaunchConfig, window: &mut Window, cx: &mut App) {
     start_with(config, Vec::new(), window, cx);
