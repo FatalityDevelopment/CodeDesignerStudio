@@ -9,7 +9,7 @@
 //! right-click for Run to Here and the rest; the wheel and the keys scroll, asking for the instructions before
 //! the top line when scrolling up, so any ISA works.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId,
@@ -28,6 +28,7 @@ use gpui_kit::{
 
 use super::{
     cdp::pb,
+    disasm_search::{self as search, Mode},
     label_sets,
     labels::{self, label_address, label_text},
     target::{self, State},
@@ -238,7 +239,7 @@ pub fn comment_tokens(text: &str, is_address: &dyn Fn(u64) -> bool) -> Vec<(Stri
 
 /// Instruction sets whose instructions are any number of bytes long (`VARIABLE_LENGTH_ISA`): their bytes are never
 /// one word.
-fn variable_length(isa: &str) -> bool {
+pub(super) fn variable_length(isa: &str) -> bool {
     let isa = isa.to_ascii_lowercase();
     [
         "x86", "i386", "i486", "i586", "i686", "6502", "65c02", "65816", "z80", "sm83", "lr35902",
@@ -288,6 +289,63 @@ pub fn parse_address(text: &str) -> Option<u64> {
     (!t.is_empty() && t.len() <= 16)
         .then(|| u64::from_str_radix(t, 16).ok())
         .flatten()
+}
+
+/// Bytes as the instruction editor shows them (`bytesText`): one word in the CPU's byte order for a 4-byte
+/// instruction of a fixed-width instruction set ("24020005"), else spaced bytes in memory order.
+fn edit_bytes_text(bytes: &[u8], big_endian: bool, isa: &str) -> String {
+    if bytes.len() == 4 && !variable_length(isa) {
+        word_text(bytes, big_endian, isa)
+    } else {
+        bytes
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Bytes typed in the instruction editor (`parseBytes`): a word ("24020005", "0x24020005") or spaced bytes
+/// ("05 00 02 24"). On variable-length code a run of hex digits is bytes in memory order ("8B4C2404"). None when
+/// they are not hex.
+fn parse_edit_bytes(text: &str, big_endian: bool, isa: &str) -> Option<Vec<u8>> {
+    let t = text.trim();
+    let t = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
+    if t.is_empty() {
+        return None;
+    }
+    let byte = |p: &str| {
+        (p.len() <= 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| u8::from_str_radix(p, 16).ok())
+            .flatten()
+    };
+    if t.contains(char::is_whitespace) {
+        return t.split_whitespace().map(byte).collect();
+    }
+    if !t.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    if variable_length(isa) {
+        if !t.len().is_multiple_of(2) {
+            return None;
+        }
+        return (0..t.len())
+            .step_by(2)
+            .map(|i| byte(&t[i..i + 2]))
+            .collect();
+    }
+    if t.len() > 8 {
+        return None;
+    }
+    let word = u32::from_str_radix(t, 16).ok()?;
+    Some(if big_endian {
+        word.to_be_bytes().to_vec()
+    } else {
+        word.to_le_bytes().to_vec()
+    })
 }
 
 fn has_capability(cx: &App, capability: &str, cpu: Option<&str>) -> bool {
@@ -372,6 +430,23 @@ pub struct Disassembly {
     focus: FocusHandle,
     panel_input: Entity<InputState>,
     panel: Option<Panel>,
+    // Search (Code Designer's search panel): its bar, mode and text, what it found, and the match shown.
+    search_open: bool,
+    search_mode: Mode,
+    search_input: Entity<InputState>,
+    search: Option<search::Running>,
+    search_state: Option<search::State>,
+    search_key: String,
+    search_scope: String,
+    search_at: Option<u64>,
+    // The instruction editor (Code Designer's Address Editor, Edit): an instruction and its bytes, each filling the
+    // other as it is typed, written to memory on Enter.
+    edit_at: Option<u64>,
+    edit_original: Vec<u8>,
+    edit_instruction: Entity<InputState>,
+    edit_bytes: Entity<InputState>,
+    edit_status: Option<(String, bool)>,
+    edit_serial: u64,
     cpu: Option<String>,
     top: Option<u64>,
     lines: Vec<pb::Instruction>,
@@ -398,6 +473,8 @@ pub struct Disassembly {
     root_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     logo: Arc<Image>,
     _subscription: Subscription,
+    _search_subscription: Subscription,
+    _edit_subscriptions: [Subscription; 2],
 }
 
 fn stored(key: &str, fallback: &str) -> String {
@@ -417,6 +494,45 @@ impl Disassembly {
                 }
             },
         );
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(Mode::from_key(&stored("searchMode", "text")).placeholder())
+        });
+        let search_subscription = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { shift, .. } = event {
+                    this.step_match(if *shift { -1 } else { 1 }, cx);
+                }
+            },
+        );
+        let edit_instruction = cx.new(|cx| InputState::new(window, cx).placeholder("Instruction"));
+        let edit_bytes = cx.new(|cx| InputState::new(window, cx).placeholder("Bytes (hex)"));
+        let edit_subscriptions = [
+            cx.subscribe_in(
+                &edit_instruction,
+                window,
+                |this, state, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change if state.focus_handle(cx).is_focused(window) => {
+                        this.edit_changed(false, window, cx)
+                    }
+                    InputEvent::PressEnter { .. } => this.write_edit(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &edit_bytes,
+                window,
+                |this, state, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change if state.focus_handle(cx).is_focused(window) => {
+                        this.edit_changed(true, window, cx)
+                    }
+                    InputEvent::PressEnter { .. } => this.write_edit(window, cx),
+                    _ => {}
+                },
+            ),
+        ];
         let hints = match stored("hints", "full").as_str() {
             "addresses" => Hints::Addresses,
             "off" => Hints::Off,
@@ -433,6 +549,20 @@ impl Disassembly {
             focus: cx.focus_handle(),
             panel_input,
             panel: None,
+            search_open: false,
+            search_mode: Mode::from_key(&stored("searchMode", "text")),
+            search_input,
+            search: None,
+            search_state: None,
+            search_key: String::new(),
+            search_scope: String::new(),
+            search_at: None,
+            edit_at: None,
+            edit_original: Vec::new(),
+            edit_instruction,
+            edit_bytes,
+            edit_status: None,
+            edit_serial: 0,
             cpu: None,
             top: None,
             lines: Vec::new(),
@@ -462,6 +592,8 @@ impl Disassembly {
                 include_bytes!("../../../assets/codedesigner-logo.webp").to_vec(),
             )),
             _subscription: subscription,
+            _search_subscription: search_subscription,
+            _edit_subscriptions: edit_subscriptions,
         }
     }
 
@@ -632,6 +764,445 @@ impl Disassembly {
         cx.notify();
     }
 
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = true;
+        self.search_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.search.take() {
+            r.cancel();
+        }
+        self.search_key.clear();
+        self.search_state = None;
+        self.search_at = None;
+        self.search_open = false;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn set_search_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_mode = mode;
+        storage::set("disasm.searchMode", mode.key());
+        self.search_input.update(cx, |s, cx| {
+            s.set_placeholder(mode.placeholder(), window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn search_query(&self, cx: &App) -> String {
+        self.search_input.read(cx).value().to_string()
+    }
+
+    /// What the results are for, so Enter steps through them until the search changes.
+    fn current_search_key(&self, cx: &App) -> String {
+        format!(
+            "{}|{}|{}",
+            self.cpu(cx).map(|c| c.id).unwrap_or_default(),
+            self.search_mode.key(),
+            self.search_query(cx)
+        )
+    }
+
+    /// Selects a match and shows it a few rows down.
+    fn show_match(&mut self, address: u64, cx: &mut Context<Self>) {
+        self.search_at = Some(address);
+        self.follow = false;
+        self.selected = Some(address);
+        self.load(address, 3, cx);
+    }
+
+    fn start_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.search.take() {
+            r.cancel();
+        }
+        self.search_key = self.current_search_key(cx);
+        self.search_at = None;
+        let (Some(cpu), Some(d), Some(cdp)) = (
+            self.cpu(cx),
+            target::description(cx).cloned(),
+            target::connection(cx),
+        ) else {
+            return;
+        };
+        let focus = self.selected.or(self.pc(cx)).or(self.top).unwrap_or(0);
+        let Some((start, length, name)) = search::search_range(&d, &cpu.code_space, focus) else {
+            self.search_state = Some(search::State {
+                progress: 1.,
+                done: true,
+                error: Some("Nothing here can be searched: go to code or RAM first.".into()),
+                ..Default::default()
+            });
+            cx.notify();
+            return;
+        };
+        self.search_scope = name;
+        let labels: Vec<search::NamedLabel> = labels::labels(cx)
+            .map(|l| {
+                l.in_space(&cpu.code_space)
+                    .map(|r| search::NamedLabel {
+                        address: r.label.address,
+                        name: r.label.name.clone(),
+                        size: r.label.size,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let instruction_size = self
+            .lines
+            .first()
+            .map(|l| l.bytes.len() as u64)
+            .filter(|&n| n > 0 && !variable_length(&cpu.isa))
+            .unwrap_or(4);
+        let running = search::start(
+            cdp,
+            search::Request {
+                cpu: cpu.id.clone(),
+                isa: cpu.isa.clone(),
+                big_endian: cpu.big_endian,
+                space: cpu.code_space.clone(),
+                start,
+                length,
+                mode: self.search_mode,
+                query: self.search_query(cx),
+                instruction_size,
+                labels,
+                server_search: has_capability(cx, "code.search", Some(&cpu.id)),
+            },
+        );
+        self.search_state = Some(running.snapshot());
+        self.search = Some(running.clone());
+        // The first match from where the listing is, once one is known (wrapping to the first when none is below).
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let mut shown = false;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let state = running.snapshot();
+                let alive = weak.update(cx, |this, cx| {
+                    let mine = this
+                        .search
+                        .as_ref()
+                        .is_some_and(|r| Arc::ptr_eq(&r.state, &running.state));
+                    if !mine {
+                        return false;
+                    }
+                    if !shown && !state.matches.is_empty() {
+                        let after = state.matches.iter().copied().find(|&m| m >= focus);
+                        if after.is_some() || state.done {
+                            shown = true;
+                            this.show_match(after.unwrap_or(state.matches[0]), cx);
+                        }
+                    }
+                    this.search_state = Some(state.clone());
+                    cx.notify();
+                    true
+                });
+                if !matches!(alive, Ok(true)) || state.done {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The next (1) or previous (-1) match, starting the search when it changed.
+    fn step_match(&mut self, direction: i32, cx: &mut Context<Self>) {
+        if self.search_key != self.current_search_key(cx) || self.search_state.is_none() {
+            self.start_search(cx);
+            return;
+        }
+        let Some(matches) = self.search_state.as_ref().map(|s| s.matches.clone()) else {
+            return;
+        };
+        if matches.is_empty() {
+            return;
+        }
+        let n = matches.len() as i64;
+        let index = self
+            .search_at
+            .and_then(|a| matches.iter().position(|&m| m == a));
+        let next = match index {
+            Some(i) => (i as i64 + direction as i64).rem_euclid(n) as usize,
+            None if direction > 0 => {
+                let from = self.selected.unwrap_or(0);
+                matches.iter().position(|&m| m > from).unwrap_or(0)
+            }
+            None => matches.len() - 1,
+        };
+        self.show_match(matches[next], cx);
+    }
+
+    /// Lists what refers to an address: a references search from the right-click menu.
+    fn find_references(&mut self, address: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let digits = self.cpu(cx).map(|c| Self::digits(&c)).unwrap_or(8);
+        self.search_open = true;
+        self.set_search_mode(Mode::Refs, window, cx);
+        self.search_input.update(cx, |s, cx| {
+            s.set_value(format!("0x{address:0digits$X}"), window, cx)
+        });
+        self.start_search(cx);
+    }
+
+    /// "3 of 12 in EE RAM", or where the search is.
+    fn search_status(&self) -> (String, bool) {
+        let Some(s) = &self.search_state else {
+            return (String::new(), false);
+        };
+        if let Some(e) = &s.error {
+            return (e.clone(), true);
+        }
+        let n = format!("{}{}", s.matches.len(), if s.truncated { "+" } else { "" });
+        let scope = &self.search_scope;
+        if !s.done {
+            let found = if s.matches.is_empty() {
+                String::new()
+            } else {
+                format!(" · {n} found")
+            };
+            return (
+                format!(
+                    "Searching {scope}… {}%{found}",
+                    (s.progress * 100.).round() as u32
+                ),
+                false,
+            );
+        }
+        if s.matches.is_empty() {
+            return (format!("No results in {scope}"), false);
+        }
+        let index = self
+            .search_at
+            .and_then(|a| s.matches.iter().position(|&m| m == a))
+            .map(|i| (i + 1).to_string())
+            .unwrap_or_else(|| "–".into());
+        (format!("{index} of {n} in {scope}"), false)
+    }
+
+    /// Opens the instruction editor on a line of the listing.
+    fn open_edit(&mut self, address: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cpu) = self.cpu(cx) else { return };
+        let Some(line) = self.lines.iter().find(|l| l.address == address).cloned() else {
+            return;
+        };
+        self.edit_at = Some(address);
+        self.edit_original = line.bytes.clone();
+        self.edit_serial += 1;
+        self.edit_status = (!has_capability(cx, "code.assemble", Some(&cpu.id))).then(|| {
+            (
+                "This emulator cannot assemble: type the bytes instead.".to_owned(),
+                false,
+            )
+        });
+        let text = format!("{} {}", line.mnemonic, line.operands)
+            .trim()
+            .to_owned();
+        let bytes = edit_bytes_text(&line.bytes, cpu.big_endian, &cpu.isa);
+        self.edit_bytes
+            .update(cx, |s, cx| s.set_value(bytes, window, cx));
+        self.edit_instruction.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_at = None;
+        self.edit_serial += 1;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// One field changed: after a short pause, assemble the instruction into bytes, or disassemble the bytes.
+    fn edit_changed(&mut self, from_bytes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_serial += 1;
+        let serial = self.edit_serial;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.edit_serial == serial {
+                    this.translate_edit(from_bytes, serial, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn translate_edit(
+        &mut self,
+        from_bytes: bool,
+        serial: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(cpu), Some(address), Some(conn)) =
+            (self.cpu(cx), self.edit_at, target::connection(cx))
+        else {
+            return;
+        };
+        if from_bytes {
+            let text = self.edit_bytes.read(cx).value().to_string();
+            let Some(bytes) = parse_edit_bytes(&text, cpu.big_endian, &cpu.isa) else {
+                self.edit_status = Some((
+                    "The bytes are hex: a word like 24020005, or bytes like 05 00 02 24.".into(),
+                    true,
+                ));
+                cx.notify();
+                return;
+            };
+            let request = pb::DisassembleRequest {
+                cpu: cpu.id.clone(),
+                address: Some(pb::Address {
+                    space: cpu.code_space.clone(),
+                    address,
+                }),
+                count: 1,
+                data: bytes,
+                ..Default::default()
+            };
+            let task =
+                super::cdp::run(async move { conn.code_client().disassemble(request).await });
+            cx.spawn_in(window, async move |this, cx| {
+                let result = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.edit_serial != serial {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(reply)) => {
+                            let text = reply
+                                .into_inner()
+                                .instructions
+                                .first()
+                                .map(|i| format!("{} {}", i.mnemonic, i.operands).trim().to_owned())
+                                .unwrap_or_default();
+                            this.edit_status = None;
+                            this.edit_instruction
+                                .update(cx, |s, cx| s.set_value(text, window, cx));
+                        }
+                        Ok(Err(status)) => {
+                            this.edit_status = Some((super::cdp::describe(&status), true))
+                        }
+                        Err(e) => this.edit_status = Some((e.to_string(), true)),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        if !has_capability(cx, "code.assemble", Some(&cpu.id)) {
+            return;
+        }
+        let source = self.edit_instruction.read(cx).value().to_string();
+        let request = pb::AssembleRequest {
+            isa: cpu.isa.clone(),
+            address,
+            source,
+            ..Default::default()
+        };
+        let (big_endian, isa) = (cpu.big_endian, cpu.isa.clone());
+        let task = super::cdp::run(async move { conn.code_client().assemble(request).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.edit_serial != serial {
+                    return;
+                }
+                match result {
+                    Ok(Ok(reply)) => {
+                        let reply = reply.into_inner();
+                        if reply.errors.is_empty() {
+                            this.edit_status = None;
+                            let text = edit_bytes_text(&reply.data, big_endian, &isa);
+                            this.edit_bytes
+                                .update(cx, |s, cx| s.set_value(text, window, cx));
+                        } else {
+                            let message = reply
+                                .errors
+                                .iter()
+                                .map(|e| {
+                                    if e.column > 0 {
+                                        format!("column {}: {}", e.column, e.message)
+                                    } else {
+                                        e.message.clone()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            this.edit_status = Some((message, true));
+                        }
+                    }
+                    Ok(Err(status)) => {
+                        this.edit_status = Some((super::cdp::describe(&status), true))
+                    }
+                    Err(e) => this.edit_status = Some((e.to_string(), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the bytes to memory, and shows the line again.
+    fn write_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(cpu), Some(address), Some(conn)) =
+            (self.cpu(cx), self.edit_at, target::connection(cx))
+        else {
+            return;
+        };
+        let text = self.edit_bytes.read(cx).value().to_string();
+        let Some(bytes) = parse_edit_bytes(&text, cpu.big_endian, &cpu.isa) else {
+            self.edit_status = Some(("The bytes are not hex.".into(), true));
+            cx.notify();
+            return;
+        };
+        self.close_edit(window, cx);
+        if bytes == self.edit_original {
+            return;
+        }
+        let space = cpu.code_space.clone();
+        let task = super::cdp::run(async move {
+            conn.memory_client()
+                .write(pb::WriteMemoryRequest {
+                    address: Some(pb::Address { space, address }),
+                    data: bytes,
+                })
+                .await
+        });
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(_)) => {
+                        this.strip_key = None;
+                        if let Some(top) = this.top {
+                            this.load(top, 0, cx);
+                        }
+                    }
+                    Ok(Err(status)) => {
+                        this.problem = Some(format!(
+                            "Writing 0x{address:X}: {}",
+                            super::cdp::describe(&status)
+                        ))
+                    }
+                    Err(e) => this.problem = Some(format!("Writing 0x{address:X}: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn set_pc(&mut self, address: u64, cx: &mut Context<Self>) {
         let Some(cpu) = self.cpu(cx) else { return };
         let Some(reg) = cpu
@@ -693,7 +1264,10 @@ impl Disassembly {
             }
             "left" if ks.modifiers.alt => self.back(cx),
             "g" if ks.modifiers.control => self.open_panel(Panel::GoTo, window, cx),
+            "f" if ks.modifiers.control => self.open_search(window, cx),
+            "f3" => self.step_match(if ks.modifiers.shift { -1 } else { 1 }, cx),
             "escape" if self.panel.is_some() => self.panel = None,
+            "escape" if self.search_open => self.close_search(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -1105,6 +1679,12 @@ impl Render for Disassembly {
         let panel = self
             .panel
             .map(|p| self.render_panel(p, cx).into_any_element());
+        let search_bar = self
+            .search_open
+            .then(|| self.render_search(cx).into_any_element());
+        let edit_bar = self
+            .edit_at
+            .map(|a| self.render_edit(a, digits, cx).into_any_element());
         let strip = focus
             .zip(self.strip.as_ref())
             .map(|(f, s)| render_strip(s, f, focus_len, digits).into_any_element());
@@ -1154,6 +1734,8 @@ impl Render for Disassembly {
             )
             .child(toolbar)
             .children(panel)
+            .children(search_bar)
+            .children(edit_bar)
             .children(strip)
             .when_some(self.problem.clone(), |d, p| {
                 d.child(
@@ -1292,16 +1874,23 @@ impl Disassembly {
                     .on_click(|_, window, cx| super::label_manager::show(None, window, cx)),
             )
             .child(
-                tool("disasm-search", Some(icons::SEARCH), "Search", false, true)
-                    .tooltip(|w, cx| {
-                        Tooltip::new("Search the listing and memory (Ctrl+F)").build(w, cx)
-                    })
-                    .on_click(|_, _, cx| {
-                        crate::platform::output::log(
-                            cx,
-                            "Disassembly search has not moved to the native workbench yet.",
-                        )
-                    }),
+                tool(
+                    "disasm-search",
+                    Some(icons::SEARCH),
+                    "Search",
+                    self.search_open,
+                    true,
+                )
+                .tooltip(|w, cx| {
+                    Tooltip::new("Search the listing and memory (Ctrl+F)").build(w, cx)
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    if this.search_open {
+                        this.close_search(window, cx)
+                    } else {
+                        this.open_search(window, cx)
+                    }
+                })),
             )
             .when(paused, |d| {
                 d.child(
@@ -1415,6 +2004,200 @@ impl Disassembly {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.panel = None;
                         cx.notify();
+                    })),
+            )
+    }
+
+    fn render_edit(
+        &mut self,
+        address: u64,
+        digits: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (status, error) = self.edit_status.clone().unwrap_or_default();
+        div()
+            .id("disasm-edit-bar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .bg(widget_bg())
+            .border_b_1()
+            .border_color(panel_border())
+            .font_family(theme::UI_FONT)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.close_edit(window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .font_family(theme::MONO_FONT)
+                    .text_color(c(0x4fc1ff))
+                    .child(format!("{address:0digits$X}")),
+            )
+            .child(div().w(px(260.)).child(Input::new(&self.edit_instruction)))
+            .child(
+                div()
+                    .w(px(180.))
+                    .font_family(theme::MONO_FONT)
+                    .child(Input::new(&self.edit_bytes)),
+            )
+            .child(
+                tool("disasm-edit-write", None, "Write", false, true)
+                    .tooltip(|w, cx| Tooltip::new("Write the bytes to memory (Enter)").build(w, cx))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.write_edit(window, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(11.5))
+                    .text_color(if error {
+                        c(0xf48771)
+                    } else {
+                        theme::description_foreground()
+                    })
+                    .child(status),
+            )
+            .child(
+                crate::workbench::parts::action_button("disasm-edit-close", icons::CLOSE)
+                    .tooltip(|w, cx| Tooltip::new("Close (Escape)").build(w, cx))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.close_edit(window, cx)),
+                    ),
+            )
+    }
+
+    fn render_search(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (status, error) = self.search_status();
+        let has_query = !self.search_query(cx).is_empty();
+        let has_matches = self
+            .search_state
+            .as_ref()
+            .is_some_and(|s| !s.matches.is_empty());
+        let mode = self.search_mode;
+        div()
+            .id("disasm-search-bar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .mx(px(8.))
+            .mt(px(6.))
+            .mb(px(2.))
+            .px(px(10.))
+            .py(px(6.))
+            .border_1()
+            .border_color(panel_border())
+            .rounded(px(8.))
+            .bg(widget_bg())
+            .font_family(theme::UI_FONT)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.close_search(window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .max_w(px(400.))
+                    .when(error, |d| {
+                        d.border_1().border_color(c(0xf48771)).rounded(px(6.))
+                    })
+                    .child(Input::new(&self.search_input).cleanable(true)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .children(Mode::ALL.into_iter().map(|m| {
+                        let active = m == mode;
+                        div()
+                            .id(SharedString::from(format!("disasm-search-{}", m.key())))
+                            .h(px(22.))
+                            .min_w(px(28.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .border_1()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .when(active, |d| {
+                                d.bg(c(0x0e639c))
+                                    .border_color(c(0x1177bb))
+                                    .text_color(c(0xffffff))
+                            })
+                            .when(!active, |d| {
+                                d.bg(rgba(0xffffff1a))
+                                    .border_color(panel_border())
+                                    .text_color(c(0xcccccc))
+                                    .hover(|s| s.bg(rgba(0xffffff33)))
+                            })
+                            .tooltip(move |w, cx| Tooltip::new(m.title()).build(w, cx))
+                            .child(m.label())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.set_search_mode(m, window, cx)
+                            }))
+                    })),
+            )
+            .child(
+                tool(
+                    "disasm-search-prev",
+                    Some(icons::CHEVRON_UP),
+                    "",
+                    false,
+                    has_matches,
+                )
+                .tooltip(|w, cx| Tooltip::new("Previous match (Shift+Enter)").build(w, cx))
+                .when(has_matches, |d| {
+                    d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_match(-1, cx)))
+                }),
+            )
+            .child(
+                tool(
+                    "disasm-search-next",
+                    Some(icons::CHEVRON_DOWN),
+                    "",
+                    false,
+                    has_query,
+                )
+                .tooltip(|w, cx| Tooltip::new("Next match (Enter)").build(w, cx))
+                .when(has_query, |d| {
+                    d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_match(1, cx)))
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(11.5))
+                    .text_color(if error {
+                        c(0xf48771)
+                    } else {
+                        theme::description_foreground()
+                    })
+                    .child(status),
+            )
+            .child(
+                crate::workbench::parts::action_button("disasm-search-close", icons::CLOSE)
+                    .tooltip(|w, cx| Tooltip::new("Close (Escape)").build(w, cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_search(window, cx)
                     })),
             )
     }
@@ -1541,6 +2324,17 @@ impl Disassembly {
             .collect();
         let can_label = cpu.code_space == label_sets::EE_SPACE;
         let selected = self.selected;
+        let matches: Vec<u64> = self
+            .search_state
+            .as_ref()
+            .map(|s| s.matches.clone())
+            .unwrap_or_default();
+        let search_at = self.search_at;
+        // Whether a match falls in [address, address + size).
+        let has_match = |address: u64, size: u64| {
+            let k = matches.partition_point(|&m| m < address);
+            k < matches.len() && matches[k] < address + size
+        };
         let big_endian = cpu.big_endian;
         let isa = cpu.isa.clone();
         // Variable-length code shows its bytes spaced, so the column fits five of them.
@@ -1554,6 +2348,8 @@ impl Disassembly {
             let bp = breakpoints.get(&address).copied();
             let on_path = span.is_some_and(|(_, low, high)| address > low && address < high);
             let is_target = span.is_some_and(|(t, _, _)| address == t) && !is_selected;
+            let is_match = has_match(address, size);
+            let is_current_match = search_at.is_some_and(|m| m >= address && m < address + size);
             let target_address = line.target;
             let flow =
                 pb::InstructionFlow::try_from(line.flow).unwrap_or(pb::InstructionFlow::Normal);
@@ -1573,6 +2369,10 @@ impl Disassembly {
                 Some(c(0x4a3800))
             } else if bp.is_some() {
                 Some(c(0x3a1414))
+            } else if is_current_match {
+                Some(c(0x4e3c1e))
+            } else if is_match {
+                Some(c(0x613214))
             } else if is_target {
                 Some(c(0x2f3233))
             } else if on_path {
@@ -1580,7 +2380,9 @@ impl Disassembly {
             } else {
                 None
             };
-            let bar: Option<Rgba> = if is_target {
+            let bar: Option<Rgba> = if is_current_match {
+                Some(c(0xd7ba7d))
+            } else if is_target {
                 Some(rgba(0xd4d4d45c))
             } else if on_path {
                 Some(rgba(0xd4d4d438))
@@ -1783,7 +2585,8 @@ impl Disassembly {
                 .context_menu(move |menu, _, cx| {
                     let has_bp = target::breakpoint_at(cx, &cpu_menu, address).is_some();
                     let (cpu_a, cpu_b) = (cpu_menu.clone(), cpu_menu.clone());
-                    let (weak_a, weak_b) = (weak.clone(), weak.clone());
+                    let (weak_a, weak_b, weak_c, weak_d) =
+                        (weak.clone(), weak.clone(), weak.clone(), weak.clone());
                     let (space, text) = (space.clone(), line_text.clone());
                     menu.item(
                         PopupMenuItem::new(if has_bp {
@@ -1807,6 +2610,12 @@ impl Disassembly {
                                 let _ = weak_a.update(cx, |this, cx| this.set_pc(address, cx));
                             }),
                     )
+                    .item(
+                        PopupMenuItem::new("Edit Instruction…").on_click(move |_, window, cx| {
+                            let _ =
+                                weak_d.update(cx, |this, cx| this.open_edit(address, window, cx));
+                        }),
+                    )
                     .separator()
                     .item(
                         PopupMenuItem::new("Go to Target Address")
@@ -1816,6 +2625,12 @@ impl Disassembly {
                                     let _ = weak_b.update(cx, |this, cx| this.go_to(to, cx));
                                 }
                             }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Find References").on_click(move |_, window, cx| {
+                            let _ = weak_c
+                                .update(cx, |this, cx| this.find_references(address, window, cx));
+                        }),
                     )
                     .item(
                         PopupMenuItem::new(if has_label {
@@ -2618,6 +3433,34 @@ mod tests {
         assert_eq!(tokens[3].1, rgb(0xd7ba7d));
         assert!(tokens[3].2);
         assert_eq!(tokens[5].1, rgb(0xff6b7a));
+    }
+
+    #[test]
+    fn reads_and_writes_the_editors_bytes() {
+        assert_eq!(
+            edit_bytes_text(&[0x05, 0x00, 0x02, 0x24], false, "mips-r5900"),
+            "24020005"
+        );
+        assert_eq!(
+            edit_bytes_text(&[0x8b, 0x4c, 0x24, 0x04], false, "x86"),
+            "8B 4C 24 04"
+        );
+        assert_eq!(edit_bytes_text(&[0x70, 0x47], false, "thumb"), "70 47");
+        assert_eq!(
+            parse_edit_bytes("0x24020005", false, "mips-r5900"),
+            Some(vec![0x05, 0x00, 0x02, 0x24])
+        );
+        assert_eq!(
+            parse_edit_bytes("05 00 02 24", false, "mips-r5900"),
+            Some(vec![0x05, 0x00, 0x02, 0x24])
+        );
+        assert_eq!(
+            parse_edit_bytes("8B4C2404", false, "x86"),
+            Some(vec![0x8b, 0x4c, 0x24, 0x04])
+        );
+        assert_eq!(parse_edit_bytes("8B4C240", false, "x86"), None);
+        assert_eq!(parse_edit_bytes("zz", false, "x86"), None);
+        assert_eq!(parse_edit_bytes("", false, "x86"), None);
     }
 
     #[test]

@@ -120,6 +120,11 @@ impl Labels {
         }
     }
 
+    /// A space's labels, by address.
+    pub fn in_space(&self, space: &str) -> impl Iterator<Item = &Resolved> {
+        self.index.get(space).into_iter().flat_map(|m| m.values())
+    }
+
     /// The label at exactly this address.
     pub fn at(&self, space: &str, address: u64) -> Option<&Resolved> {
         self.index.get(space)?.get(&address)
