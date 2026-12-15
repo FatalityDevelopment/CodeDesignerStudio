@@ -96,6 +96,20 @@
     "onOpenFile:*hdd*.raw"
   ],
   "contributes": {
+    "packetProtocols": [
+      {
+        "id": "medius",
+        "name": "Medius (SCE-RT)",
+        "tables": "knowledge/medius.json",
+        "games": [
+          {
+            "id": "socom2",
+            "name": "SOCOM II",
+            "catalog": "knowledge/socom2.json"
+          }
+        ]
+      }
+    ],
     "onlineServices": [
       {
         "id": "ps2online",

@@ -94,6 +94,14 @@ clients! {
 }
 
 impl Cdp {
+    /// The network capture (`ps2debug.v1.Network`): the PS2's adapter on the emulator, a server's own traffic on a
+    /// standalone online server.
+    pub fn network_client(&self) -> ps2pb::network_client::NetworkClient<Channel> {
+        ps2pb::network_client::NetworkClient::new(self.channel.clone())
+            .max_decoding_message_size(MAX_MESSAGE)
+            .max_encoding_message_size(MAX_MESSAGE)
+    }
+
     /// The online servers' state and log (`ps2debug.v1.Online`).
     pub fn online_client(&self) -> ps2pb::online_client::OnlineClient<Channel> {
         ps2pb::online_client::OnlineClient::new(self.channel.clone())
