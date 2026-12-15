@@ -641,7 +641,11 @@ async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
                     format!("opened {path}")
                 }
                 (None, Some("disassembly"), Some(address)) => {
-                    let cpu = s(args, "cpu").unwrap_or_else(|| "ee".into());
+                    let Some(cpu) =
+                        s(args, "cpu").or_else(|| cx.update(|cx| console::default_cpu(cx)))
+                    else {
+                        return Reply::err("No emulator is connected: pass cpu, or start one.");
+                    };
                     let c = cpu.clone();
                     in_window!(
                         |window: &mut Window, cx: &mut App| console::show_disassembly(
@@ -651,7 +655,11 @@ async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
                     format!("opened Disassembly ({cpu}) at {address:08X}")
                 }
                 (None, Some("memory"), Some(address)) => {
-                    let space = s(args, "space").unwrap_or_else(|| "ee".into());
+                    let Some(space) =
+                        s(args, "space").or_else(|| cx.update(|cx| console::default_space(cx)))
+                    else {
+                        return Reply::err("No emulator is connected: pass space, or start one.");
+                    };
                     let sp = space.clone();
                     in_window!(|window: &mut Window, cx: &mut App| console::show_memory(
                         sp, address, window, cx

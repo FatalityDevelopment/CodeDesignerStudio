@@ -806,6 +806,29 @@ pub fn show_memory(space: String, address: u64, window: &mut Window, cx: &mut Ap
     memory::show(space, address, window, cx)
 }
 
+/// The CPU the chat's tools use when they name none: the connected console's first CPU (the EE on a PS2, the
+/// ARM9 on a DS). None while nothing is connected.
+pub fn default_cpu(cx: &App) -> Option<String> {
+    default_cpu_of(target::description(cx)?)
+}
+
+fn default_cpu_of(d: &pb::TargetDescription) -> Option<String> {
+    d.cpus.first().map(|c| c.id.clone())
+}
+
+/// The memory space the chat's tools use when they name none: the first CPU's code space, else the first space.
+pub fn default_space(cx: &App) -> Option<String> {
+    default_space_of(target::description(cx)?)
+}
+
+fn default_space_of(d: &pb::TargetDescription) -> Option<String> {
+    d.cpus
+        .first()
+        .map(|c| c.code_space.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| d.spaces.first().map(|s| s.id.clone()))
+}
+
 pub fn refresh_description(cx: &mut App) {
     target::refresh_description(cx)
 }
@@ -1451,6 +1474,40 @@ pub fn activate(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_default_to_the_connected_consoles_first_cpu() {
+        let cpu = |id: &str, code_space: &str| pb::Cpu {
+            id: id.into(),
+            code_space: code_space.into(),
+            ..Default::default()
+        };
+        let space = |id: &str| pb::MemorySpace {
+            id: id.into(),
+            ..Default::default()
+        };
+        let nds = pb::TargetDescription {
+            cpus: vec![cpu("arm9", "arm9"), cpu("arm7", "arm7")],
+            spaces: vec![space("arm9"), space("arm7"), space("main-ram")],
+            ..Default::default()
+        };
+        assert_eq!(default_cpu_of(&nds).as_deref(), Some("arm9"));
+        assert_eq!(default_space_of(&nds).as_deref(), Some("arm9"));
+        let ps2 = pb::TargetDescription {
+            cpus: vec![cpu("ee", "ee"), cpu("iop", "iop")],
+            spaces: vec![space("ee-ram"), space("ee")],
+            ..Default::default()
+        };
+        assert_eq!(default_cpu_of(&ps2).as_deref(), Some("ee"));
+        assert_eq!(default_space_of(&ps2).as_deref(), Some("ee"));
+        let no_code = pb::TargetDescription {
+            cpus: vec![cpu("cpu", "")],
+            spaces: vec![space("bus")],
+            ..Default::default()
+        };
+        assert_eq!(default_space_of(&no_code).as_deref(), Some("bus"));
+        assert_eq!(default_cpu_of(&pb::TargetDescription::default()), None);
+    }
 
     #[test]
     fn shows_register_values_as_hex_of_their_width() {

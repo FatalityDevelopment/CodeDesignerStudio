@@ -136,8 +136,8 @@ pub fn tools() -> Value {
                     "path": str_prop("A file to open."),
                     "view": { "type": "string", "enum": ["disassembly", "memory"], "description": "disassembly or memory: open that view at address." },
                     "address": str_prop("Where to go, in hex: 0x00100000 or 100000."),
-                    "cpu": str_prop("For disassembly: the CPU (ee, iop); default the first."),
-                    "space": str_prop("For memory: the memory space id (ee-ram, iop-ram, ee); default ee."),
+                    "cpu": str_prop("For disassembly: the CPU id (ee, iop on a PS2; arm9, arm7 on a DS); default the connected console's first CPU."),
+                    "space": str_prop("For memory: the memory space id (ee-ram, ee on a PS2; arm9, main-ram on a DS); default the first CPU's code space."),
                 }),
                 &[]
             )
