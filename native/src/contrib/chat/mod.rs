@@ -4,6 +4,7 @@
 //! get their own cards), and the input picks the model, effort and what Claude may do without asking.
 
 mod accounts;
+mod claude_info;
 mod customizations;
 mod display;
 mod mcp;
@@ -994,14 +995,14 @@ impl ChatView {
     fn render_input(&mut self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let picker = |id: &'static str,
                       key: &'static str,
-                      choices: &'static [(&'static str, &'static str)],
-                      tip: &'static str,
+                      choices: Vec<(String, String)>,
+                      tip: String,
                       cx: &App| {
             let current = configuration::get_string(cx, key).to_string();
             let label = choices
                 .iter()
                 .find(|c| c.0 == current)
-                .map(|c| c.1.to_owned())
+                .map(|c| c.1.clone())
                 .unwrap_or(current.clone());
             gpui_kit::component::button::Button::new(id)
                 .label(label)
@@ -1011,12 +1012,13 @@ impl ChatView {
                 .text_color(muted())
                 .tooltip(tip)
                 .dropdown_menu(move |mut menu, _, _| {
-                    for (value, title) in choices {
+                    for (value, title) in &choices {
+                        let v = value.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(*title)
+                            PopupMenuItem::new(title.clone())
                                 .checked(*value == current)
                                 .on_click(move |_, _, cx| {
-                                    configuration::update(cx, key, json!(value));
+                                    configuration::update(cx, key, json!(v));
                                 }),
                         );
                     }
@@ -1025,6 +1027,60 @@ impl ChatView {
         };
         use gpui_kit::component::Sizable;
         use gpui_kit::component::button::ButtonVariants;
+        // The account's models as Claude Code lists them (Opus · claude-opus-5-5), the chosen one kept when it is
+        // not listed; the effort levels the chosen model takes.
+        claude_info::ensure(cx);
+        let models = claude_info::models(cx);
+        let current = configuration::get_string(cx, "chat.claude.model").to_string();
+        let current = if current.is_empty() {
+            "default".to_owned()
+        } else {
+            current
+        };
+        let mut model_choices: Vec<(String, String)> = models
+            .iter()
+            .map(|m| {
+                let label = if m.resolved != m.display_name {
+                    format!("{} · {}", m.display_name, m.resolved)
+                } else {
+                    m.display_name.clone()
+                };
+                (m.value.clone(), label)
+            })
+            .collect();
+        if !model_choices.iter().any(|c| c.0 == current) {
+            let label = if current == "default" {
+                "Default model".to_owned()
+            } else {
+                current.clone()
+            };
+            model_choices.push((current.clone(), label));
+        }
+        let chosen = models.iter().find(|m| m.value == current);
+        let model_tip = match (chosen, claude_info::problem(cx)) {
+            (Some(m), _) => format!("{}: {}\n{}", m.display_name, m.resolved, m.description),
+            (None, Some(p)) => format!(
+                "The model the chat uses. Claude Code did not list the account's models: {p}"
+            ),
+            (None, None) if claude_info::loading(cx) => {
+                "Asking Claude Code which models this account has…".into()
+            }
+            _ => "The model the chat uses".into(),
+        };
+        let effort_choices: Vec<(String, String)> = chosen
+            .map(|m| {
+                std::iter::once(("default".to_owned(), "Default effort".to_owned()))
+                    .chain(m.effort_levels.iter().map(|l| {
+                        let mut c = l.chars();
+                        let title = c
+                            .next()
+                            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                            .unwrap_or_default();
+                        (l.clone(), format!("{title} effort"))
+                    }))
+                    .collect()
+            })
+            .unwrap_or_default();
         div().flex_none().px(px(10.)).pt(px(6.)).pb(px(10.)).child(
             div()
                 .border_1()
@@ -1043,22 +1099,27 @@ impl ChatView {
                         .child(picker(
                             "chat-model",
                             "chat.claude.model",
-                            MODELS,
-                            "The model the chat uses",
+                            model_choices,
+                            model_tip,
                             cx,
                         ))
-                        .child(picker(
-                            "chat-effort",
-                            "chat.claude.effort",
-                            EFFORTS,
-                            "How hard Claude thinks before answering",
-                            cx,
-                        ))
+                        .when(!effort_choices.is_empty(), |d| {
+                            d.child(picker(
+                                "chat-effort",
+                                "chat.claude.effort",
+                                effort_choices,
+                                "How hard Claude thinks before answering".into(),
+                                cx,
+                            ))
+                        })
                         .child(picker(
                             "chat-mode",
                             "chat.claude.permissionMode",
-                            MODES,
-                            "What Claude may do without asking",
+                            MODES
+                                .iter()
+                                .map(|(v, t)| (v.to_string(), t.to_string()))
+                                .collect(),
+                            "What Claude may do without asking".into(),
                             cx,
                         ))
                         .child(div().flex_1())
@@ -1080,20 +1141,6 @@ impl ChatView {
     }
 }
 
-const MODELS: &[(&str, &str)] = &[
-    ("default", "Default model"),
-    ("opus", "Opus"),
-    ("sonnet", "Sonnet"),
-    ("haiku", "Haiku"),
-];
-const EFFORTS: &[(&str, &str)] = &[
-    ("default", "Default effort"),
-    ("low", "Low"),
-    ("medium", "Medium"),
-    ("high", "High"),
-    ("xhigh", "Extra high"),
-    ("max", "Max"),
-];
 const MODES: &[(&str, &str)] = &[
     ("ask", "Ask"),
     ("acceptEdits", "Accept Edits"),
@@ -1362,8 +1409,13 @@ fn register_settings(cx: &mut App) {
     );
 }
 
-/// What Claude Code said it offers (its initialize answer): models, agents, commands and skills.
+/// What Claude Code offers for this account and folder: models, agents, commands and skills.
 fn capabilities(cx: &App) -> Option<serde_json::Value> {
+    claude_info::answer(cx)
+}
+
+/// The running chat's own answer to `initialize`.
+fn session_capabilities(cx: &App) -> Option<serde_json::Value> {
     cx.try_global::<Chat>()?
         .session
         .read(cx)
