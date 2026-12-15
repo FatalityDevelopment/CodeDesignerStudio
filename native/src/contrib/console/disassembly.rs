@@ -180,6 +180,13 @@ pub fn branch_distance(from: u64, to: u64, size: u64) -> String {
     }
 }
 
+/// Whether the text after an address already names it ("0x04000240 VRAMCNT_A" names `VRAMCNT_A`).
+fn names_next(next: &str, name: &str) -> bool {
+    next.trim_start()
+        .strip_prefix(name)
+        .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_'))
+}
+
 /// A hint comment as coloured runs (`commentTokens`): quoted strings, the [TAKEN] / [NOT TAKEN] markers, 8-digit
 /// values (addresses when `is_address` says so), short offsets and arrows.
 pub fn comment_tokens(text: &str, is_address: &dyn Fn(u64) -> bool) -> Vec<(String, Rgba)> {
@@ -1398,6 +1405,8 @@ struct RowLabels {
     target_name: Option<String>,
     comment: String,
     tokens: Vec<(String, Rgba)>,
+    /// Operand numbers that are I/O register addresses, and their names.
+    operand_names: HashMap<String, String>,
 }
 
 /// Names an address (your label, in the set labels go in), or removes your name for it (Add / Rename Label, N).
@@ -2232,16 +2241,24 @@ impl Disassembly {
         let spaces = target::description(cx)
             .map(|d| d.spaces.clone())
             .unwrap_or_default();
-        let is_address = move |v: u64| {
-            spaces.iter().any(|s| {
-                s.kind == pb::SpaceKind::CpuBus as i32
-                    && s.regions.iter().any(|r| {
-                        r.kind != pb::RegionKind::Io as i32
-                            && v >= r.start
-                            && v < r.start + r.length
-                            && r.length >= 0x10000
-                    })
-            })
+        // The code space's I/O registers (the emulator's and the packs' register maps), named by the hardware layer.
+        let code_regions: Vec<pb::Region> = spaces
+            .iter()
+            .find(|s| s.id == cpu.code_space)
+            .map(|s| s.regions.clone())
+            .unwrap_or_default();
+        let is_register = move |v: u64| super::memory::register_at(&code_regions, v).is_some();
+        let is_address = |v: u64| {
+            is_register(v)
+                || spaces.iter().any(|s| {
+                    s.kind == pb::SpaceKind::CpuBus as i32
+                        && s.regions.iter().any(|r| {
+                            r.kind != pb::RegionKind::Io as i32
+                                && v >= r.start
+                                && v < r.start + r.length
+                                && r.length >= 0x10000
+                        })
+                })
         };
         let paused = pc.is_some();
         let can_run_to = paused && has_capability(cx, "execution.run-to", Some(&cpu.id));
@@ -2271,13 +2288,32 @@ impl Disassembly {
                     .filter(|(e, _)| e.type_name() == "Function")
                     .map(|(e, _)| label_sets::signature_of(e))
                     .unwrap_or_default();
-                let hint = if line.hint.is_empty() {
-                    target_name
-                        .as_ref()
-                        .map(|n| format!("→ {n}"))
-                        .unwrap_or_default()
-                } else {
+                // Operands that are I/O register addresses (`mov r1, #0x04000000`), by the label naming them.
+                let operand_names: HashMap<String, String> = operand_tokens(&line.operands)
+                    .into_iter()
+                    .filter(|(_, _, number)| *number)
+                    .filter_map(|(t, _, _)| {
+                        let v = number_value(&t)? as u64 & 0xffff_ffff;
+                        if v < 0x10000 || !is_register(v) {
+                            return None;
+                        }
+                        let (l, o) = index?.near(&code_space, key(v), HINT_LABEL_REACH)?;
+                        Some((t, label_text(l, o)))
+                    })
+                    .collect();
+                let hint = if !line.hint.is_empty() {
                     line.hint.clone()
+                } else if let Some(n) = &target_name {
+                    format!("→ {n}")
+                } else {
+                    let mut names: Vec<&String> = operand_names.values().collect();
+                    names.sort();
+                    names.dedup();
+                    names
+                        .into_iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 };
                 let comment = [signature.clone(), hint]
                     .into_iter()
@@ -2285,18 +2321,27 @@ impl Disassembly {
                     .collect::<Vec<_>>()
                     .join("  ");
                 // Addresses in the comment shown by the label that names them (small values are left as numbers).
-                let tokens = comment_tokens(&comment, &is_address)
-                    .into_iter()
-                    .map(|(t, colour)| {
-                        let value = (colour == c(0xd4d4d4) && t.len() >= 8)
+                // A hint that names the address itself ("0x04000240 VRAMCNT_A") keeps the number.
+                let raw = comment_tokens(&comment, &is_address);
+                let tokens = raw
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (t, colour))| {
+                        let value = (*colour == c(0xd4d4d4) && t.len() >= 8)
                             .then(|| u64::from_str_radix(&t[t.len() - 8..], 16).ok())
                             .flatten()
                             .filter(|v| *v >= 0x10000);
-                        match value.and_then(|v| {
-                            index.and_then(|l| l.near(&code_space, key(v), HINT_LABEL_REACH))
-                        }) {
-                            Some((l, o)) => (label_text(l, o), c(0x4ec9b0)),
-                            None => (t, colour),
+                        let name = value
+                            .and_then(|v| {
+                                index.and_then(|l| l.near(&code_space, key(v), HINT_LABEL_REACH))
+                            })
+                            .map(|(l, o)| label_text(l, o))
+                            .filter(|n| {
+                                !raw.get(i + 1).is_some_and(|(next, _)| names_next(next, n))
+                            });
+                        match name {
+                            Some(n) => (n, c(0x4ec9b0)),
+                            None => (t.clone(), *colour),
                         }
                     })
                     .collect();
@@ -2319,6 +2364,7 @@ impl Disassembly {
                     target_name,
                     comment,
                     tokens,
+                    operand_names,
                 }
             })
             .collect();
@@ -2547,6 +2593,18 @@ impl Disassembly {
                                             cx.stop_propagation();
                                             let _ = weak.update(cx, |this, cx| this.go_to(to, cx));
                                         })
+                                        .into_any_element()
+                                } else if let Some(name) = named.operand_names.get(&t) {
+                                    let tip = format!("{name} (I/O register)");
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "cd-register-{address:x}-{i}"
+                                        )))
+                                        .text_color(c(0x4ec9b0))
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(tip.clone()).build(w, cx)
+                                        })
+                                        .child(text)
                                         .into_any_element()
                                 } else {
                                     div().text_color(colour).child(text).into_any_element()
@@ -3423,6 +3481,14 @@ fn render_strip(strip: &Strip, focus: u64, length: u64, digits: usize) -> impl I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sees_a_hint_that_already_names_its_address() {
+        assert!(names_next(" VRAMCNT_A] ← r2 (= 0x83)", "VRAMCNT_A"));
+        assert!(names_next(" IME", "IME"));
+        assert!(!names_next(" IMEX", "IME"));
+        assert!(!names_next(" = 0x00000001", "IME"));
+    }
 
     #[test]
     fn colours_operands_by_register_role() {

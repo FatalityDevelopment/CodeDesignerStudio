@@ -16,7 +16,8 @@ use gpui_kit::{App, AsyncApp, Global};
 
 use super::{cdp::pb, target};
 
-/// The web build's layers, highest first; modules, SDK and hardware labels have no native source yet.
+/// The web build's layers, highest first; modules and SDK labels have no native source yet (hardware labels are the
+/// I/O registers, `hardware_map.rs`).
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Layer {

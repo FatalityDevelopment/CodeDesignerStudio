@@ -18,6 +18,7 @@ mod disasm_search;
 mod disassembly;
 mod game;
 mod game_art;
+mod hardware_map;
 mod input_map;
 mod input_mix;
 mod joker;
