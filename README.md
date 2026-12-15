@@ -169,6 +169,12 @@ debugger and its memory regions.
   hold, drag the sticks. Build Joker picks a button combination, finds the game's pad word and writes the
   activator code. The panel button on its toolbar (or F11) hides the Joker panel, so only the controller shows
   while playing.
+- **Debug toolbar** (native): while an emulator runs, VS Code's floating toolbar sits over the editor tabs with
+  Continue/Pause, Step Over, Step (one instruction), Step Out, Reset, Controller and Stop; drag its gripper sideways
+  and it stays there (`debug.toolBarLocation`: floating or hidden). The Run view's Emulator card is grey while
+  idle, green while running, red while paused and amber while an AI is at work (the chat, or an agent using
+  Studio's tools). Output follows its last line until you scroll up; a click in it, switching channel or coming back
+  to the window follows it again.
 - **Game artwork:** the Run view shows the loaded game's box cover and title (from the pack's game list when the
   emulator gives only a serial). Covers come from your own artwork folder for the console when you name one
   (Settings > Emulators > Artwork Folders; images named by No-Intro title or by serial, matched against the game

@@ -1,9 +1,11 @@
 //! The Output panel (`web/src/contrib/output/outputView.tsx`): the active channel's lines in the editor font,
-//! a channel picker, Clear Output, and Ctrl+Shift+U.
+//! a channel picker, Clear Output, and Ctrl+Shift+U. It follows the newest line, as VS Code's output does, until
+//! you scroll up; scrolling back to the end, clicking in it, switching channel, showing it again or coming back to
+//! the window makes it follow again.
 
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, App, Global, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
@@ -23,8 +25,51 @@ fn active_channel(_: &App) -> SharedString {
         .unwrap_or_else(|| output::MAIN_CHANNEL.into())
 }
 
-fn render(cx: &mut App) -> AnyElement {
+/// Whether the view follows the last line, and what it last showed.
+struct Follow {
+    handle: ScrollHandle,
+    follow: bool,
+    channel: SharedString,
+    window_active: bool,
+}
+
+impl Global for Follow {}
+
+fn follow(cx: &mut App) -> &mut Follow {
+    if !cx.has_global::<Follow>() {
+        cx.set_global(Follow {
+            handle: ScrollHandle::new(),
+            follow: true,
+            channel: SharedString::default(),
+            window_active: true,
+        });
+    }
+    cx.global_mut::<Follow>()
+}
+
+/// Follows the last line again (the Output shown again).
+pub fn scroll_to_end(cx: &mut App) {
+    follow(cx).follow = true;
+}
+
+fn at_end(handle: &ScrollHandle) -> bool {
+    // The offset is negative: -max_offset at the end.
+    f32::from(handle.offset().y) <= -f32::from(handle.max_offset().y) + 2.
+}
+
+fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let channel = active_channel(cx);
+    let active = window.is_window_active();
+    let f = follow(cx);
+    if f.channel != channel || (active && !f.window_active) || (!f.follow && at_end(&f.handle)) {
+        f.follow = true;
+    }
+    f.channel = channel.clone();
+    f.window_active = active;
+    if f.follow {
+        f.handle.scroll_to_bottom();
+    }
+    let handle = f.handle.clone();
     let lines: Vec<SharedString> = cx
         .try_global::<Channels>()
         .and_then(|c| {
@@ -39,6 +84,14 @@ fn render(cx: &mut App) -> AnyElement {
         .size_full()
         .px(px(20.))
         .overflow_y_scroll()
+        .track_scroll(&handle)
+        .on_scroll(|e, window, cx| {
+            // Scrolling up leaves the end; scrolling back down to it follows again (seen at the next render).
+            if f32::from(e.delta.pixel_delta(window.line_height()).y) > 0. {
+                follow(cx).follow = false;
+            }
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| scroll_to_end(cx))
         .font_family(theme::MONO_FONT)
         .text_size(px(14.))
         .line_height(px(19.))
@@ -105,15 +158,13 @@ pub fn activate(cx: &mut App) {
     );
     contributions::register_view(
         cx,
-        View::new("workbench.panel.output", "output", "Output", |_, cx| {
-            render(cx)
-        })
-        .title_controls(|_, cx| channel_picker(cx))
-        .action(
-            "workbench.output.action.clearOutput",
-            icons::CLEAR_ALL,
-            "Clear Output",
-        ),
+        View::new("workbench.panel.output", "output", "Output", render)
+            .title_controls(|_, cx| channel_picker(cx))
+            .action(
+                "workbench.output.action.clearOutput",
+                icons::CLEAR_ALL,
+                "Clear Output",
+            ),
     );
     commands::register(
         cx,
@@ -141,6 +192,7 @@ pub fn activate(cx: &mut App) {
                     } else {
                         wb.show_panel_container("output", cx);
                     }
+                    scroll_to_end(cx);
                 });
             },
         )
@@ -153,6 +205,7 @@ pub fn activate(cx: &mut App) {
             "Select Output Channel",
             |arg, window, cx| match arg {
                 Some(name) => {
+                    scroll_to_end(cx);
                     crate::base::storage::set("output.channel", name.to_string());
                     cx.refresh_windows();
                 }

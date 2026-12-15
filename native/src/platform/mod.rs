@@ -1,6 +1,7 @@
 //! The registries features use to put themselves into the workbench. The workbench renders what is registered;
 //! it owns no feature.
 
+pub mod activity;
 pub mod commands;
 pub mod configuration;
 pub mod contributions;

@@ -155,6 +155,13 @@ pub fn start(cx: &mut App) {
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(call) = rx.next().await {
+            // A tool that acts (not one that only looks) shows as AI activity.
+            if !matches!(
+                call.tool.as_str(),
+                "ui_screenshot" | "ui_state" | "ui_read_output" | "ui_wait" | "ui_commands"
+            ) {
+                cx.update(crate::platform::activity::note_ai_action);
+            }
             let reply = run(&call.tool, &call.args, cx).await;
             let _ = call.reply.send(reply);
         }

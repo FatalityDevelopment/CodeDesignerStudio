@@ -1400,6 +1400,7 @@ pub fn activate(cx: &mut App) {
         cx.try_global::<Chat>()
             .is_some_and(|c| c.session.read(cx).busy)
     };
+    crate::platform::activity::register_ai_source(cx, busy);
     let open_screen =
         |type_id: &'static str, title: &'static str, glyph, window: &mut Window, cx: &mut App| {
             let input = contributions::EditorInput {

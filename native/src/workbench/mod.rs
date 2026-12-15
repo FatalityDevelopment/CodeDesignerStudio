@@ -302,10 +302,31 @@ impl Render for Workbench {
                     cx,
                 ))
             })
+            .children(floating(window, cx))
             .when_some(self.quick_input.as_ref(), |d, q| {
                 d.child(q.render(self.command_center.get(), window, cx))
             })
     }
+}
+
+/// The features' floating widgets (the debug toolbar), centred under the title bar, over the editor area.
+fn floating(window: &mut Window, cx: &mut App) -> Option<gpui_kit::AnyElement> {
+    let widgets: Vec<_> = crate::platform::contributions::floating(cx)
+        .into_iter()
+        .filter_map(|render| render(window, cx))
+        .collect();
+    (!widgets.is_empty()).then(|| {
+        div()
+            .absolute()
+            .top(px(TITLE_BAR_HEIGHT))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .gap(px(8.))
+            .children(widgets)
+            .into_any_element()
+    })
 }
 
 /// Opens the workbench window; `on_ready` runs once it is open (the startup editor).

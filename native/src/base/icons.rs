@@ -59,6 +59,7 @@ codicons! {
     FOLDER = "folder",
     FOLDER_OPENED = "folder-opened",
     GAME = "game",
+    GRIPPER = "gripper",
     GO_TO_FILE = "go-to-file",
     HOME = "home",
     INFO = "info",
