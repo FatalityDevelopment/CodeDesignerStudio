@@ -19,6 +19,8 @@ use gpui_kit::App;
 
 pub fn activate_contributions(cx: &mut App) {
     settings::activate(cx);
+    // Once settings.json is read: the colours every view draws code in.
+    crate::platform::code_colors::activate(cx);
     workbench_actions::activate(cx);
     explorer::activate(cx);
     files::activate(cx);

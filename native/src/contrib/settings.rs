@@ -15,13 +15,14 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder,
-    px, relative,
+    px, relative, rgb,
 };
 use serde_json::{Value, json};
 
 use crate::{
     base::icons,
     platform::{
+        code_colors,
         commands::{self, Command},
         configuration::{self, Configuration, Kind, Section, Setting},
         contributions::{self, EditorInput, EditorInstance},
@@ -405,12 +406,39 @@ impl SettingsEditor {
             }
             Kind::String | Kind::Number { .. } => {
                 let state = self.input(setting, window, cx);
+                // A colour (its default is one): a swatch of the colour now, outlined in red while the text is
+                // not a colour (the default is used meanwhile).
+                let swatch = setting
+                    .default
+                    .as_str()
+                    .and_then(code_colors::parse_colour)
+                    .map(|default| {
+                        let now = value.as_str().and_then(code_colors::parse_colour);
+                        div()
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if now.is_some() {
+                                theme::input_border()
+                            } else {
+                                rgb(0xf48771)
+                            })
+                            .bg(now.unwrap_or(default))
+                    });
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
                     .child(description)
-                    .child(div().w(px(320.)).child(Input::new(&state).small()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .children(swatch)
+                            .child(div().w(px(320.)).child(Input::new(&state).small())),
+                    )
                     .into_any_element()
             }
             Kind::Json => div()

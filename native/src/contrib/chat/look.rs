@@ -7,29 +7,35 @@ use std::time::Duration;
 use gpui_kit::{Rgba, rgb, rgba};
 use serde_json::Value;
 
-/// Code Designer's colours, as the Disassembly editor uses them.
+/// Code Designer's colours, as the Disassembly editor uses them: the code colours (Settings › Code Colors) for
+/// what stands for code, and the Disassembly's own for the rest.
 pub mod colour {
     use super::*;
+    use crate::platform::code_colors::current as code;
 
-    /// Instruction names (`.cd-op`): tool and command names.
+    /// Instructions that act (`.cd-op` of a branch): tool and command names.
     pub fn mnemonic() -> Rgba {
-        rgb(0xdcdcaa)
+        code().branch
     }
     /// Labels (`.cd-label`): MCP servers and agents.
     pub fn label() -> Rgba {
-        rgb(0x4ec9b0)
+        code().label
     }
     /// Addresses (`.cd-addr`): paths and numbers.
     pub fn address() -> Rgba {
-        rgb(0x4fc1ff)
+        code().address
     }
     /// Branch targets: what a call works on.
     pub fn target() -> Rgba {
-        rgb(0xd7ba7d)
+        code().number
     }
     /// Strings in arguments.
     pub fn string() -> Rgba {
-        rgb(0xce9178)
+        code().string
+    }
+    /// Argument names, as argument registers are coloured.
+    pub fn argument() -> Rgba {
+        code().argument
     }
     /// The current line's gold: what is running now.
     pub fn current() -> Rgba {
@@ -173,7 +179,7 @@ pub fn argument_tokens(input: &Value, max_chars: usize) -> Vec<(String, Rgba)> {
         if !out.is_empty() {
             out.push((" ".into(), rgb(0x808080)));
         }
-        out.push((format!("{k}="), rgb(0x9cdcfe)));
+        out.push((format!("{k}="), colour::argument()));
         out.push((text, colour));
     }
     out
