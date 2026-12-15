@@ -21,6 +21,7 @@ codicons! {
     ADD = "add",
     ARROW_LEFT = "arrow-left",
     ARROW_RIGHT = "arrow-right",
+    ARROW_SWAP = "arrow-swap",
     BELL = "bell",
     CHECK = "check",
     CHEVRON_DOWN = "chevron-down",

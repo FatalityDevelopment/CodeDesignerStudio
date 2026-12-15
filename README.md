@@ -179,6 +179,12 @@ debugger and its memory regions.
   emulator's own compiler (`ps2 cds compile - --json`) and sends them once or to its cheat engine. The Cheat Manager
   keeps a game's cheat lists (`cheats/<serial>/<list>.json` in the open folder, or Studio's folder with none open,
   the web build's files): tick, name, section, source compiled as you type, notes; Compile, Send, Save .bin.
+  Codes in a device's own format are recognised and read first: PS2 CodeBreaker v1/v7, Action Replay v1/v2/MAX and
+  GameShark/Xploder codes become raw codes; DS codes are written in the format the emulator's engine runs.
+- **Convert Cheat Codes** (native, Cheats: Code Converter): the web build's converter, with the packs' formats
+  ported to Rust (`native/src/contrib/console/cheat_formats/`, registered in `platform::cheats`): every PS2 format
+  omniconvert knows, Action Replay DS / CodeBreaker DS / raw, and the Xbox's raw codes. Auto-detect, Swap, the
+  formats' options, Copy and Open in Editor; checked against the same omniconvert and cb2util vectors.
 - **Code Designer Script files** (native): `.cds` files are highlighted and checked by the emulator's compiler a
   moment after typing stops (errors and warnings under the text). CDS: Compile writes the codes to the CDS output;
   CDS: Apply checks the script's asserts, puts its codes in the cheat engine and sets its breakpoints and

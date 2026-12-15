@@ -2,6 +2,7 @@
 //! it owns no feature.
 
 pub mod activity;
+pub mod cheats;
 pub mod commands;
 pub mod configuration;
 pub mod contributions;
