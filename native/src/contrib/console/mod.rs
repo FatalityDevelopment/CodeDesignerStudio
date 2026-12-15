@@ -2,6 +2,7 @@
 //! drives, over the Console Debug Protocol, with no server between: start an emulator from a launch configuration
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
+mod access_trace;
 pub mod cdp;
 mod cds_language;
 mod cheat_manager;
@@ -925,6 +926,10 @@ pub fn activate(cx: &mut App) {
         let view = cx.new(|cx| memory_diff::MemoryDiff::new(window, cx));
         contributions::EditorInstance::new(view)
     });
+    contributions::register_editor_type(cx, access_trace::ACCESS_TRACE, |_, _, cx| {
+        let view = cx.new(access_trace::AccessTrace::new);
+        contributions::EditorInstance::new(view)
+    });
     contributions::register_editor_type(cx, scanner::SCANNER, |_, window, cx| {
         let view = cx.new(|cx| scanner::Scanner::new(window, cx));
         contributions::EditorInstance::new(view)
@@ -1253,6 +1258,20 @@ pub fn activate(cx: &mut App) {
                     memory_diff::MEMORY_DIFF,
                     "Memory Diff",
                     icons::DIFF,
+                    window,
+                    cx,
+                )
+            })
+            .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.accessTrace", "Access Trace", |window, cx| {
+                open_editor(
+                    access_trace::ACCESS_TRACE,
+                    "Access Trace",
+                    icons::PULSE,
                     window,
                     cx,
                 )

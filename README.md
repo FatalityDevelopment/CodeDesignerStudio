@@ -191,6 +191,9 @@ debugger and its memory regions.
   and diffstat; a hunk's changed words copy as codes.
 - **Cheat Scanner** (native, Run: Cheat Scanner): first scan / next scan in the emulator (CDP Search) for integers,
   floats, text or byte patterns, results with live values, write a value, copy as codes, pointer chains.
+- **Access Trace** (native, Run: Access Trace, or Trace Accesses on a Memory Map row): records which instructions
+  load and store in chosen ranges (the emulator's Trace service), listed with the CPU, PC, function, register and
+  value.
 - **Token Usage and Agents & Skills** (native, the chat's title bar): Token Usage asks Claude Code what fills the
   chat's context (its /context and /usage over the control channel) and adds up each turn and tool result; the
   context meter sits in the chat header and the status bar. Agents & Skills lists and creates agents, skills,
