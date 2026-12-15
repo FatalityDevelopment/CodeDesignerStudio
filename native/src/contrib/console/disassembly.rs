@@ -236,10 +236,22 @@ pub fn comment_tokens(text: &str, is_address: &dyn Fn(u64) -> bool) -> Vec<(Stri
     out
 }
 
+/// Instruction sets whose instructions are any number of bytes long (`VARIABLE_LENGTH_ISA`): their bytes are never
+/// one word.
+fn variable_length(isa: &str) -> bool {
+    let isa = isa.to_ascii_lowercase();
+    [
+        "x86", "i386", "i486", "i586", "i686", "6502", "65c02", "65816", "z80", "sm83", "lr35902",
+        "spc700",
+    ]
+    .iter()
+    .any(|p| isa.starts_with(p))
+}
+
 /// An instruction's bytes as Code Designer shows them (`wordText`): one upper-case word in the CPU's byte order for
-/// 2- or 4-byte instructions, else the bytes in memory order.
-fn word_text(bytes: &[u8], big_endian: bool) -> String {
-    if bytes.len() == 2 || bytes.len() == 4 {
+/// 2- or 4-byte instructions of a fixed-width instruction set, else the bytes in memory order.
+fn word_text(bytes: &[u8], big_endian: bool, isa: &str) -> String {
+    if (bytes.len() == 2 || bytes.len() == 4) && !variable_length(isa) {
         let mut ordered = bytes.to_vec();
         if !big_endian {
             ordered.reverse();
@@ -1022,8 +1034,18 @@ impl Render for Disassembly {
             let rows = ((f32::from(b.size.height) / ROW).floor() as usize).max(1);
             if rows != self.rows {
                 self.rows = rows;
-                if let Some(top) = self.top {
-                    self.load(top, 0, cx);
+                // Following the PC, it stays in view; else the top line stays put.
+                let pc = self.follow.then(|| self.pc(cx)).flatten();
+                let visible = |at: u64| {
+                    self.lines
+                        .iter()
+                        .take(rows.saturating_sub(2))
+                        .any(|l| l.address == at)
+                };
+                match (pc, self.top) {
+                    (Some(pc), _) if !visible(pc) => self.load(pc, (rows / 3) as u32, cx),
+                    (_, Some(top)) => self.load(top, 0, cx),
+                    _ => {}
                 }
             }
         }
@@ -1520,6 +1542,9 @@ impl Disassembly {
         let can_label = cpu.code_space == label_sets::EE_SPACE;
         let selected = self.selected;
         let big_endian = cpu.big_endian;
+        let isa = cpu.isa.clone();
+        // Variable-length code shows its bytes spaced, so the column fits five of them.
+        let word_width = if variable_length(&isa) { 15. } else { 10. } * CH;
         let mut out = Vec::with_capacity(rows.len());
         for (line, named) in rows.into_iter().zip(named) {
             let address = line.address;
@@ -1653,10 +1678,12 @@ impl Disassembly {
                 )
                 .child(
                     div()
-                        .w(px(10. * CH))
+                        .w(px(word_width))
                         .flex_none()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
                         .text_color(c(0xb4b4b4))
-                        .child(word_text(&line.bytes, big_endian)),
+                        .child(word_text(&line.bytes, big_endian, &isa)),
                 )
                 .child(
                     div()
@@ -2595,7 +2622,15 @@ mod tests {
 
     #[test]
     fn formats_words_distances_and_registers_as_code_designer() {
-        assert_eq!(word_text(&[0x08, 0x00, 0xe0, 0x03], false), "03E00008");
+        assert_eq!(
+            word_text(&[0x08, 0x00, 0xe0, 0x03], false, "mips-r5900"),
+            "03E00008"
+        );
+        assert_eq!(
+            word_text(&[0x8b, 0x4c, 0x24, 0x04], false, "x86"),
+            "8B 4C 24 04"
+        );
+        assert_eq!(word_text(&[0xde, 0xc1], false, "x86"), "DE C1");
         assert_eq!(branch_distance(0x100, 0x11c, 4), "+7▼");
         assert_eq!(branch_distance(0x100, 0xf4, 4), "-3▲");
         assert_eq!(
