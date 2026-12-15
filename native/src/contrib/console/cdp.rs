@@ -80,6 +80,7 @@ clients! {
     symbols_client => SymbolsClient,
     expansions_client => ExpansionsClient,
     snapshots_client => SnapshotsClient,
+    cheats_client => CheatsClient,
 }
 
 impl Cdp {

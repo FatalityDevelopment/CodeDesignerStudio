@@ -175,6 +175,10 @@ debugger and its memory regions.
   idle, green while running, red while paused and amber while an AI is at work (the chat, or an agent using
   Studio's tools). Output follows its last line until you scroll up; a click in it, switching channel or coming back
   to the window follows it again.
+- **Cheats** (native): the Run view's Cheats pane takes raw codes or Code Designer Script, compiles them with the
+  emulator's own compiler (`ps2 cds compile - --json`) and sends them once or to its cheat engine. The Cheat Manager
+  keeps a game's cheat lists (`cheats/<serial>/<list>.json` in the open folder, or Studio's folder with none open,
+  the web build's files): tick, name, section, source compiled as you type, notes; Compile, Send, Save .bin.
 - **Token Usage and Agents & Skills** (native, the chat's title bar): Token Usage asks Claude Code what fills the
   chat's context (its /context and /usage over the control channel) and adds up each turn and tool result; the
   context meter sits in the chat header and the status bar. Agents & Skills lists and creates agents, skills,

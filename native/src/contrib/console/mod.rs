@@ -3,6 +3,9 @@
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
 pub mod cdp;
+mod cheat_manager;
+mod cheats;
+mod cheats_view;
 mod controller;
 mod debug_toolbar;
 pub mod devices;
@@ -898,6 +901,16 @@ pub fn activate(cx: &mut App) {
         instance
     });
     contributions::register_floating(cx, debug_toolbar::render);
+    contributions::register_editor_type(cx, cheat_manager::CHEAT_MANAGER, |_, window, cx| {
+        let view = cx.new(|cx| cheat_manager::CheatManager::new(window, cx));
+        contributions::EditorInstance::new(view)
+    });
+    contributions::register_view(
+        cx,
+        View::new("console.cheats", "run", "Cheats", cheats_view::render)
+            .order(5)
+            .action("console.cheatManager", icons::SPARKLE, "Cheat Manager"),
+    );
     contributions::register_editor_type(cx, controller::CONTROLLER, |_, window, cx| {
         let view = cx.new(|cx| controller::Controller::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1184,6 +1197,20 @@ pub fn activate(cx: &mut App) {
                     )
                 },
             )
+            .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.cheatManager", "Cheat Manager", |window, cx| {
+                open_editor(
+                    cheat_manager::CHEAT_MANAGER,
+                    "Cheat Manager",
+                    icons::SPARKLE,
+                    window,
+                    cx,
+                )
+            })
             .category("Run"),
             &[],
             None,
