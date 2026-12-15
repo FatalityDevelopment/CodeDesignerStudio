@@ -1,13 +1,13 @@
-//! The Welcome page (`web/src/contrib/welcome/welcome.tsx`): Code Designer Studio's logo, what it is and does, and
-//! links that run commands. Opens at startup when no other editor is open.
-
-use std::sync::Arc;
+//! The Welcome page (`web/src/contrib/welcome/welcome.tsx`): the animated FATALITY Development banner, what Code
+//! Designer Studio is and does, and links that run commands. Opens at startup when no other editor is open.
 
 use gpui_kit::{
-    App, AppContext, Context, Image, ImageFormat, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
+    App, AppContext, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
     prelude::FluentBuilder, px, relative,
 };
+
+use super::welcome_banner::{self, Banner};
 
 use crate::{
     base::icons::{self, Glyph, icon16},
@@ -33,7 +33,7 @@ pub fn input() -> EditorInput {
 }
 
 struct Welcome {
-    logo: Arc<Image>,
+    banner: Banner,
 }
 
 /// What Code Designer Studio does, a line each: (title, what it means).
@@ -65,7 +65,31 @@ const FEATURES: [(&str, &str); 6] = [
 ];
 
 impl Render for Welcome {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.banner.take(window.scale_factor(), cx);
+        let drawn = self.banner.drawn_width.clone();
+        let banner = div()
+            .relative()
+            .w_full()
+            .max_w(px(welcome_banner::WIDTH))
+            .aspect_ratio(welcome_banner::WIDTH / welcome_banner::HEIGHT)
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(gpui_kit::rgb(0x060d16))
+            .border_1()
+            .border_color(theme::widget_border())
+            .when_some(self.banner.current.clone(), |d, frame| {
+                d.child(img(frame).size_full().object_fit(ObjectFit::Cover))
+            })
+            // Frames are made at the width it is drawn, so it is never scaled without smoothing.
+            .child(
+                gpui_kit::canvas(
+                    move |b, _, _| drawn.set(f32::from(b.size.width)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
         let link = |id: &'static str,
                     glyph: Glyph,
                     label: &'static str,
@@ -103,37 +127,31 @@ impl Render for Welcome {
                 )
         };
 
-        div().id("welcome").size_full().overflow_y_scroll().flex().justify_center().child(
+        div().id("welcome").size_full().overflow_y_scroll().flex().justify_center().items_start().child(
             div()
                 .w_full()
                 .max_w(px(860.))
                 .px(px(40.))
                 .py(px(48.))
+                .child(banner)
                 .child(
                     div()
+                        .mt(px(24.))
+                        .mb(px(12.))
                         .flex()
-                        .items_center()
-                        .gap(px(24.))
-                        .mb(px(28.))
-                        .child(img(self.logo.clone()).size(px(132.)).flex_none())
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(div().text_size(px(36.)).line_height(px(44.)).child("Code Designer Studio"))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.))
-                                .child(div().text_size(px(36.)).line_height(px(44.)).child("Code Designer Studio"))
+                                .max_w(px(720.))
+                                .text_size(px(16.))
+                                .line_height(relative(1.5))
+                                .text_color(theme::description_foreground())
                                 .child(
-                                    div()
-                                        .text_size(px(16.))
-                                        .line_height(relative(1.5))
-                                        .text_color(theme::description_foreground())
-                                        .child(
-                                            "A workbench for hacking and debugging PlayStation 2 games: run them in \
-                                             Ps2Emulator, step through their code, explore their memory and make codes, \
-                                             with Claude to help.",
-                                        ),
+                                    "A workbench for hacking and debugging PlayStation 2 games: run them in \
+                                     Ps2Emulator, step through their code, explore their memory and make codes, \
+                                     with Claude to help.",
                                 ),
                         ),
                 )
@@ -173,11 +191,8 @@ impl Render for Welcome {
 
 pub fn activate(cx: &mut App) {
     contributions::register_editor_type(cx, WELCOME, |_, _, cx| {
-        EditorInstance::new(cx.new(|_| Welcome {
-            logo: Arc::new(Image::from_bytes(
-                ImageFormat::Webp,
-                include_bytes!("../../assets/codedesigner-logo.webp").to_vec(),
-            )),
+        EditorInstance::new(cx.new(|cx| Welcome {
+            banner: Banner::new(cx),
         }))
     });
     commands::register(

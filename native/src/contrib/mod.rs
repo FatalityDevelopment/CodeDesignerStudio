@@ -11,6 +11,7 @@ pub mod output;
 pub mod settings;
 pub mod terminal;
 pub mod welcome;
+mod welcome_banner;
 pub mod workbench_actions;
 
 use gpui_kit::App;
