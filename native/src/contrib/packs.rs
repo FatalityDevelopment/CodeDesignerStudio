@@ -955,95 +955,176 @@ impl Render for PackDetails {
     }
 }
 
-/// Settings packs declare (their `contributes.configuration`), under the pack's name in Settings.
-fn register_pack_settings(cx: &mut App, list: &[Arc<Pack>]) {
-    for (order, p) in list.iter().enumerate() {
-        let Some(props) = p.manifest["contributes"]["configuration"]["properties"].as_object()
-        else {
-            continue;
-        };
-        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-        let mut settings: Vec<Setting> = Vec::new();
-        for (key, s) in props {
-            // Settings Studio registers itself (the PS2's) stay as they are.
-            if configuration::find(cx, key).is_some() {
-                continue;
-            }
-            let kind = match s.get("type").and_then(Value::as_str) {
-                Some("boolean") => Kind::Boolean,
-                Some("number" | "integer") => Kind::Number {
-                    min: s["minimum"].as_f64(),
-                    max: s["maximum"].as_f64(),
-                    integer: s["type"] == "integer",
-                },
-                Some("string") if s.get("enum").is_some() => {
-                    let descriptions = s["enumDescriptions"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default();
-                    Kind::Enum(
-                        s["enum"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .enumerate()
-                            .filter_map(|(i, v)| {
-                                Some((
-                                    leak(v.as_str()?.to_owned()),
-                                    descriptions
-                                        .get(i)
-                                        .and_then(Value::as_str)
-                                        .map(|d| leak(d.to_owned())),
-                                ))
-                            })
-                            .collect(),
-                    )
-                }
-                Some("string") => Kind::String,
-                _ => Kind::Json,
-            };
-            let mut setting = Setting::new(
-                leak(key.clone()),
-                kind,
-                s.get("default").cloned().unwrap_or(Value::Null),
-                leak(text(s, "description")),
-            )
-            .order(s["order"].as_i64().unwrap_or(0) as i32);
-            if s["common"].as_bool() == Some(true) {
-                setting = setting.common();
-            }
-            settings.push(setting);
-        }
-        if settings.is_empty() {
+/// The Settings section every pack's settings sit under, with the emulators' General Settings: "Emulators" (the web
+/// build's `PACKS_SETTINGS_SECTION`).
+pub const EMULATORS_SECTION: &str = "packs";
+
+/// A pack's settings (`properties` of its `contributes.configuration`, or of one of its `sections`), as VS Code
+/// declares settings; keys `registered` already has are left out.
+fn settings_from(
+    props: &serde_json::Map<String, Value>,
+    registered: &dyn Fn(&str) -> bool,
+) -> Vec<Setting> {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let mut settings: Vec<Setting> = Vec::new();
+    for (key, s) in props {
+        if registered(key) {
             continue;
         }
-        let title = Some(text(&p.manifest["contributes"]["configuration"], "title"))
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| p.name.clone());
-        configuration::register(
-            cx,
-            Section {
-                id: leak(format!("pack.{}", p.id)),
-                title: leak(title),
-                order: 30 + order as i32,
-                settings,
+        let kind = match s.get("type").and_then(Value::as_str) {
+            Some("boolean") => Kind::Boolean,
+            Some("number" | "integer") => Kind::Number {
+                min: s["minimum"].as_f64(),
+                max: s["maximum"].as_f64(),
+                integer: s["type"] == "integer",
             },
-        );
+            Some("string") if s.get("enum").is_some() => {
+                let descriptions = s["enumDescriptions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                Kind::Enum(
+                    s["enum"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                        .filter_map(|(i, v)| {
+                            Some((
+                                leak(v.as_str()?.to_owned()),
+                                descriptions
+                                    .get(i)
+                                    .and_then(Value::as_str)
+                                    .filter(|d| !d.is_empty())
+                                    .map(|d| leak(d.to_owned())),
+                            ))
+                        })
+                        .collect(),
+                )
+            }
+            Some("string") => Kind::String,
+            _ => Kind::Json,
+        };
+        let mut setting = Setting::new(
+            leak(key.clone()),
+            kind,
+            s.get("default").cloned().unwrap_or(Value::Null),
+            leak(text(s, "description")),
+        )
+        .order(s["order"].as_f64().unwrap_or(0.) as i32);
+        if s["common"].as_bool() == Some(true) {
+            setting = setting.common();
+        }
+        settings.push(setting);
     }
+    settings
 }
 
+/// A pack's Settings sections: its own (`contributes.configuration`: its title, else the pack's name) under
+/// Emulators, and each of its `sections` ({id, title, order, properties}) under that one, as `pack.<id>.<section>`.
+fn pack_sections(
+    pack_id: &str,
+    pack_name: &str,
+    manifest: &Value,
+    order: i32,
+    registered: &dyn Fn(&str) -> bool,
+) -> Vec<Section> {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let config = &manifest["contributes"]["configuration"];
+    if !config.is_object() {
+        return Vec::new();
+    }
+    let id = leak(format!("pack.{pack_id}"));
+    let title = Some(text(config, "title"))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| pack_name.to_owned());
+    let own = config["properties"]
+        .as_object()
+        .map(|p| settings_from(p, registered))
+        .unwrap_or_default();
+    let mut out = vec![Section {
+        id,
+        title: leak(title),
+        order,
+        settings: own,
+        parent: Some(EMULATORS_SECTION),
+    }];
+    for (i, sub) in config["sections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let settings = sub["properties"]
+            .as_object()
+            .map(|p| settings_from(p, registered))
+            .unwrap_or_default();
+        let name = text(sub, "id");
+        if settings.is_empty() || name.is_empty() {
+            continue;
+        }
+        out.push(Section {
+            id: leak(format!("{id}.{name}")),
+            title: leak(
+                Some(text(sub, "title"))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(name),
+            ),
+            order: sub["order"].as_i64().unwrap_or(i as i64) as i32,
+            settings,
+            parent: Some(id),
+        });
+    }
+    // A pack with sub-sections keeps its own entry to hold them, settings of its own or not.
+    if out.len() == 1 && out[0].settings.is_empty() {
+        return Vec::new();
+    }
+    out
+}
+
+/// Every pack's settings, under Emulators in Settings.
+fn register_pack_settings(cx: &mut App, list: &[Arc<Pack>]) {
+    for (order, p) in list.iter().enumerate() {
+        // Settings Studio registers itself stay as they are.
+        let known: Vec<&'static str> = cx
+            .try_global::<configuration::Configuration>()
+            .map(|c| {
+                c.sections
+                    .iter()
+                    .flat_map(|s| s.settings.iter().map(|s| s.key))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let registered = |key: &str| known.contains(&key);
+        for section in pack_sections(&p.id, &p.name, &p.manifest, 30 + order as i32, &registered) {
+            configuration::register(cx, section);
+        }
+    }
+}
 pub fn activate(cx: &mut App) {
     let list = installed();
     register_pack_settings(cx, &list);
     configuration::register(
         cx,
         Section {
-            id: "packs",
-            title: "Console Packs",
-            order: 16,
+            id: EMULATORS_SECTION,
+            title: "Emulators",
+            order: 14,
+            settings: Vec::new(),
+            parent: None,
+        },
+    );
+    // The packs' own settings are the emulators' general ones.
+    configuration::register(
+        cx,
+        Section {
+            id: "console",
+            title: "General Settings",
+            order: 0,
+            parent: Some(EMULATORS_SECTION),
             settings: vec![
-                Setting::new(DISABLED, Kind::Json, json!([]), "Console packs turned off, by id: their consoles, emulators and launch configurations are left out.").order(1),
-                Setting::new(EMULATOR_PATHS, Kind::Json, json!({}), "Where each emulator is, by its id in its console pack, for emulators without a setting of their own: {\"ndsemulator\": \"F:\\\\nds\\\\nds.exe\"}.").order(2),
+                Setting::new(DISABLED, Kind::Json, json!([]), "Console packs turned off, by id: their consoles, emulators and launch configurations are left out.").order(10),
+                Setting::new(EMULATOR_PATHS, Kind::Json, json!({}), "Where each emulator is, by its id in its console pack, for emulators without a setting of their own: {\"ndsemulator\": \"F:\\\\nds\\\\nds.exe\"}.").order(11),
             ],
         },
     );
@@ -1117,6 +1198,62 @@ pub fn activate(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ps2_pack_brings_its_settings_and_its_online_section() {
+        let manifest: Value =
+            serde_json::from_str(include_str!("../../../packs/ps2/console.json")).unwrap();
+        let sections = pack_sections("ps2", "PlayStation 2", &manifest, 30, &|_| false);
+        let shape: Vec<(&str, &str, Option<&str>)> =
+            sections.iter().map(|s| (s.id, s.title, s.parent)).collect();
+        assert_eq!(
+            shape,
+            [
+                ("pack.ps2", "PlayStation 2", Some(EMULATORS_SECTION)),
+                ("pack.ps2.online", "Online", Some("pack.ps2")),
+            ]
+        );
+        let find = |key: &str| {
+            sections
+                .iter()
+                .flat_map(|s| &s.settings)
+                .find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("{key}"))
+                .clone()
+        };
+        assert_eq!(sections[0].settings.len(), 12);
+        assert_eq!(sections[1].settings.len(), 27);
+        assert!(find("ps2Emulator.path").common);
+        assert!(matches!(find("ps2Emulator.renderer").kind, Kind::Enum(ref v) if v.len() == 3));
+        assert_eq!(
+            find("ps2Online.debugApiPort").kind,
+            Kind::Number {
+                min: Some(1.),
+                max: Some(65535.),
+                integer: true
+            }
+        );
+        // The retail rooms and games are the defaults, from the pack.
+        assert_eq!(
+            find("ps2Online.briefingRooms")
+                .default
+                .as_array()
+                .map(Vec::len),
+            Some(11)
+        );
+        assert_eq!(
+            find("ps2Online.defaultGames")
+                .default
+                .as_array()
+                .map(Vec::len),
+            Some(27)
+        );
+        // Keys already registered are left to their owner.
+        let without = pack_sections("ps2", "PlayStation 2", &manifest, 30, &|k| {
+            k == "ps2Emulator.path"
+        });
+        assert_eq!(without[0].settings.len(), 11);
+    }
 
     #[test]
     fn reads_the_repository_packs() {

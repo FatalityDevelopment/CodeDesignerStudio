@@ -2,6 +2,7 @@
 // step, the Run side bar with what the target is, a status bar item, and the game view. Console-neutral: the
 // target describes itself over the Console Debug Protocol.
 
+import { PACKS_SETTINGS_SECTION } from '../packs/manifest';
 import { CODE_PORTER, renderCodePorter, showCodePorter } from './codePorter';
 import { renderSnapshotManager, showSnapshotManager, SNAPSHOT_MANAGER } from './snapshotManager';
 import { codeViewOf } from './regionCode';
@@ -192,7 +193,7 @@ function formatSize(n: number): string {
 
 export function activateConsole(): void {
   registerConfiguration({
-    id: 'console', title: 'Emulators', order: 14, properties: {
+    id: 'console', title: 'General Settings', order: 0, parent: PACKS_SETTINGS_SECTION, properties: {
       'console.launchConfigurations': {
         type: 'array', default: [], order: 1,
         description: 'How emulators are started, as VS Code\'s launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${configFlag:<setting>:<flag>} (the flag when a checkbox setting is on), ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it. Until you set your own, the console packs\' launch configurations are used.',

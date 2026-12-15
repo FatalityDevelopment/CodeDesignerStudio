@@ -338,6 +338,7 @@ pub fn activate(cx: &mut App) {
     configuration::register(
         cx,
         Section {
+            parent: None,
             id: "codeColors",
             title: "Code Colors",
             order: 15,

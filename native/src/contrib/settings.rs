@@ -2,7 +2,10 @@
 //! Settings editor (search, table of contents, a control per setting), Open User Settings (JSON), and applying
 //! the settings this workbench honours.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
@@ -57,6 +60,7 @@ fn register_core_settings(cx: &mut App) {
     configuration::register(
         cx,
         Section {
+            parent: None,
             id: "editor",
             title: "Text Editor",
             order: 10,
@@ -116,6 +120,7 @@ fn register_core_settings(cx: &mut App) {
     configuration::register(
         cx,
         Section {
+            parent: None,
             id: "workbench",
             title: "Workbench",
             order: 20,
@@ -142,6 +147,7 @@ fn register_core_settings(cx: &mut App) {
     configuration::register(
         cx,
         Section {
+            parent: None,
             id: "files",
             title: "Files",
             order: 30,
@@ -159,6 +165,7 @@ fn register_core_settings(cx: &mut App) {
     configuration::register(
         cx,
         Section {
+            parent: None,
             id: "terminal",
             title: "Terminal",
             order: 40,
@@ -238,8 +245,10 @@ fn checkbox(
 
 pub struct SettingsEditor {
     search: Entity<InputState>,
-    /// The table of contents entry shown; None is every section.
+    /// The table of contents entry shown (with the sections under it); None is every section.
     section: Option<&'static str>,
+    /// Table of contents entries folded to hide the sections under them.
+    collapsed: HashSet<&'static str>,
     inputs: HashMap<&'static str, (Entity<InputState>, Subscription)>,
     _search_subscription: Subscription,
 }
@@ -251,6 +260,7 @@ impl SettingsEditor {
         Self {
             search,
             section: None,
+            collapsed: HashSet::new(),
             inputs: HashMap::new(),
             _search_subscription: sub,
         }
@@ -482,15 +492,38 @@ impl SettingsEditor {
     }
 }
 
+/// A table of contents entry: a section, where it sits, and its heading.
+struct TocRow {
+    id: &'static str,
+    title: &'static str,
+    settings: Vec<Setting>,
+    depth: usize,
+    heading: String,
+}
+
 impl Render for SettingsEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().to_lowercase();
-        let sections: Vec<(&'static str, &'static str, Vec<Setting>)> = cx
+        // The sections in table of contents order: id, title, settings, depth, and the path to it ("Emulators ›
+        // PlayStation 2 › Online") for its heading.
+        let rows: Vec<TocRow> = cx
             .try_global::<Configuration>()
             .map(|c| {
-                c.sections
-                    .iter()
-                    .map(|s| (s.id, s.title, s.settings.clone()))
+                let mut path: Vec<&'static str> = Vec::new();
+                configuration::section_tree(&c.sections)
+                    .into_iter()
+                    .map(|(i, depth)| {
+                        let s = &c.sections[i];
+                        path.truncate(depth);
+                        path.push(s.title);
+                        TocRow {
+                            id: s.id,
+                            title: s.title,
+                            settings: s.settings.clone(),
+                            depth,
+                            heading: path.join(" › "),
+                        }
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -504,34 +537,47 @@ impl Render for SettingsEditor {
                 || s.title().to_lowercase().contains(&query)
                 || s.description.to_lowercase().contains(&query)
         };
+        let section_list = |row: &TocRow| {
+            let mut list: Vec<Setting> = row
+                .settings
+                .iter()
+                .filter(|s| matches(s))
+                .cloned()
+                .collect();
+            list.sort_by_key(|s| s.order);
+            list
+        };
         let mut shown: Vec<(String, Vec<Setting>)> = Vec::new();
         match self.section {
             Some("commonlyUsed") => {
-                let common: Vec<Setting> = sections
+                let common: Vec<Setting> = rows
                     .iter()
-                    .flat_map(|s| s.2.iter())
+                    .flat_map(|r| r.settings.iter())
                     .filter(|s| s.common && matches(s))
                     .cloned()
                     .collect();
                 shown.push(("Commonly Used".into(), common));
             }
+            // A section and every section under it.
             Some(id) => {
-                for (sid, title, settings) in &sections {
-                    if *sid == id {
-                        let mut list: Vec<Setting> =
-                            settings.iter().filter(|s| matches(s)).cloned().collect();
-                        list.sort_by_key(|s| s.order);
-                        shown.push(((*title).into(), list));
+                if let Some(at) = rows.iter().position(|r| r.id == id) {
+                    let depth = rows[at].depth;
+                    for (k, row) in rows[at..].iter().enumerate() {
+                        if k > 0 && row.depth <= depth {
+                            break;
+                        }
+                        let list = section_list(row);
+                        if !list.is_empty() {
+                            shown.push((row.heading.clone(), list));
+                        }
                     }
                 }
             }
             None => {
-                for (_, title, settings) in &sections {
-                    let mut list: Vec<Setting> =
-                        settings.iter().filter(|s| matches(s)).cloned().collect();
-                    list.sort_by_key(|s| s.order);
+                for row in &rows {
+                    let list = section_list(row);
                     if !list.is_empty() {
-                        shown.push(((*title).into(), list));
+                        shown.push((row.heading.clone(), list));
                     }
                 }
             }
@@ -541,13 +587,42 @@ impl Render for SettingsEditor {
         let toc_entry = |id: Option<&'static str>,
                          title: &'static str,
                          selected: bool,
+                         depth: usize,
+                         fold: Option<bool>,
                          cx: &mut Context<Self>| {
             parts::list_row(
                 SharedString::from(format!("toc-{}", id.unwrap_or("all"))),
                 selected,
                 false,
             )
-            .pl(px(16.))
+            .pl(px(4. + 14. * depth as f32))
+            .gap(px(2.))
+            // A section with sections under it folds; the others line up with it.
+            .child(match (fold, id) {
+                (Some(folded), Some(id)) => div()
+                    .id(SharedString::from(format!("toc-fold-{id}")))
+                    .flex_none()
+                    .child(
+                        crate::base::icons::icon(
+                            if folded {
+                                icons::CHEVRON_RIGHT
+                            } else {
+                                icons::CHEVRON_DOWN
+                            },
+                            px(16.),
+                        )
+                        .text_color(theme::foreground()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if !this.collapsed.remove(id) {
+                            this.collapsed.insert(id);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                _ => div().w(px(16.)).flex_none().into_any_element(),
+            })
             .child(title)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.section = id;
@@ -555,18 +630,39 @@ impl Render for SettingsEditor {
             }))
         };
         let mut toc = vec![
-            toc_entry(None, "All Settings", self.section.is_none(), cx),
+            toc_entry(None, "All Settings", self.section.is_none(), 0, None, cx),
             toc_entry(
                 Some("commonlyUsed"),
                 "Commonly Used",
                 self.section == Some("commonlyUsed"),
+                0,
+                None,
                 cx,
             ),
         ];
-        for (id, title, _) in &sections {
-            toc.push(toc_entry(Some(id), title, self.section == Some(*id), cx));
+        // Sections under a folded one are left out.
+        let mut hidden_below: Option<usize> = None;
+        for (k, row) in rows.iter().enumerate() {
+            if let Some(d) = hidden_below {
+                if row.depth > d {
+                    continue;
+                }
+                hidden_below = None;
+            }
+            let has_children = rows.get(k + 1).is_some_and(|next| next.depth > row.depth);
+            let folded = self.collapsed.contains(row.id);
+            if has_children && folded {
+                hidden_below = Some(row.depth);
+            }
+            toc.push(toc_entry(
+                Some(row.id),
+                row.title,
+                self.section == Some(row.id),
+                row.depth,
+                has_children.then_some(folded),
+                cx,
+            ));
         }
-
         let mut list = div().flex().flex_col();
         for (title, settings) in shown {
             list = list.child(

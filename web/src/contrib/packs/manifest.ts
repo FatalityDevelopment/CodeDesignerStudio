@@ -34,7 +34,15 @@ export interface PackManifest {
   main?: string;
   contributes?: {
     /** Settings, under the pack's name in Settings. */
-    configuration?: { title?: string; properties: Record<string, SettingSchema> };
+    /**
+     * The pack's settings, under its name in Settings › Emulators; `sections` are sections under that one (the PS2's
+     * Online), each `pack.<id>.<section id>`.
+     */
+    configuration?: {
+      title?: string;
+      properties: Record<string, SettingSchema>;
+      sections?: Array<{ id: string; title?: string; order?: number; properties: Record<string, SettingSchema> }>;
+    };
     launchConfigurations?: ContributedLaunch[];
     /**
      * Files the pack's script opens in its own editor ({pattern: "*.ps2", editor: "ps2.memoryCard"}). Declared here so
@@ -115,6 +123,14 @@ export function configurationFromManifest(m: PackManifest, order: number): Confi
     id: packSettingsSection(m.id), title: m.contributes?.configuration?.title ?? m.name, order, parent: PACKS_SETTINGS_SECTION, properties,
     ...(m.description ? { description: m.description } : {}),
   };
+}
+
+/** The sections a pack puts under its own in Settings (its configuration's `sections`). */
+export function configurationSectionsFromManifest(m: PackManifest): ConfigurationNode[] {
+  return (m.contributes?.configuration?.sections ?? []).map((s, i) => ({
+    id: `${packSettingsSection(m.id)}.${s.id}`, title: s.title ?? s.id, order: s.order ?? i,
+    parent: packSettingsSection(m.id), properties: s.properties,
+  }));
 }
 
 /** Whether an event ("onConsole:ps2", "onOpenFile:C:\\games\\mario.z64") wakes a pack with these events. */
