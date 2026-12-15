@@ -24,7 +24,6 @@ mod launch;
 mod map_views;
 mod memory;
 mod memory_diff;
-mod placeholder_panes;
 mod run_info;
 mod scanner;
 mod setup;
@@ -1008,7 +1007,6 @@ pub fn activate(cx: &mut App) {
         .action("console.addBreakpoint", icons::ADD, "Add Breakpoint…"),
     );
     map_views::activate(cx);
-    placeholder_panes::activate(cx);
 
     let connected = |cx: &App| target::is_connected(cx);
     let paused = |cx: &App| target::is_paused(cx);

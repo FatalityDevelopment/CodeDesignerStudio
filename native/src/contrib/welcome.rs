@@ -39,28 +39,28 @@ struct Welcome {
 /// What Code Designer Studio does, a line each: (title, what it means).
 const FEATURES: [(&str, &str); 6] = [
     (
-        "Debug PS2 games live",
-        "Start Ps2Emulator or attach to it, then pause, step, set breakpoints and watchpoints, and read the registers of every CPU.",
+        "Debug games live",
+        "Launch a game in its emulator or attach to one that's running, then pause, step and break on any CPU.",
     ),
     (
-        "Disassembly and memory",
-        "Follow the code as it runs, browse every memory region and hardware register, label what you find and keep it per game.",
+        "See inside the machine",
+        "Follow the code as it runs, browse every memory region and hardware register, and label what you find.",
     ),
     (
         "Make codes",
-        "Find where a game keeps its controller input, and build Joker activators with the virtual controller.",
+        "Hunt values with the scanner, compare snapshots, write cheats in Code Designer Script and build Joker activators.",
     ),
     (
         "Play while you work",
-        "The game's picture, its controllers and memory cards, box art, and the private online servers, all in one window.",
+        "The game's picture, its controllers and memory cards, box art and private online servers, all in one window.",
     ),
     (
-        "Claude at your side",
-        "Ask Claude about the code in front of you. It can read the screen and drive the emulator and debugger for you.",
+        "AI assistance built in",
+        "Ask Claude about the code in front of you, or let it read the screen and drive the emulator and debugger for you.",
     ),
     (
-        "A familiar editor",
-        "A VS Code-style workbench with its keys: files, a hex editor, a terminal and settings.",
+        "A pack for every console",
+        "PS2, DS, Xbox and more: each console is a pack you install, with its emulators, settings and launch setups.",
     ),
 ];
 
@@ -149,9 +149,9 @@ impl Render for Welcome {
                                 .line_height(relative(1.5))
                                 .text_color(theme::description_foreground())
                                 .child(
-                                    "A workbench for hacking and debugging PlayStation 2 games: run them in \
-                                     Ps2Emulator, step through their code, explore their memory and make codes, \
-                                     with Claude to help.",
+                                    "Debugging and hacking tools for retro console emulators, all in one workbench and with AI \
+                                     assistance. Launch a game, step through its code, dig through its memory and \
+                                     build codes.",
                                 ),
                         ),
                 )

@@ -33,7 +33,6 @@ use serde_json::Value;
 use super::{
     cdp::{self, Cdp, pb},
     input_map::{self, Bindings, PadState, Pads},
-    launch::PS2_PACK,
     target,
 };
 use crate::{
@@ -116,14 +115,6 @@ impl Art {
     }
 }
 
-/// The pack's pictures, by the path the pack names them with.
-fn art_bytes(path: &str) -> Option<&'static [u8]> {
-    match path {
-        "art/dualshock2.webp" => Some(include_bytes!("../../../../packs/ps2/art/dualshock2.webp")),
-        _ => None,
-    }
-}
-
 fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let mut rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 {
@@ -135,8 +126,7 @@ fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 }
 
 /// What the pack says about a device's picture (without the image).
-fn art_entry(device: &str) -> Option<Value> {
-    let pack: Value = serde_json::from_str(PS2_PACK).ok()?;
+fn art_entry(pack: &Value, device: &str) -> Option<Value> {
     let list = pack["contributes"]["controllers"].as_array()?;
     list.iter()
         .find(|a| a["device"] == device)
@@ -144,13 +134,14 @@ fn art_entry(device: &str) -> Option<Value> {
         .cloned()
 }
 
+/// A device's picture from its console's installed pack.
 pub(super) fn art_for(system: &str, device: &str) -> Option<Art> {
-    let pack: Value = serde_json::from_str(PS2_PACK).ok()?;
-    if pack["console"]["id"].as_str() != Some(system) {
-        return None;
-    }
-    let entry = art_entry(device)?;
-    let image = decode(art_bytes(entry["image"].as_str()?)?)?;
+    let pack = crate::contrib::packs::for_console(system)?;
+    let entry = art_entry(&pack.manifest, device)?;
+    let image = decode(&crate::contrib::packs::read_file(
+        &pack,
+        entry["image"].as_str()?,
+    )?)?;
     let f = |v: &Value| v.as_f64().map(|n| n as f32);
     let mut buttons: Vec<(String, f32, f32)> = entry["buttons"]
         .as_object()?
@@ -1563,8 +1554,12 @@ mod tests {
 
     #[test]
     fn reads_the_packs_controller_picture() {
-        let entry = art_entry("dualshock2").expect("the PS2 pack has a DualShock 2 picture");
-        assert!(art_bytes(entry["image"].as_str().unwrap()).is_some());
+        let pack = crate::contrib::packs::for_console("ps2").expect("the PS2 pack");
+        let entry = art_entry(&pack.manifest, "dualshock2")
+            .expect("the PS2 pack has a DualShock 2 picture");
+        assert!(
+            crate::contrib::packs::read_file(&pack, entry["image"].as_str().unwrap()).is_some()
+        );
         let art = art_for("ps2", "dualshock2").expect("decodes");
         assert!(art.buttons.iter().any(|(id, _, _)| id == "cross"));
         assert_eq!(art.sticks.len(), 2);

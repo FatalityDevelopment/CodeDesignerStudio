@@ -16,9 +16,6 @@ pub struct LaunchConfig {
     pub cwd: Option<String>,
 }
 
-/// The PS2 pack (`packs/ps2/console.json`), whose launch configurations apply until the user writes their own.
-pub(super) const PS2_PACK: &str = include_str!("../../../../packs/ps2/console.json");
-
 fn parse(list: &Value) -> Vec<LaunchConfig> {
     list.as_array()
         .map(|items| {
@@ -48,12 +45,18 @@ fn parse(list: &Value) -> Vec<LaunchConfig> {
 /// The emulators' MCP servers (the pack's `mcp`): name, command, arguments and what it is for, for each emulator
 /// whose path is set. It attaches to the emulator Studio is connected to, else to the address its setting names.
 pub fn emulator_mcp_servers(cx: &App) -> Vec<(String, String, Vec<String>, String)> {
-    let pack: Value = serde_json::from_str(PS2_PACK).unwrap_or_default();
     let connected = super::target::console(cx)
         .filter(|c| c.state == super::target::State::Connected)
         .and_then(|c| Some((c.address.clone()?, c.hello.as_ref()?.emulator_name.clone())));
     let mut out = Vec::new();
-    for e in pack["emulators"].as_array().into_iter().flatten() {
+    let packs = crate::contrib::packs::active(cx);
+    for e in packs.iter().flat_map(|p| {
+        p.manifest["emulators"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }) {
+        let e = &e;
         let (Some(id), Some(mcp), Some(setting)) =
             (e["id"].as_str(), e.get("mcp"), e["pathSetting"].as_str())
         else {
@@ -99,8 +102,10 @@ pub fn configurations(cx: &App) -> Vec<LaunchConfig> {
     if configuration::is_modified(cx, "console.launchConfigurations") {
         return parse(&configuration::get(cx, "console.launchConfigurations"));
     }
-    let pack: Value = serde_json::from_str(PS2_PACK).unwrap_or_default();
-    parse(&pack["contributes"]["launchConfigurations"])
+    // Every enabled console pack's, `${emulator:<id>}` filled with that emulator's path.
+    parse(&Value::Array(crate::contrib::packs::launch_configurations(
+        cx,
+    )))
 }
 
 /// A setting as launch text: strings as they are, numbers and booleans written out, unset as empty.
@@ -394,8 +399,8 @@ mod tests {
 
     #[test]
     fn reads_the_ps2_packs_configurations() {
-        let pack: Value = serde_json::from_str(PS2_PACK).unwrap();
-        let configs = parse(&pack["contributes"]["launchConfigurations"]);
+        let pack = crate::contrib::packs::for_console("ps2").unwrap();
+        let configs = parse(&pack.manifest["contributes"]["launchConfigurations"]);
         assert!(configs.len() >= 2);
         assert!(
             configs
