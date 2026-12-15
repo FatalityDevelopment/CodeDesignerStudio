@@ -105,7 +105,10 @@ fn register_bytes(register: &pb::IoRegister) -> u64 {
 }
 
 /// The device register holding `address`, and the region that lists it.
-fn register_at(regions: &[pb::Region], address: u64) -> Option<(&pb::IoRegister, &pb::Region)> {
+pub(super) fn register_at(
+    regions: &[pb::Region],
+    address: u64,
+) -> Option<(&pb::IoRegister, &pb::Region)> {
     for region in regions {
         if address < region.start || address >= region.start + region.length {
             continue;

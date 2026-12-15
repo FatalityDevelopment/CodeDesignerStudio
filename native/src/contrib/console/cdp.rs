@@ -83,6 +83,7 @@ clients! {
     cheats_client => CheatsClient,
     state_client => StateClient,
     search_client => SearchClient,
+    trace_client => TraceClient,
 }
 
 impl Cdp {

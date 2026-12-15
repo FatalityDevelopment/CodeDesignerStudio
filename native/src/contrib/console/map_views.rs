@@ -94,12 +94,21 @@ fn row(
     count: Option<String>,
     address: Option<String>,
     tip: String,
-    show: (String, u64),
+    show: (String, u64, u64),
     cx: &App,
 ) -> AnyElement {
     let open = is_open(cx, key);
-    let (space, at) = show;
+    let (space, at, length) = show;
     let menu_show = (space.clone(), at);
+    // A block or register on a traced bus: Trace Accesses records the instructions that touch it.
+    let trace = (length > 0 && super::access_trace::can_trace(cx, &space)).then(|| {
+        super::access_trace::TraceRange {
+            space: space.clone(),
+            address: at,
+            length,
+            name: format!("{name} ({space} {at:08X}+{length})"),
+        }
+    });
     parts::list_row(SharedString::from(format!("map-{key}")), false, false)
         .pl(px(8. + depth as f32 * 12.))
         .gap(px(4.))
@@ -143,10 +152,16 @@ fn row(
         .on_click(move |_, window, cx| memory::show(space.clone(), at, window, cx))
         .context_menu(move |menu, _, _| {
             let (space, at) = menu_show.clone();
-            menu.item(
+            let menu = menu.item(
                 PopupMenuItem::new("Show in Memory")
                     .on_click(move |_, window, cx| memory::show(space.clone(), at, window, cx)),
-            )
+            );
+            match trace.clone() {
+                Some(range) => menu.item(PopupMenuItem::new("Trace Accesses").on_click(
+                    move |_, window, cx| super::access_trace::trace(range.clone(), window, cx),
+                )),
+                None => menu,
+            }
         })
         .into_any_element()
 }
@@ -192,7 +207,7 @@ fn region_rows(
         (registers > 0).then(|| registers.to_string()),
         Some(format!("{:0digits$x}", region.start)),
         tip,
-        (space.to_owned(), region.start),
+        (space.to_owned(), region.start, region.length),
         cx,
     ));
     if !is_open(cx, &key) {
@@ -234,7 +249,11 @@ fn region_rows(
             None,
             Some(format!("{:0digits$x}", register.address)),
             tip,
-            (space.to_owned(), register.address),
+            (
+                space.to_owned(),
+                register.address,
+                u64::from(register.bits.div_ceil(8)).max(1),
+            ),
             cx,
         ));
     }
@@ -271,7 +290,7 @@ fn render_memory_map(_: &mut Window, cx: &mut App) -> AnyElement {
             None,
             None,
             tip,
-            (space.id.clone(), space.base),
+            (space.id.clone(), space.base, 0),
             cx,
         ));
         if is_open(cx, &key) {
