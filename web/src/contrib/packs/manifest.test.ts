@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import ps2Pack from '../../../../packs/ps2/console.json';
 import {
-  activationEvents, configurationFromManifest, consoleFromManifest, globMatches, matchesActivation, type PackManifest,
+  activationEvents, configurationFromManifest, configurationSectionsFromManifest, consoleFromManifest, globMatches, matchesActivation, type PackManifest,
 } from './manifest';
 
 const ps2 = ps2Pack as unknown as PackManifest;
@@ -37,11 +37,17 @@ describe('console packs', () => {
     expect(globMatches('a+b(1).[x]', 'a+b(1).[x]')).toBe(true);
   });
 
-  it('put their settings in a section of their own, under Consoles', () => {
+  it('put their settings in a section of their own, under Emulators', () => {
     const plain = configurationFromManifest(ps2, 30);
     expect(plain).toMatchObject({ id: 'pack.ps2', title: 'PlayStation 2', order: 30, parent: 'packs' });
-    // PX86's path is an entry of console.emulatorPaths; Ps2Emulator's is ps2Emulator.path, shown in its own section.
-    expect(Object.keys(plain.properties)).toEqual(['console.emulatorPaths.px86']);
+    // PX86's path is an entry of console.emulatorPaths; Ps2Emulator's is ps2Emulator.path, one of the pack's own.
+    expect(Object.keys(plain.properties)).toEqual(['console.emulatorPaths.px86', ...Object.keys(ps2.contributes!.configuration!.properties)]);
+    expect(plain.properties['ps2Emulator.path']).toMatchObject({ type: 'string', common: true });
+    // The pack's Online settings are a section under its own.
+    const sections = configurationSectionsFromManifest(ps2);
+    expect(sections.map(s => [s.id, s.title, s.parent])).toEqual([['pack.ps2.online', 'Online', 'pack.ps2']]);
+    expect(sections[0].properties['ps2Online.debugApiPort']).toMatchObject({ type: 'integer', minimum: 1, maximum: 65535 });
+    expect((sections[0].properties['ps2Online.briefingRooms'].default as unknown[]).length).toBe(11);
     expect(plain.properties['console.emulatorPaths.px86']).toMatchObject({ title: 'PX86 Path', path: 'file', storedIn: { setting: 'console.emulatorPaths', key: 'px86' } });
     const node = configurationFromManifest({
       ...ps2, contributes: { configuration: { properties: { 'ps2.x': { type: 'boolean', default: false, description: 'x' } } } },

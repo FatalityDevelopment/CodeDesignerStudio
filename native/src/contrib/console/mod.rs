@@ -67,8 +67,9 @@ fn register_settings(cx: &mut App) {
         cx,
         Section {
             id: "console",
-            title: "Emulators",
-            order: 14,
+            title: "General Settings",
+            order: 0,
+            parent: Some(crate::contrib::packs::EMULATORS_SECTION),
             settings: vec![Setting::new(
                 "console.launchConfigurations",
                 Kind::Json,
@@ -107,39 +108,6 @@ fn register_settings(cx: &mut App) {
                 "When a breakpoint, watchpoint, exception or Run to Cursor stops the emulator, bring Disassembly forward at the program counter of the CPU that stopped, following it.",
             )
             .order(5)],
-        },
-    );
-    let s = |key, kind, default, description| Setting::new(key, kind, default, description);
-    configuration::register(
-        cx,
-        Section {
-            id: "ps2Emulator",
-            title: "Ps2Emulator",
-            order: 15,
-            settings: vec![
-                s("ps2Emulator.path", Kind::String, json!(""), "Path to Ps2Emulator (ps2.exe).").order(1).common(),
-                s("ps2Emulator.debugServer", Kind::String, json!("127.0.0.1:28100"), "Address of Ps2Emulator's debug server (ps2 … --debug-server).").order(2),
-                s("ps2Emulator.bios", Kind::String, json!(""), "The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer Studio: use your own dump.").order(3).common(),
-                s("ps2Emulator.nvram", Kind::String, json!(""), "The NVRAM file beside the BIOS (scphNNNNN.nvm). Empty: Ps2Emulator uses its own.").order(4),
-                s("ps2Emulator.memoryCard1", Kind::String, json!(""), "The memory card in slot 1 when Studio starts Ps2Emulator (--memcard): a card image (.ps2) or a folder of saves. Created blank if missing; saved when the emulator stops. Empty: the slot starts empty.").order(5).common(),
-                s("ps2Emulator.memoryCard2", Kind::String, json!(""), "The memory card in slot 2 (--memcard2): a card image or a folder of saves, as for slot 1.").order(6),
-                s("ps2Emulator.fastBoot", Kind::Boolean, json!(true), "Skip the BIOS logo and browser when Studio starts a game disc (--fast-boot). Off: the full BIOS boot, as on a console.").order(7).common(),
-                s(
-                    "ps2Emulator.renderer",
-                    Kind::Enum(vec![
-                        ("auto", Some("Automatic: the GPU renderer when a Vulkan device can run it, else the software renderer.")),
-                        ("gpu", Some("The GPU renderer (Vulkan compute), falling back to the software renderer without a usable device.")),
-                        ("cpu", Some("The software renderer on the CPU: slower, but the reference.")),
-                    ]),
-                    json!("auto"),
-                    "How Ps2Emulator draws the PS2's graphics (--renderer). Takes effect at the next start.",
-                )
-                .order(8),
-                s("ps2Emulator.gpu", Kind::String, json!(""), "The graphics card the GPU renderer uses (--gpu): part of its name, e.g. Radeon, GeForce or Intel. Empty: automatic. Takes effect at the next start.").order(9),
-                s("ps2Emulator.network", Kind::Boolean, json!(false), "Plug in the network adapter (DEV9) when Studio starts Ps2Emulator (--network). Takes effect at the next start.").order(10).common(),
-                s("ps2Emulator.online", Kind::Boolean, json!(false), "Run the private online servers inside Ps2Emulator when Studio starts it (--online). Takes effect at the next start.").order(11).common(),
-                s("ps2Emulator.hdd", Kind::String, json!(""), "A hard disk image for the network adapter's hard disk (--hdd). Empty: no hard disk.").order(12).common(),
-            ],
         },
     );
 }

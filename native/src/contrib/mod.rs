@@ -6,7 +6,6 @@ pub mod console;
 pub mod explorer;
 pub mod files;
 pub mod hex;
-pub mod online;
 pub mod output;
 pub mod packs;
 pub mod settings;
@@ -28,7 +27,6 @@ pub fn activate_contributions(cx: &mut App) {
     terminal::activate(cx);
     packs::activate(cx);
     console::activate(cx);
-    online::activate(cx);
     welcome::activate(cx);
     chat::activate(cx);
     // After every container is registered.

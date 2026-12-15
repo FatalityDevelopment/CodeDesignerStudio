@@ -106,8 +106,44 @@ impl Setting {
 pub struct Section {
     pub id: &'static str,
     pub title: &'static str,
+    /// Among the sections beside it (under the same parent).
     pub order: i32,
     pub settings: Vec<Setting>,
+    /// The section it sits under in the Settings editor's table of contents (a console's pack, for the console's
+    /// settings), as the web build's `parent`. A parent that is not registered puts it at the top.
+    pub parent: Option<&'static str>,
+}
+
+/// The sections as the table of contents shows them: each under its parent, in order, with its depth. As the web
+/// build's `sectionTree`.
+pub fn section_tree(sections: &[Section]) -> Vec<(usize, usize)> {
+    let parent_of = |s: &Section| s.parent.filter(|p| sections.iter().any(|o| o.id == *p));
+    let mut out = Vec::new();
+    fn walk(
+        sections: &[Section],
+        parent_of: &dyn Fn(&Section) -> Option<&'static str>,
+        parent: Option<&str>,
+        depth: usize,
+        seen: &mut Vec<&'static str>,
+        out: &mut Vec<(usize, usize)>,
+    ) {
+        let mut children: Vec<usize> = (0..sections.len())
+            .filter(|&i| parent_of(&sections[i]) == parent)
+            .collect();
+        children.sort_by_key(|&i| sections[i].order);
+        for i in children {
+            let id = sections[i].id;
+            if seen.contains(&id) {
+                continue;
+            }
+            out.push((i, depth));
+            seen.push(id);
+            walk(sections, parent_of, Some(id), depth + 1, seen, out);
+            seen.pop();
+        }
+    }
+    walk(sections, &parent_of, None, 0, &mut Vec::new(), &mut out);
+    out
 }
 
 #[derive(Default)]
@@ -126,8 +162,20 @@ pub fn settings_path() -> PathBuf {
     base.join("CodeDesignerStudio").join("settings.json")
 }
 
+/// Adds a section. One with an id already registered adds its settings to that section (the packs' general
+/// settings join the emulators' General Settings); its title and parent fill in what that one left out.
 pub fn register(cx: &mut App, section: Section) {
     let c = cx.default_global::<Configuration>();
+    if let Some(existing) = c.sections.iter_mut().find(|s| s.id == section.id) {
+        existing.settings.extend(section.settings);
+        if existing.title.is_empty() {
+            existing.title = section.title;
+        }
+        if existing.parent.is_none() {
+            existing.parent = section.parent;
+        }
+        return;
+    }
     c.sections.push(section);
     c.sections.sort_by_key(|s| s.order);
 }
@@ -280,6 +328,42 @@ pub fn reload(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nests_sections_under_their_parents() {
+        let section = |id, order, parent| Section {
+            id,
+            title: id,
+            order,
+            settings: Vec::new(),
+            parent,
+        };
+        let sections = [
+            section("editor", 10, None),
+            section("pack.ps2", 30, Some("packs")),
+            section("packs", 14, None),
+            section("pack.ps2.online", 1, Some("pack.ps2")),
+            section("console", 0, Some("packs")),
+            section("pack.xbox", 31, Some("packs")),
+            section("lost", 5, Some("nowhere")),
+        ];
+        let tree: Vec<(&str, usize)> = section_tree(&sections)
+            .into_iter()
+            .map(|(i, depth)| (sections[i].id, depth))
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                ("lost", 0),
+                ("editor", 0),
+                ("packs", 0),
+                ("console", 1),
+                ("pack.ps2", 1),
+                ("pack.ps2.online", 2),
+                ("pack.xbox", 1),
+            ]
+        );
+    }
 
     #[test]
     fn names_settings_as_vs_code() {

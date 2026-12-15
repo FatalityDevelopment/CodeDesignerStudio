@@ -280,7 +280,7 @@ function PackDetails({ id }: { id: string }) {
 
 export function activatePacks(): void {
   registerConfiguration({
-    id: 'packs', title: 'Consoles', order: 13, properties: {
+    id: 'packs', title: 'Emulators', order: 13, properties: {
       [DISABLED_SETTING]: {
         type: 'array', items: { type: 'string' }, default: [], order: 1,
         description: 'Console packs that are turned off (by pack id): their consoles, settings and scripts are left out. Enable and Disable in the Consoles view.',

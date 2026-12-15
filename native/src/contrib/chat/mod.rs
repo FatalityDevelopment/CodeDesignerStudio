@@ -2864,6 +2864,7 @@ fn register_settings(cx: &mut App) {
     configuration::register(
         cx,
         Section {
+            parent: None,
             id: "chat",
             title: "Chat",
             order: 45,
