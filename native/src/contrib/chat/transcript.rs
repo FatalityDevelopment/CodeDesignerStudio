@@ -24,6 +24,22 @@ pub enum Answer {
     Denied,
 }
 
+/// What a turn read and kept, beyond its input and output totals (`server/src/chat/transcript.ts`): input split into
+/// uncached, cache reads and cache writes; the context after the turn and the model's context window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TurnTokens {
+    pub uncached: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub context: Option<u64>,
+    pub context_window: Option<u64>,
+}
+
+/// A tool result's size in tokens, estimated as the web build does (a token per 4 characters).
+pub fn estimate_tokens(text: &str) -> u64 {
+    text.len().div_ceil(4) as u64
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatItem {
     User {
@@ -48,6 +64,8 @@ pub enum ChatItem {
         status: ToolStatus,
         result: Option<String>,
         parent: Option<String>,
+        /// The result's size (estimated), for Token Usage.
+        result_tokens: Option<u64>,
     },
     Permission {
         id: String,
@@ -63,6 +81,7 @@ pub enum ChatItem {
         duration_ms: Option<u64>,
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
+        tokens: TurnTokens,
     },
     Hook {
         id: String,
@@ -123,10 +142,14 @@ impl ChatItem {
                 status: s,
                 result,
                 parent,
+                result_tokens,
             } => {
                 let mut v = json!({ "kind": "tool", "id": id, "name": name, "input": input, "status": status(s), "parent": parent });
                 if let Some(r) = result {
                     v["result"] = r.clone().into();
+                }
+                if let Some(n) = result_tokens {
+                    v["resultTokens"] = (*n).into();
                 }
                 v
             }
@@ -147,9 +170,12 @@ impl ChatItem {
                 duration_ms,
                 input_tokens,
                 output_tokens,
+                tokens: t,
             } => json!({
                 "kind": "result", "id": id, "isError": is_error, "text": text, "costUsd": cost_usd,
                 "durationMs": duration_ms, "inputTokens": input_tokens, "outputTokens": output_tokens,
+                "uncachedTokens": t.uncached, "cacheReadTokens": t.cache_read, "cacheWriteTokens": t.cache_write,
+                "contextTokens": t.context, "contextWindow": t.context_window,
             }),
             ChatItem::Hook {
                 id,
@@ -200,6 +226,7 @@ impl ChatItem {
                 status: tool_status(),
                 result: s("result"),
                 parent,
+                result_tokens: v.get("resultTokens").and_then(Value::as_u64),
             },
             "permission" => ChatItem::Permission {
                 id,
@@ -219,6 +246,13 @@ impl ChatItem {
                 duration_ms: v.get("durationMs").and_then(Value::as_u64),
                 input_tokens: v.get("inputTokens").and_then(Value::as_u64),
                 output_tokens: v.get("outputTokens").and_then(Value::as_u64),
+                tokens: TurnTokens {
+                    uncached: v.get("uncachedTokens").and_then(Value::as_u64),
+                    cache_read: v.get("cacheReadTokens").and_then(Value::as_u64),
+                    cache_write: v.get("cacheWriteTokens").and_then(Value::as_u64),
+                    context: v.get("contextTokens").and_then(Value::as_u64),
+                    context_window: v.get("contextWindow").and_then(Value::as_u64),
+                },
             },
             "hook" => ChatItem::Hook {
                 id,
@@ -288,6 +322,8 @@ pub struct Transcript {
     pub mcp_servers: Vec<(String, String)>,
     current_message: HashMap<Option<String>, String>,
     streamed: HashSet<String>,
+    /// The context after the latest main-thread message (its input, cache and output), for the turn's result.
+    context_tokens: Option<u64>,
     counter: u64,
 }
 
@@ -427,6 +463,7 @@ impl Transcript {
                                     status: ToolStatus::Running,
                                     result: None,
                                     parent,
+                                    result_tokens: None,
                                 });
                             }
                             (_, Some("text_delta")) => {
@@ -461,6 +498,20 @@ impl Transcript {
                 let was_streamed = message_id
                     .as_ref()
                     .is_some_and(|id| self.streamed.contains(id));
+                if parent.is_none() && s(message, "model").as_deref() != Some("<synthetic>") {
+                    let size = tokens(
+                        message.get("usage"),
+                        &[
+                            "input_tokens",
+                            "cache_read_input_tokens",
+                            "cache_creation_input_tokens",
+                            "output_tokens",
+                        ],
+                    );
+                    if let Some(size) = size.filter(|n| *n > 0) {
+                        self.context_tokens = Some(size);
+                    }
+                }
                 let blocks = message
                     .get("content")
                     .and_then(Value::as_array)
@@ -470,11 +521,14 @@ impl Transcript {
                     match block.get("type").and_then(Value::as_str) {
                         Some("tool_use") => {
                             let Some(id) = s(block, "id") else { continue };
-                            let (status, result) = match self.get(&id) {
-                                Some(ChatItem::Tool { status, result, .. }) => {
-                                    (*status, result.clone())
-                                }
-                                _ => (ToolStatus::Running, None),
+                            let (status, result, result_tokens) = match self.get(&id) {
+                                Some(ChatItem::Tool {
+                                    status,
+                                    result,
+                                    result_tokens,
+                                    ..
+                                }) => (*status, result.clone(), *result_tokens),
+                                _ => (ToolStatus::Running, None, None),
                             };
                             self.upsert(ChatItem::Tool {
                                 id,
@@ -483,6 +537,7 @@ impl Transcript {
                                 status,
                                 result,
                                 parent: parent.clone(),
+                                result_tokens,
                             });
                         }
                         Some("text") if !was_streamed => {
@@ -544,6 +599,7 @@ impl Transcript {
                         },
                         result: Some(clip(&text)),
                         parent,
+                        result_tokens: Some(estimate_tokens(&text)),
                     });
                 }
             }
@@ -606,6 +662,19 @@ impl Transcript {
                         ],
                     ),
                     output_tokens: tokens(usage, &["output_tokens"]),
+                    tokens: TurnTokens {
+                        uncached: tokens(usage, &["input_tokens"]),
+                        cache_read: tokens(usage, &["cache_read_input_tokens"]),
+                        cache_write: tokens(usage, &["cache_creation_input_tokens"]),
+                        context: self.context_tokens,
+                        context_window: line.get("modelUsage").and_then(Value::as_object).and_then(
+                            |m| {
+                                m.values()
+                                    .filter_map(|u| u.get("contextWindow").and_then(Value::as_u64))
+                                    .max()
+                            },
+                        ),
+                    },
                 });
             }
             _ => {}
