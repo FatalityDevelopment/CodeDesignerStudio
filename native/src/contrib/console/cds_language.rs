@@ -164,6 +164,20 @@ pub fn tokens(text: &str, dialect: &Dialect) -> Vec<(Range<usize>, &'static str)
     out
 }
 
+/// The highlight names of a fenced code block (a chat reply's), when its language is Code Designer's: `cds`, a
+/// console's assembly (`mips`, `arm`, `x86`), or plain `asm`, whose console its lines tell. Colouring with these
+/// names makes the block look as the editor shows a `.cds` file. None for any other language.
+pub fn fence_tokens(lang: &str, code: &str) -> Option<Vec<(Range<usize>, &'static str)>> {
+    let console = match lang.to_ascii_lowercase().as_str() {
+        "cds" | "codedesigner" | "code-designer" | "asm" | "assembly" => script_console(code, None),
+        "mips" | "mipsasm" | "mips-asm" | "ee" | "r5900" | "iop" | "r3000" | "ps2" => "ps2",
+        "arm" | "armasm" | "arm-asm" | "arm9" | "arm7" | "thumb" | "nds" => "nds",
+        "x86" | "x86asm" | "x86-asm" | "i386" | "nasm" | "masm" | "xbox" => "xbox",
+        _ => return None,
+    };
+    Some(tokens(code, &dialect(console).unwrap_or(PS2)))
+}
+
 /// The highlighter the editor asks for styles: the text tokenised again on each change (scripts are short).
 struct CdsHighlighter {
     tokens: Vec<(Range<usize>, &'static str)>,
@@ -659,6 +673,23 @@ mod tests {
                 ("thumb", "keyword")
             ]
         );
+    }
+
+    #[test]
+    fn colours_a_chat_code_block_by_its_fence() {
+        let name_at = |tokens: &[(Range<usize>, &'static str)], at: usize| {
+            tokens.iter().find(|(r, _)| r.start == at).map(|(_, n)| *n)
+        };
+        // An ARM register is one in `arm`, not in `mips`; `#` starts an immediate there, a comment on the PS2.
+        let arm = fence_tokens("arm", "mov r0, #1").unwrap();
+        assert_eq!(name_at(&arm, 4), Some("variable"));
+        let mips = fence_tokens("MIPS", "addiu sp, sp, -16 # frame").unwrap();
+        assert_eq!(name_at(&mips, 0), Some("function"));
+        assert_eq!(name_at(&mips, 18), Some("comment"));
+        // Plain `asm` takes the console its lines tell.
+        let x86 = fence_tokens("asm", "mov eax, dword ptr [ecx]").unwrap();
+        assert_eq!(name_at(&x86, 4), Some("variable"));
+        assert!(fence_tokens("rust", "fn main() {}").is_none());
     }
 
     #[test]

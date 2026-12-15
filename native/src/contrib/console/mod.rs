@@ -794,6 +794,7 @@ pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
     });
 }
 
+pub use cds_language::fence_tokens;
 pub use launch::emulator_mcp_servers;
 
 /// Opens Disassembly on a CPU at an address (the chat's ui_open).
