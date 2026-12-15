@@ -1,8 +1,9 @@
 //! Console packs (`web/src/contrib/packs/`, `server/src/packs/`): one folder per console holding console.json (what
 //! the console is, its emulators, settings and launch configurations) and the files it names (its game list,
-//! controller pictures). Packs are not part of Studio: they are installed, each into
-//! `%APPDATA%\CodeDesignerStudio\packs\<id>` (Install from Folder copies one there), and everything a console needs
-//! is read from its pack at run time. The Consoles view lists them as VS Code's Extensions view lists extensions:
+//! controller pictures). Packs are read from disk at run time, never compiled into Studio: the repository's
+//! `packs/` folder (the checkout Studio was built from, or a `packs` folder beside the program), and the user's own
+//! in `%APPDATA%\CodeDesignerStudio\packs\<id>` (Install from Folder copies one there), which take the place of the
+//! repository's with the same id. The Consoles view lists them as VS Code's Extensions view lists extensions:
 //! where each console stands (ready, or what it needs), a page per pack with what it declares, Enable / Disable,
 //! Uninstall, and each emulator's path. A pack's script (main.js) runs in the web build; here its console.json
 //! counts.
@@ -153,10 +154,25 @@ pub fn parse(m: Value, dir: PathBuf) -> Pack {
     }
 }
 
-/// Where packs are installed. Tests read the repository's own packs.
+/// The repository's packs (`packs/` in the checkout Studio was built from, or beside the program), read from disk
+/// at run time as the web build's server reads them.
+pub fn repository_packs() -> PathBuf {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("packs")));
+    match beside.filter(|d| d.is_dir()) {
+        Some(d) => d,
+        None => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .map(|repo| repo.join("packs"))
+            .unwrap_or_default(),
+    }
+}
+
+/// Where the user's packs are installed (Install from Folder). Tests use the repository's.
 pub fn packs_dir() -> PathBuf {
     if cfg!(test) {
-        return PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../packs"));
+        return repository_packs();
     }
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
         .join("CodeDesignerStudio")
@@ -166,18 +182,23 @@ pub fn packs_dir() -> PathBuf {
 /// The installed packs, read once and again after an install or uninstall.
 static INSTALLED: Mutex<Option<Vec<Arc<Pack>>>> = Mutex::new(None);
 
+/// The repository's packs, then the user's: a user pack takes the place of the repository's with its id.
 fn load() -> Vec<Arc<Pack>> {
     let mut list: Vec<Pack> = Vec::new();
-    for e in std::fs::read_dir(packs_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
+    let user = packs_dir();
+    let mut dirs = vec![repository_packs()];
+    if user != dirs[0] {
+        dirs.push(user);
+    }
+    for e in dirs
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
     {
         let file = e.path().join("console.json");
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
         };
-        list.push(match serde_json::from_str::<Value>(&text) {
+        let pack = match serde_json::from_str::<Value>(&text) {
             Ok(m) => parse(m, e.path()),
             Err(err) => {
                 let mut p = parse(json!({}), e.path());
@@ -186,7 +207,11 @@ fn load() -> Vec<Arc<Pack>> {
                 p.problems = vec![format!("console.json does not parse: {err}")];
                 p
             }
-        });
+        };
+        match list.iter().position(|p| p.id == pack.id) {
+            Some(i) => list[i] = pack,
+            None => list.push(pack),
+        }
     }
     list.sort_by_key(|p| p.name.to_lowercase());
     list.into_iter().map(Arc::new).collect()
@@ -559,7 +584,7 @@ fn render_list(_: &mut Window, cx: &mut App) -> AnyElement {
                     .py(px(6.))
                     .line_height(relative(1.5))
                     .text_color(theme::description_foreground())
-                    .child("No console packs are installed. A pack is a folder with a console.json: install one with Install from Folder (the + above)."),
+                    .child("No console packs found: the repository's packs/ folder is missing. A pack is a folder with a console.json; install one with Install from Folder (the + above)."),
             )
             .into_any_element();
     }
@@ -678,6 +703,8 @@ impl Render for PackDetails {
         };
         let enabled = is_enabled(cx, &p.id);
         let uninstall_id = p.id.clone();
+        // Only a pack the user installed can be uninstalled; the repository's are turned off with Disable.
+        let user_pack = p.dir.starts_with(packs_dir());
         let muted = |t: String| div().text_color(theme::description_foreground()).child(t);
         let heading = |t: &'static str| {
             div()
@@ -741,16 +768,18 @@ impl Render for PackDetails {
                                         },
                                     ),
                                 )
-                                .child(button("pack-uninstall", "Uninstall", false).on_click(
-                                    move |_, _, cx| {
-                                        if let Err(e) = uninstall(&uninstall_id, cx) {
-                                            crate::platform::output::log(
-                                                cx,
-                                                format!("[error] Uninstall: {e}"),
-                                            );
-                                        }
-                                    },
-                                )),
+                                .when(user_pack, |d| {
+                                    d.child(button("pack-uninstall", "Uninstall", false).on_click(
+                                        move |_, _, cx| {
+                                            if let Err(e) = uninstall(&uninstall_id, cx) {
+                                                crate::platform::output::log(
+                                                    cx,
+                                                    format!("[error] Uninstall: {e}"),
+                                                );
+                                            }
+                                        },
+                                    ))
+                                }),
                         ),
                 ),
         );

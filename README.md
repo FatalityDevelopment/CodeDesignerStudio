@@ -194,9 +194,9 @@ debugger and its memory regions.
 - **Access Trace** (native, Run: Access Trace, or Trace Accesses on a Memory Map row): records which instructions
   load and store in chosen ranges (the emulator's Trace service), listed with the CPU, PC, function, register and
   value.
-- **Console packs** (native, the Consoles view): packs are not built into Studio. Each is installed (Install from
-  Folder copies a pack folder, such as the repository's `packs/ps2`, into `%APPDATA%\CodeDesignerStudio\packs`), and
-  its console.json gives the console's launch configurations, emulators, settings, game list, cover source and
+- **Console packs** (native, the Consoles view): packs are read from disk at run time, never compiled into Studio:
+  the repository's `packs/` folder, and packs the user installs (Install from Folder copies a pack folder into
+  `%APPDATA%\CodeDesignerStudio\packs`, taking the place of the repository's with its id). A pack's console.json gives the console's launch configurations, emulators, settings, game list, cover source and
   controller pictures at run time. The view shows where each console stands; an emulator whose set path is gone
   runs from the copy Studio finds (Studio's install of it, `Desktop\<Emulator>\bin`, or PATH). Details, Enable /
   Disable, Uninstall and Set Path on each pack.
