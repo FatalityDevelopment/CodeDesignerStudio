@@ -16,12 +16,10 @@ use std::{
 use gpui_kit::{App, AsyncApp, Global, RenderImage};
 use serde_json::{Value, json};
 
-use super::launch::PS2_PACK;
 use crate::platform::configuration;
 
 pub const ARTWORK_FOLDERS: &str = "console.artworkFolders";
 
-const GAMES: &str = include_str!("../../../../packs/ps2/knowledge/games.json");
 const MAX_BYTES: u64 = 8 << 20;
 const MISS: Duration = Duration::from_secs(24 * 3600);
 const AGENT: &str = "CodeDesignerStudio";
@@ -61,10 +59,31 @@ pub struct KnownGame {
     pub region: String,
 }
 
-fn ps2_games() -> &'static HashMap<String, KnownGame> {
-    static INDEX: OnceLock<HashMap<String, KnownGame>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let data: Value = serde_json::from_str(GAMES).unwrap_or_default();
+/// A console's game list (the file its pack's `console.gameList` names), indexed by serial, read once per console.
+fn games(system: &str) -> &'static HashMap<String, KnownGame> {
+    static LISTS: OnceLock<std::sync::Mutex<HashMap<String, &'static HashMap<String, KnownGame>>>> =
+        OnceLock::new();
+    let lists = LISTS.get_or_init(Default::default);
+    if let Some(index) = lists.lock().unwrap().get(system) {
+        return index;
+    }
+    let index: &'static HashMap<String, KnownGame> = Box::leak(Box::new(read_games(system)));
+    lists.lock().unwrap().insert(system.to_owned(), index);
+    index
+}
+
+fn read_games(system: &str) -> HashMap<String, KnownGame> {
+    {
+        let Some(pack) = crate::contrib::packs::for_console(system) else {
+            return HashMap::new();
+        };
+        let Some(bytes) = pack.manifest["console"]["gameList"]
+            .as_str()
+            .and_then(|file| crate::contrib::packs::read_file(&pack, file))
+        else {
+            return HashMap::new();
+        };
+        let data: Value = serde_json::from_slice(&bytes).unwrap_or_default();
         let fields: Vec<&str> = data["fields"]
             .as_array()
             .map(|f| f.iter().filter_map(Value::as_str).collect())
@@ -94,15 +113,15 @@ fn ps2_games() -> &'static HashMap<String, KnownGame> {
                     .collect()
             })
             .unwrap_or_default()
-    })
+    }
 }
 
-/// A game by serial from its console's list (the PS2's is the one pack here).
+/// A game by serial from its console's list, in its installed pack.
 pub fn known_game(system: &str, serial: &str) -> Option<&'static KnownGame> {
-    if system != "ps2" || serial.trim().is_empty() {
+    if system.is_empty() || serial.trim().is_empty() {
         return None;
     }
-    ps2_games().get(&normalize_serial(serial))
+    games(system).get(&normalize_serial(serial))
 }
 
 // ── Where a cover can come from ──────────────────────────────────────────────
@@ -130,14 +149,12 @@ enum Source {
 
 /// The pack's word on a console: its game database name and cover URL template.
 fn pack_console(system: &str) -> Option<(String, String)> {
-    let pack: Value = serde_json::from_str(PS2_PACK).ok()?;
-    let console = &pack["console"];
-    (console["id"].as_str() == Some(system)).then(|| {
-        (
-            console["gameDb"].as_str().unwrap_or("").to_owned(),
-            console["covers"].as_str().unwrap_or("").to_owned(),
-        )
-    })
+    let pack = crate::contrib::packs::for_console(system)?;
+    let console = &pack.manifest["console"];
+    Some((
+        console["gameDb"].as_str().unwrap_or("").to_owned(),
+        console["covers"].as_str().unwrap_or("").to_owned(),
+    ))
 }
 
 /// A cover source's URL for `serial`: {serial} is the serial, {serial:N} its first N characters.

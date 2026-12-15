@@ -194,6 +194,12 @@ debugger and its memory regions.
 - **Access Trace** (native, Run: Access Trace, or Trace Accesses on a Memory Map row): records which instructions
   load and store in chosen ranges (the emulator's Trace service), listed with the CPU, PC, function, register and
   value.
+- **Console packs** (native, the Consoles view): packs are not built into Studio. Each is installed (Install from
+  Folder copies a pack folder, such as the repository's `packs/ps2`, into `%APPDATA%\CodeDesignerStudio\packs`), and
+  its console.json gives the console's launch configurations, emulators, settings, game list, cover source and
+  controller pictures at run time. The view shows where each console stands; an emulator whose set path is gone
+  runs from the copy Studio finds (Studio's install of it, `Desktop\<Emulator>\bin`, or PATH). Details, Enable /
+  Disable, Uninstall and Set Path on each pack.
 - **Token Usage and Agents & Skills** (native, the chat's title bar): Token Usage asks Claude Code what fills the
   chat's context (its /context and /usage over the control channel) and adds up each turn and tool result; the
   context meter sits in the chat header and the status bar. Agents & Skills lists and creates agents, skills,

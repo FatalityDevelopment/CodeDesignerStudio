@@ -8,6 +8,7 @@ pub mod files;
 pub mod hex;
 pub mod online;
 pub mod output;
+pub mod packs;
 pub mod settings;
 pub mod terminal;
 pub mod welcome;
@@ -23,6 +24,7 @@ pub fn activate_contributions(cx: &mut App) {
     files::activate(cx);
     output::activate(cx);
     terminal::activate(cx);
+    packs::activate(cx);
     console::activate(cx);
     online::activate(cx);
     welcome::activate(cx);
