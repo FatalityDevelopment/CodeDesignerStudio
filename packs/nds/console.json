@@ -53,6 +53,11 @@
     }
   ],
   "contributes": {
+    "hardwareMaps": [
+      {
+        "file": "knowledge/hardware.json"
+      }
+    ],
     "cheatFormats": [
       { "id": "nds.raw", "name": "Raw" },
       { "id": "nds.ar", "name": "Action Replay DS / GameShark" },

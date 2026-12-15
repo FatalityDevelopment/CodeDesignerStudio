@@ -502,6 +502,8 @@ pub fn refresh_description(cx: &mut App) {
         "Target.Describe",
         |c| async move { c.target_client().describe(pb::DescribeRequest {}).await },
         |d, cx| {
+            // The packs' register maps fill in the I/O registers the emulator does not list.
+            let d = super::hardware_map::apply(d, cx);
             update(cx, |c| c.description = Some(d));
             refresh_registers(cx);
             refresh_modules(cx);
