@@ -92,6 +92,10 @@ pub struct Controller {
     port: Option<String>,
     mode: Mode,
     combo: Vec<String>,
+    /// The console the controller shows ("ps2", "nds"), whose combination `combo` is.
+    system: String,
+    /// Each other console's combination, kept while another is shown.
+    combos: HashMap<String, Vec<String>>,
     address: Entity<InputState>,
     high: bool,
     swap: bool,
@@ -186,6 +190,20 @@ impl Controller {
             .as_array()
             .map(|a| joker::sort_combo(a.iter().filter_map(Value::as_str)))
             .unwrap_or_default();
+        let combos: HashMap<String, Vec<String>> = saved["combos"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .map(|(k, v)| {
+                        let list = v
+                            .as_array()
+                            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>());
+                        (k.clone(), joker::sort_combo(list.unwrap_or_default()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let system = saved["system"].as_str().unwrap_or("ps2").to_owned();
         Self {
             focus: cx.focus_handle(),
             port: None,
@@ -195,6 +213,8 @@ impl Controller {
                 Mode::Play
             },
             combo,
+            system,
+            combos,
             address,
             high: saved["polarity"] == "high",
             swap: saved["swap"].as_bool().unwrap_or(false),
@@ -220,11 +240,15 @@ impl Controller {
     }
 
     fn save(&self, cx: &App) {
+        let mut combos = self.combos.clone();
+        combos.insert(self.system.clone(), self.combo.clone());
         storage::set(
             SAVED,
             json!({
                 "mode": if self.mode == Mode::Build { "build" } else { "play" },
                 "combo": self.combo,
+                "system": self.system,
+                "combos": combos,
                 "address": self.address.read(cx).value().to_string(),
                 "polarity": if self.high { "high" } else { "low" },
                 "swap": self.swap,
@@ -243,7 +267,11 @@ impl Controller {
     }
 
     /// The pad word's address in EE RAM, when one is typed.
+    /// The PS2 pad word's address, typed or found (the DS's key registers are fixed: no word to find).
     fn pad_address(&self, cx: &App) -> Option<u32> {
+        if self.system != "ps2" {
+            return None;
+        }
         let text = self.address.read(cx).value().trim().to_lowercase();
         let digits = text.strip_prefix("0x").unwrap_or(&text);
         if digits.is_empty() || digits.len() > 8 {
@@ -347,7 +375,7 @@ impl Controller {
     }
 
     fn toggle_combo(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !joker::is_pad_button(id) {
+        if !joker::is_combo_button(&self.system, id) {
             return;
         }
         let mut combo: Vec<String> = self.combo.clone();
@@ -504,7 +532,7 @@ impl Controller {
         let live = input_mix::sent(cx, &port.id);
         let pressed = joker::sort_combo(
             live.iter()
-                .filter(|(id, v)| **v > 0. && joker::is_pad_button(id))
+                .filter(|(id, v)| **v > 0. && joker::is_combo_button(&self.system, id))
                 .map(|(id, _)| id.as_str()),
         );
         if pressed.len() > best.len() {
@@ -783,7 +811,7 @@ impl Controller {
         port: &pb::InputPort,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let build = self.mode == Mode::Build;
+        let build = self.mode == Mode::Build && joker::has_joker(&self.system);
         let weak = cx.entity().downgrade();
         let ports: Vec<(String, String)> = d
             .input_ports
@@ -836,7 +864,7 @@ impl Controller {
                                 cx.notify();
                             })),
                     )
-                    .child(
+                    .when(joker::has_joker(&self.system), |d| d.child(
                         tool("controller-build", Some(icons::TOOLS), "Build Joker", build)
                             .tooltip(|w, cx| Tooltip::new("Clicks pick the Joker combination").build(w, cx))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -844,7 +872,7 @@ impl Controller {
                                 this.save(cx);
                                 cx.notify();
                             })),
-                    ),
+                    )),
             )
             .child(div().flex_1())
             .child(
@@ -896,7 +924,7 @@ impl Controller {
         pad_known: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let build = self.mode == Mode::Build;
+        let build = self.mode == Mode::Build && joker::has_joker(&self.system);
         let width = self
             .area
             .get()
@@ -1095,18 +1123,21 @@ impl Controller {
                     .child(swatch(tint(0x569cd6, 0xc0), false))
                     .child("sent to the game"),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .child(swatch(rgba((GAME_GLOW << 8) | 0xff), true))
-                    .child(if pad_known {
-                        "the game reads"
-                    } else {
-                        "the game reads (set the pad word address)"
-                    }),
-            )
+            // What the game reads is known from the PS2's pad word only.
+            .when(self.system == "ps2", |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(swatch(rgba((GAME_GLOW << 8) | 0xff), true))
+                        .child(if pad_known {
+                            "the game reads"
+                        } else {
+                            "the game reads (set the pad word address)"
+                        }),
+                )
+            })
             .when(build, |d| {
                 d.child(
                     div()
@@ -1164,15 +1195,40 @@ impl Controller {
         connected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if !joker::has_joker(&self.system) {
+            return div()
+                .id("controller-joker")
+                .w(px(330.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(12.))
+                .border_l_1()
+                .border_color(theme::widget_border())
+                .text_size(px(12.))
+                .child(section("Joker"))
+                .child(div().text_color(theme::description_foreground()).child(
+                    "Joker codes are built for the PS2 (its pad word) and the DS (its key registers). This console's \
+                     games read their controllers their own way.",
+                ))
+                .into_any_element();
+        }
+        let ps2 = self.system == "ps2";
         let enc = self.enc();
         let weak = cx.entity().downgrade();
-        let code = pad_address.map(|a| {
-            let body = joker::code_lines(&self.body.read(cx).value());
-            (
-                joker::joker_code(a, joker::pad_value(&self.combo, enc), &body, self.each),
-                body.len(),
-            )
-        });
+        let body = joker::code_lines(&self.body.read(cx).value());
+        // The DS's keys are at fixed addresses, so its code needs no pad word.
+        let code = if ps2 {
+            pad_address.map(|a| {
+                (
+                    joker::joker_code(a, joker::pad_value(&self.combo, enc), &body, self.each),
+                    body.len(),
+                )
+            })
+        } else {
+            (!self.combo.is_empty()).then(|| (joker::ds_joker_code(&self.combo, &body), body.len()))
+        };
         let polarity = Button::new("controller-polarity")
             .label(if self.high {
                 "Pressed = 1"
@@ -1294,8 +1350,8 @@ impl Controller {
                             })),
                     ),
             )
-            .child(section("Pad word"))
-            .child(
+            .when(ps2, |d| d.child(section("Pad word")))
+            .when(ps2, |d| d.child(
                 div()
                     .flex()
                     .items_center()
@@ -1311,8 +1367,8 @@ impl Controller {
                                 cx.notify();
                             })),
                     ),
-            )
-            .child(
+            ))
+            .when(ps2, |d| d.child(
                 div()
                     .flex()
                     .items_center()
@@ -1342,20 +1398,26 @@ impl Controller {
                                 .child(format!("reads {w:04X}: {}", joker::combo_label(game))),
                         )
                     }),
-            )
-            .children(candidates)
+            ))
+            .when(ps2, |d| d.children(candidates))
+            .when(!ps2, |d| {
+                d.child(div().text_color(theme::description_foreground()).child(
+                    "The DS's keys are read where the hardware keeps them (KEYINPUT, and X and Y where games copy \
+                     them), so the code needs no pad word.",
+                ))
+            })
             .when_some(self.message.clone(), |d, m| {
                 d.child(div().text_color(theme::description_foreground()).child(m))
             })
             .child(section("Codes to gate"))
             .child(Textarea::new(&self.body))
-            .child(checkbox("controller-each", self.each, "A compare before each line").on_click(cx.listener(
+            .when(ps2, |d| d.child(checkbox("controller-each", self.each, "A compare before each line").on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     this.each = !this.each;
                     this.save(cx);
                     cx.notify();
                 },
-            )))
+            ))))
             .child(section("Code"))
             .child(
                 div()
@@ -1371,7 +1433,7 @@ impl Controller {
                         None => vec![
                             div()
                                 .text_color(theme::description_foreground())
-                                .child("Set the pad word address."),
+                                .child(if ps2 { "Set the pad word address." } else { "Pick the combination." }),
                         ],
                     }),
             )
@@ -1417,6 +1479,18 @@ impl Render for Controller {
             return message("This emulator has no controller ports.".into());
         };
         let system = d.system.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+        if self.system != system {
+            // Another console: its own combination (a PS2 one has no DS buttons).
+            let previous = std::mem::take(&mut self.combo);
+            self.combos.insert(
+                std::mem::replace(&mut self.system, system.clone()),
+                previous,
+            );
+            self.combo = self.combos.remove(&system).unwrap_or_default();
+            self.capturing = None;
+            self.game_word = None;
+            self.save(cx);
+        }
         let key = (system.clone(), device.id.clone());
         if self.art.as_ref().map(|(k, _)| k) != Some(&key) {
             self.art = Some((key, art_for(&system, &device.id)));

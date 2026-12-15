@@ -5,7 +5,7 @@
 //! A/D, and the standard gamepad layout.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::{
@@ -18,9 +18,9 @@ use std::{
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
     App, Bounds, ClickEvent, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, ParentElement, Pixels, Render, RenderImage,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, img,
-    prelude::FluentBuilder, px, rgb,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    Styled, Task, Window, canvas, div, img, prelude::FluentBuilder, px, rgb,
 };
 
 use super::{
@@ -37,6 +37,42 @@ use crate::{
 };
 
 pub const GAME_VIEW: &str = "console.game";
+
+/// Where a screen is drawn in the stage (its top-left corner from the stage's, and its size), for touches.
+#[derive(Clone, Debug, PartialEq)]
+struct Placed {
+    screen: String,
+    touch: bool,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    /// The screen's own size in pixels, which touches are given in.
+    pixels: (f64, f64),
+}
+
+/// The screen pixel under `at` (relative to the stage), if it is on a touch screen.
+fn touch_at(layout: &[Placed], at: (f32, f32)) -> Option<pb::Pointer> {
+    let p = layout.iter().find(|p| {
+        p.touch
+            && at.0 >= p.left
+            && at.0 < p.left + p.width
+            && at.1 >= p.top
+            && at.1 < p.top + p.height
+    })?;
+    let x = (((at.0 - p.left) / p.width) as f64 * p.pixels.0)
+        .floor()
+        .clamp(0., p.pixels.0 - 1.);
+    let y = (((at.1 - p.top) / p.height) as f64 * p.pixels.1)
+        .floor()
+        .clamp(0., p.pixels.1 - 1.);
+    Some(pb::Pointer {
+        screen: p.screen.clone(),
+        x,
+        y,
+        pressed: true,
+    })
+}
 
 // ── Frames ───────────────────────────────────────────────────────────────────
 
@@ -95,6 +131,10 @@ pub struct GameView {
     pads: Pads,
     pad_count: usize,
     stage: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where each screen was drawn last, for the mouse on a touch screen.
+    layout: Rc<RefCell<Vec<Placed>>>,
+    /// The pen is down on a touch screen (the mouse button held there).
+    pen: bool,
     _poll: Task<()>,
 }
 
@@ -131,6 +171,8 @@ impl GameView {
             pads: Pads::new(),
             pad_count: 0,
             stage: Rc::new(Cell::new(None)),
+            layout: Rc::new(RefCell::new(Vec::new())),
+            pen: false,
             _poll: poll,
         }
     }
@@ -280,6 +322,40 @@ impl GameView {
             self.sent.insert(port.id.clone(), values.clone());
             input_mix::send(cx, &port.id, values, input_mix::Source::Devices);
         }
+    }
+
+    /// The mouse on a touch screen (`web/src/contrib/console/gameView.tsx`'s `touchAt`): the pen, in that screen's
+    /// pixels, while the left button is held there; lifted when it is let go or leaves the screen.
+    fn touch(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
+        let Some(d) = target::description(cx).cloned() else {
+            return;
+        };
+        let Some(port) = d.input_ports.first() else {
+            return;
+        };
+        let Some(control) = port
+            .devices
+            .iter()
+            .find(|x| x.id == port.current_device)
+            .and_then(|dev| {
+                dev.controls
+                    .iter()
+                    .find(|c| c.kind == pb::InputControlKind::Pointer as i32)
+            })
+        else {
+            return;
+        };
+        let pointer = self.stage.get().filter(|_| pressed).and_then(|b| {
+            touch_at(
+                &self.layout.borrow(),
+                (f32::from(at.x - b.origin.x), f32::from(at.y - b.origin.y)),
+            )
+        });
+        if pointer.is_none() && !self.pen {
+            return;
+        }
+        self.pen = pointer.is_some();
+        input_mix::send_pointer(cx, &port.id, &control.id, pointer);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -501,10 +577,10 @@ impl Render for GameView {
             .get()
             .map(|b| (f32::from(b.size.width), f32::from(b.size.height)))
             .unwrap_or((640., 480.));
-        let shown: Vec<(Arc<RenderImage>, f32)> = if screens.is_empty() {
+        let shown: Vec<(Arc<RenderImage>, f32, Option<&pb::Screen>)> = if screens.is_empty() {
             self.screens
                 .values()
-                .map(|(i, w, h)| (i.clone(), *w as f32 / (*h).max(1) as f32))
+                .map(|(i, w, h)| (i.clone(), *w as f32 / (*h).max(1) as f32, None))
                 .collect()
         } else {
             screens
@@ -520,13 +596,41 @@ impl Render for GameView {
                     } else {
                         *w as f32 / (*h).max(1) as f32
                     };
-                    Some((image.clone(), aspect))
+                    Some((image.clone(), aspect, Some(s)))
                 })
                 .collect()
         };
-        let total_aspect = shown.iter().map(|(_, a)| 1. / a).sum::<f32>().max(0.0001);
+        let total_aspect = shown
+            .iter()
+            .map(|(_, a, _)| 1. / a)
+            .sum::<f32>()
+            .max(0.0001);
         // Width so the stacked screens fill the stage's height, unless that is wider than the stage.
         let width = (stage.1 * (1. / total_aspect)).min(stage.0).max(1.);
+        // Where each screen lands: the stack is centred in the stage.
+        {
+            let height: f32 = shown.iter().map(|(_, a, _)| width / a).sum();
+            let (left, mut top) = ((stage.0 - width) / 2., (stage.1 - height) / 2.);
+            let mut layout = self.layout.borrow_mut();
+            layout.clear();
+            for (_, aspect, screen) in &shown {
+                let h = width / aspect;
+                if let Some(s) = screen {
+                    layout.push(Placed {
+                        screen: s.id.clone(),
+                        touch: s.touch,
+                        left,
+                        top,
+                        width,
+                        height: h,
+                        pixels: (f64::from(s.width.max(1)), f64::from(s.height.max(1))),
+                    });
+                }
+                top += h;
+            }
+        }
+        let shown: Vec<(Arc<RenderImage>, f32)> =
+            shown.into_iter().map(|(i, a, _)| (i, a)).collect();
         let stage_bounds = self.stage.clone();
         let picture = div()
             .id("game-stage")
@@ -536,10 +640,20 @@ impl Render for GameView {
             .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
+                    this.touch(e.position, true, cx);
                     cx.notify();
                 }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if this.pen {
+                    this.touch(e.position, e.pressed_button == Some(MouseButton::Left), cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.touch(e.position, false, cx)),
             )
             .relative()
             .flex_1()
@@ -639,5 +753,34 @@ impl Render for GameView {
             .bg(rgb(0x000000))
             .child(toolbar)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touches_land_in_the_touch_screens_pixels() {
+        let screen = |id: &str, touch, top| Placed {
+            screen: id.into(),
+            touch,
+            left: 100.,
+            top,
+            width: 512.,
+            height: 384.,
+            pixels: (256., 192.),
+        };
+        let layout = [screen("top", false, 0.), screen("bottom", true, 384.)];
+        // The top screen takes no touches; the bottom one's middle is (128, 96), its corner (255, 191).
+        assert_eq!(touch_at(&layout, (300., 100.)), None);
+        let p = touch_at(&layout, (356., 576.)).unwrap();
+        assert_eq!(
+            (p.screen.as_str(), p.x, p.y, p.pressed),
+            ("bottom", 128., 96., true)
+        );
+        let corner = touch_at(&layout, (611.9, 767.9)).unwrap();
+        assert_eq!((corner.x, corner.y), (255., 191.));
+        assert_eq!(touch_at(&layout, (50., 500.)), None, "beside the screen");
     }
 }
