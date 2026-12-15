@@ -81,6 +81,7 @@ clients! {
     expansions_client => ExpansionsClient,
     snapshots_client => SnapshotsClient,
     cheats_client => CheatsClient,
+    state_client => StateClient,
 }
 
 impl Cdp {

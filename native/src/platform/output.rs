@@ -27,7 +27,7 @@ fn timestamp() -> String {
 }
 
 #[cfg(windows)]
-fn local_offset_seconds() -> i64 {
+pub fn local_offset_seconds() -> i64 {
     #[repr(C)]
     struct TimeZoneInformation {
         bias: i32,
@@ -53,7 +53,7 @@ fn local_offset_seconds() -> i64 {
 }
 
 #[cfg(not(windows))]
-fn local_offset_seconds() -> i64 {
+pub fn local_offset_seconds() -> i64 {
     0
 }
 

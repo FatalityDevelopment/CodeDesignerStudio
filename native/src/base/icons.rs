@@ -59,6 +59,8 @@ codicons! {
     FOLDER = "folder",
     FOLDER_OPENED = "folder-opened",
     GAME = "game",
+    DIFF = "diff",
+    NOTE = "note",
     ARROW_UP = "arrow-up",
     CLIPPY = "clippy",
     COPY = "copy",
