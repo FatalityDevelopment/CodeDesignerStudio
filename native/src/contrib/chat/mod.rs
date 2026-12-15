@@ -7,6 +7,9 @@ mod accounts;
 mod claude_info;
 mod customizations;
 mod display;
+mod images;
+mod look;
+mod manager;
 mod mcp;
 mod session;
 pub mod studio;
@@ -14,19 +17,24 @@ mod transcript;
 pub mod ui_control;
 mod usage;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, Rgba, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    AnyElement, App, AppContext, ClickEvent, ClipboardEntry, Context, Entity, ExternalPaths,
+    FocusHandle, Focusable, Global, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent,
+    ObjectFit, ParentElement, PathPromptOptions, Render, Rgba, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
     component::{
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
         text::TextView,
         tooltip::Tooltip,
     },
-    div,
+    div, img,
     prelude::FluentBuilder,
     px, rgb, rgba,
 };
@@ -49,6 +57,7 @@ use crate::{
     },
 };
 use display::{describe_tool, edit_diff, permission_question};
+use look::colour;
 use session::{ChatSession, Decision, Options};
 use transcript::{Answer, ChatItem, ToolStatus};
 
@@ -99,6 +108,41 @@ fn show(window: &mut Window, cx: &mut App) {
     if let Some(view) = cx.try_global::<Chat>().and_then(|c| c.view.clone()) {
         let input = view.read(cx).input.clone();
         input.update(cx, |s, cx| s.focus(window, cx));
+    }
+}
+
+/// Whether one of the chat's extras is on: its own setting, unless Classic view turns them all off.
+fn view_on(cx: &App, key: &str) -> bool {
+    !configuration::get_bool(cx, "chat.view.classic") && configuration::get_bool(cx, key)
+}
+
+/// Renames a saved chat (the open one too).
+fn rename(id: &str, name: &str, cx: &mut App) {
+    let current = session(cx);
+    if current.read(cx).id == id {
+        current.update(cx, |s, cx| {
+            s.title = name.to_owned();
+            s.save();
+            cx.notify();
+        });
+        cx.refresh_windows();
+        return;
+    }
+    let path = session::chats_dir().join(format!("{id}.json"));
+    if let Some(mut v) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    {
+        v["title"] = name.into();
+        let _ = std::fs::write(&path, v.to_string());
+    }
+}
+
+/// Deletes a saved chat; the open one is replaced by a new chat.
+fn delete(id: &str, cx: &mut App) {
+    ChatSession::delete_saved(id);
+    if session(cx).read(cx).id == id {
+        open(session::new_id(), cx);
     }
 }
 
@@ -168,6 +212,20 @@ pub struct ChatView {
     /// A question card's choices: permission id → question → labels.
     choices: HashMap<String, HashMap<String, Vec<String>>>,
     seen: usize,
+    /// Pictures waiting to go with the next message.
+    attachments: Vec<String>,
+    /// The subagent whose own conversation is shown (its Task call's id); None for the chat.
+    agent: Option<String>,
+    /// When the current turn started, for the status's clock and spinner.
+    busy_since: Option<Instant>,
+    /// When each thinking block started and how long it took, as seen here.
+    thinking: HashMap<String, (Instant, Option<Duration>)>,
+    /// The task list is folded to its header.
+    tasks_folded: bool,
+    /// The task list closed for this TodoWrite call (it comes back with the next).
+    tasks_closed: Option<String>,
+    /// The picture shown large over the chat.
+    preview: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -192,6 +250,13 @@ impl ChatView {
             open: HashSet::new(),
             choices: HashMap::new(),
             seen: 0,
+            attachments: Vec::new(),
+            agent: None,
+            busy_since: None,
+            thinking: HashMap::new(),
+            tasks_folded: false,
+            tasks_closed: None,
+            preview: None,
             _subscriptions: vec![enter],
         };
         view.attach(session, cx);
@@ -206,19 +271,100 @@ impl ChatView {
         self.seen = 0;
         self.open.clear();
         self.choices.clear();
+        self.agent = None;
+        self.thinking.clear();
+        self.tasks_closed = None;
+        self.preview = None;
         cx.notify();
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
         let options = options(cx);
+        let attachments = std::mem::take(&mut self.attachments);
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         storage::set("chat.active", self.session.read(cx).id.as_str());
-        self.session.update(cx, |s, cx| s.send(text, options, cx));
+        self.session
+            .update(cx, |s, cx| s.send(text, attachments, options, cx));
+        self.agent = None;
         self.scroll.scroll_to_bottom();
+    }
+
+    /// Adds pictures to the next message (files that are not images are left out).
+    fn attach_pictures(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        for p in paths {
+            if let Some(kept) = images::store_file(p) {
+                let kept = kept.to_string_lossy().into_owned();
+                if !self.attachments.contains(&kept) {
+                    self.attachments.push(kept);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// A picture on the clipboard, attached (Ctrl+V); false when there is none.
+    fn paste_picture(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    let kept = match image.format {
+                        ImageFormat::Png
+                        | ImageFormat::Jpeg
+                        | ImageFormat::Gif
+                        | ImageFormat::Webp => {
+                            images::store(&image.bytes, image.format.mime_type())
+                        }
+                        // Bitmaps and the rest go as PNG.
+                        _ => ::image::load_from_memory(&image.bytes).ok().and_then(|d| {
+                            let mut png = std::io::Cursor::new(Vec::new());
+                            d.write_to(&mut png, ::image::ImageFormat::Png).ok()?;
+                            images::store(&png.into_inner(), "image/png")
+                        }),
+                    };
+                    if let Some(kept) = kept {
+                        self.attachments.push(kept.to_string_lossy().into_owned());
+                        cx.notify();
+                        return true;
+                    }
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    let pictures: Vec<PathBuf> = paths
+                        .paths()
+                        .iter()
+                        .filter(|p| images::media_type(p).is_some())
+                        .cloned()
+                        .collect();
+                    if !pictures.is_empty() {
+                        self.attach_pictures(&pictures, cx);
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn pick_pictures(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |this, cx| this.attach_pictures(&paths, cx));
+            }
+        })
+        .detach();
     }
 
     fn answer(
@@ -371,53 +517,60 @@ impl ChatView {
     fn render_item(&mut self, item: &ChatItem, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match item {
             ChatItem::User { id, text, queued } => {
+                let pictures = self.pictures(id, cx);
                 let id = id.clone();
                 div()
                     .flex()
-                    .justify_end()
-                    .child(
-                        div()
-                            .max_w(gpui_kit::relative(0.88))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded_tl(px(10.))
-                            .rounded_tr(px(10.))
-                            .rounded_bl(px(10.))
-                            .rounded_br(px(2.))
-                            .bg(theme::input_bg())
-                            .border_1()
-                            .border_color(theme::input_border())
-                            .when(*queued, |d| d.opacity(0.7))
-                            .child(text.clone())
-                            .when(*queued, |d| {
-                                d.child(
-                                    div()
-                                        .mt(px(4.))
-                                        .flex()
-                                        .gap(px(6.))
-                                        .text_size(px(11.))
-                                        .text_color(muted())
-                                        .child("Queued: sent when Claude finishes")
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!("unqueue-{id}")))
-                                                .text_color(theme::text_link())
-                                                .cursor_pointer()
-                                                .child("Remove")
-                                                .on_click(cx.listener(
-                                                    move |this, _: &ClickEvent, _, cx| {
-                                                        this.session
-                                                            .update(cx, |s, cx| s.unqueue(&id, cx))
-                                                    },
-                                                )),
-                                        ),
-                                )
-                            }),
-                    )
+                    .flex_col()
+                    .items_end()
+                    .gap(px(4.))
+                    .children(pictures)
+                    .when(!text.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .max_w(gpui_kit::relative(0.88))
+                                .px(px(12.))
+                                .py(px(8.))
+                                .rounded_tl(px(10.))
+                                .rounded_tr(px(10.))
+                                .rounded_bl(px(10.))
+                                .rounded_br(px(2.))
+                                .bg(theme::input_bg())
+                                .border_1()
+                                .border_color(theme::input_border())
+                                .when(*queued, |d| d.opacity(0.7))
+                                .child(text.clone())
+                                .when(*queued, |d| {
+                                    d.child(
+                                        div()
+                                            .mt(px(4.))
+                                            .flex()
+                                            .gap(px(6.))
+                                            .text_size(px(11.))
+                                            .text_color(muted())
+                                            .child("Queued: sent when Claude finishes")
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("unqueue-{id}")))
+                                                    .text_color(theme::text_link())
+                                                    .cursor_pointer()
+                                                    .child("Remove")
+                                                    .on_click(cx.listener(
+                                                        move |this, _: &ClickEvent, _, cx| {
+                                                            this.session.update(cx, |s, cx| {
+                                                                s.unqueue(&id, cx)
+                                                            })
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
                     .into_any_element()
             }
             ChatItem::Text { id, text, parent } => div()
-                .when(parent.is_some(), |d| d.ml(px(18.)))
+                .when(parent.is_some() && self.agent.is_none(), |d| d.ml(px(18.)))
                 .child(markdown(format!("md-{id}"), text))
                 .into_any_element(),
             ChatItem::Thinking { id, text, .. } => {
@@ -445,7 +598,7 @@ impl ChatView {
                                 )
                                 .text_color(muted()),
                             )
-                            .child("Thinking")
+                            .children(self.thinking_label(id, cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if !this.open.remove(&key) {
                                     this.open.insert(key.clone());
@@ -477,7 +630,16 @@ impl ChatView {
                 ..
             } => {
                 if name == "TodoWrite" {
+                    if view_on(cx, "chat.view.tasks") {
+                        return Some(self.render_tasks_line(id, input, cx));
+                    }
                     return Some(self.render_todos(input));
+                }
+                if session::is_agent_tool(name) && view_on(cx, "chat.view.agentCards") {
+                    return Some(self.render_agent_card(id, input, *status, cx));
+                }
+                if !configuration::get_bool(cx, "chat.view.classic") {
+                    return Some(self.render_tool_row(item, cx));
                 }
                 let d = describe_tool(name, input);
                 let open = self.open.contains(id);
@@ -581,6 +743,9 @@ impl ChatView {
                         text.as_deref().unwrap_or("The request failed."),
                     ));
                 }
+                if !configuration::get_bool(cx, "chat.view.classic") {
+                    return Self::render_turn_footer(item);
+                }
                 let parts: Vec<String> = [
                     duration_ms.map(duration),
                     input_tokens.map(|n| format!("{} in", count(n))),
@@ -595,6 +760,9 @@ impl ChatView {
                     .justify_end()
                     .text_size(px(11.))
                     .text_color(muted())
+                    .when(!configuration::get_bool(cx, "chat.view.classic"), |d| {
+                        d.font_family(theme::MONO_FONT)
+                    })
                     .child(parts.join(" · "))
                     .into_any_element()
             }
@@ -649,6 +817,913 @@ impl ChatView {
             ChatItem::Notice { error, text, .. } => notice(*error, text),
             ChatItem::Other { .. } => return None,
         })
+    }
+
+    /// Pictures as a row of thumbnails (a click shows one large), or a note of how many when thumbnails are off.
+    fn picture_row(
+        &self,
+        key: &str,
+        paths: Vec<String>,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if paths.is_empty() {
+            return None;
+        }
+        if !view_on(cx, "chat.view.thumbnails") {
+            return Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(muted())
+                    .child(icon(icons::DEVICE_CAMERA, px(13.)).text_color(muted()))
+                    .child(format!(
+                        "{} picture{}",
+                        paths.len(),
+                        if paths.len() == 1 { "" } else { "s" }
+                    ))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(paths.into_iter().enumerate().map(|(i, path)| {
+                    let shown = path.clone();
+                    div()
+                        .id(SharedString::from(format!("pic-{key}-{i}")))
+                        .size(px(size))
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(colour::border())
+                        .bg(rgba(0x0000004d))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(colour::current()))
+                        .child(
+                            img(PathBuf::from(&path))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                        .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.preview = Some(shown.clone());
+                            cx.notify();
+                        }))
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// An item's pictures: what the user attached or a tool returned.
+    fn pictures(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let paths = self
+            .session
+            .read(cx)
+            .transcript
+            .images
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        self.picture_row(id, paths, 88., cx)
+    }
+
+    /// "Thought for 12s", a shimmering "Thinking…" while it goes on, or "Thinking" for a saved chat.
+    fn thinking_label(&self, id: &str, cx: &App) -> Vec<AnyElement> {
+        let fancy = view_on(cx, "chat.view.status");
+        match self.thinking.get(id) {
+            Some((_, Some(took))) if fancy => {
+                vec![format!("Thought for {}", look::elapsed_text(*took)).into_any_element()]
+            }
+            Some((start, None)) if fancy => {
+                vec![shimmer_text("Thinking…", start.elapsed(), muted())]
+            }
+            _ => vec!["Thinking".into_any_element()],
+        }
+    }
+
+    /// A tool call on one line, as a listing row: its state, what it does (an MCP call by server, tool and
+    /// arguments), opened for its input and result. Running calls get the current line's gold.
+    fn render_tool_row(&mut self, item: &ChatItem, cx: &mut Context<Self>) -> AnyElement {
+        let ChatItem::Tool {
+            id,
+            name,
+            input,
+            status,
+            result,
+            ..
+        } = item
+        else {
+            return div().into_any_element();
+        };
+        let d = describe_tool(name, input);
+        let open = self.open.contains(id);
+        let key = id.clone();
+        let mcp = if view_on(cx, "chat.view.highlightMcp") {
+            look::mcp_parts(name)
+        } else {
+            None
+        };
+        let running = *status == ToolStatus::Running;
+        let since = self.busy_since.map(|t| t.elapsed()).unwrap_or_default();
+        let glyph = match status {
+            ToolStatus::Running => div()
+                .w(px(14.))
+                .flex_none()
+                .font_family(theme::MONO_FONT)
+                .text_color(colour::current())
+                .child(look::spinner_frame(since))
+                .into_any_element(),
+            other => div()
+                .flex_none()
+                .child(status_mark(*other))
+                .into_any_element(),
+        };
+        let what: AnyElement = match mcp {
+            Some((server, tool)) => {
+                let tint = look::server_colour(server);
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(theme::MONO_FONT)
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(5.))
+                            .rounded(px(3.))
+                            .text_size(px(10.5))
+                            .bg(Rgba { a: 0.16, ..tint })
+                            .border_1()
+                            .border_color(Rgba { a: 0.45, ..tint })
+                            .text_color(tint)
+                            .child(server.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(colour::mnemonic())
+                            .child(tool.to_owned()),
+                    )
+                    .child(
+                        div().flex().min_w_0().overflow_hidden().children(
+                            look::argument_tokens(input, 90)
+                                .into_iter()
+                                .map(|(t, c)| div().text_color(c).child(t.replace(' ', "\u{a0}"))),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(div().flex_none().child(d.verb.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .font_family(theme::MONO_FONT)
+                        .text_color(colour::address())
+                        .child(d.target.clone().unwrap_or_default()),
+                )
+                .into_any_element(),
+        };
+        // A picture a tool read, and pictures a tool returned.
+        let mut paths = self
+            .session
+            .read(cx)
+            .transcript
+            .images
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        if name == "Read"
+            && let Some(file) = input.get("file_path").and_then(Value::as_str)
+            && images::media_type(std::path::Path::new(file)).is_some()
+            && std::path::Path::new(file).exists()
+        {
+            paths.insert(0, file.to_owned());
+        }
+        let pictures = self.picture_row(id, paths, 120., cx);
+        let diff = edit_diff(input);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("tool-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(0xffffff0a)))
+                    .when(running, |d| {
+                        d.bg(colour::running_bg())
+                            .border_l_2()
+                            .border_color(colour::current())
+                    })
+                    .child(glyph)
+                    .child(what)
+                    .child(
+                        icon(
+                            if open {
+                                icons::CHEVRON_DOWN
+                            } else {
+                                icons::CHEVRON_RIGHT
+                            },
+                            px(13.),
+                        )
+                        .text_color(muted()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.open.remove(&key) {
+                            this.open.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |el| {
+                let label = |t: &'static str| {
+                    div()
+                        .mt(px(4.))
+                        .mb(px(2.))
+                        .text_size(px(10.5))
+                        .font_family(theme::MONO_FONT)
+                        .text_color(colour::label())
+                        .child(t)
+                };
+                el.child(
+                    div()
+                        .ml(px(22.))
+                        .px(px(10.))
+                        .pb(px(8.))
+                        .pt(px(2.))
+                        .rounded(px(6.))
+                        .bg(colour::panel())
+                        .border_1()
+                        .border_color(colour::border())
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .text_size(px(10.5))
+                                .font_family(theme::MONO_FONT)
+                                .text_color(colour::mnemonic())
+                                .child(name.clone()),
+                        )
+                        .child(label("INPUT"))
+                        .child(match diff {
+                            Some(lines) => diff_lines(lines),
+                            None => mono_block(pretty_input(input)),
+                        })
+                        .when_some(result.clone(), |el, r| {
+                            el.child(label("RESULT")).child(
+                                div()
+                                    .id(SharedString::from(format!("result-{id}")))
+                                    .max_h(px(260.))
+                                    .overflow_y_scroll()
+                                    .child(mono_block(if r.is_empty() {
+                                        "(no output)".into()
+                                    } else {
+                                        r
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .when_some(pictures, |d, p| d.child(div().ml(px(22.)).child(p)))
+            .into_any_element()
+    }
+
+    /// A subagent as a card: what it was asked, what it is doing now, how many tools it ran. A click opens its own
+    /// conversation.
+    fn render_agent_card(
+        &mut self,
+        id: &str,
+        input: &Value,
+        status: ToolStatus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (tools, latest) = {
+            let items = &self.session.read(cx).transcript.items;
+            let mine: Vec<&ChatItem> = items
+                .iter()
+                .filter(|i| item_parent(i) == Some(id))
+                .collect();
+            let tools = mine
+                .iter()
+                .filter(|i| matches!(i, ChatItem::Tool { .. }))
+                .count();
+            let latest = mine.iter().rev().find_map(|i| match i {
+                ChatItem::Tool { name, input, .. } => {
+                    let d = describe_tool(name, input);
+                    Some(format!(
+                        "→ {}{}",
+                        d.verb,
+                        d.target.map(|t| format!(" {t}")).unwrap_or_default()
+                    ))
+                }
+                ChatItem::Text { text, .. } => text
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().to_owned()),
+                _ => None,
+            });
+            (tools, latest)
+        };
+        let label = session::agent_label(input);
+        let kind = input
+            .get("subagent_type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let running = status == ToolStatus::Running;
+        let since = self.busy_since.map(|t| t.elapsed()).unwrap_or_default();
+        let key = id.to_owned();
+        div()
+            .id(SharedString::from(format!("agent-{id}")))
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(8.))
+            .bg(colour::panel())
+            .border_1()
+            .border_color(if running {
+                Rgba {
+                    a: 0.6,
+                    ..colour::current()
+                }
+            } else {
+                colour::border()
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(0xffffff12)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon(icons::HUBOT, px(15.)).text_color(colour::label()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .child(if running {
+                        div()
+                            .w(px(14.))
+                            .font_family(theme::MONO_FONT)
+                            .text_color(colour::current())
+                            .child(look::spinner_frame(since))
+                            .into_any_element()
+                    } else {
+                        status_mark(status)
+                    })
+                    .child(icon(icons::CHEVRON_RIGHT, px(13.)).text_color(muted())),
+            )
+            .child(
+                div()
+                    .pl(px(23.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(!kind.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .rounded(px(3.))
+                                .font_family(theme::MONO_FONT)
+                                .text_size(px(10.5))
+                                .text_color(colour::label())
+                                .bg(rgba(0x4ec9b01f))
+                                .child(kind),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(11.))
+                            .text_color(muted())
+                            .child(format!("{tools} tool{}", if tools == 1 { "" } else { "s" })),
+                    ),
+            )
+            .child(
+                div()
+                    .pl(px(23.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(11.5))
+                    .text_color(if running { colour::target() } else { muted() })
+                    .child(latest.unwrap_or_else(|| {
+                        if running {
+                            "Starting…".into()
+                        } else {
+                            "Open to see what it did".into()
+                        }
+                    })),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.agent = Some(key.clone());
+                this.seen = 0;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A task-list update in the conversation: one quiet line (the list itself is pinned above the input).
+    fn render_tasks_line(&mut self, id: &str, input: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let todos = look::todos(input);
+        let done = todos.iter().filter(|t| t.1 == "completed").count();
+        let open = self.open.contains(id);
+        let key = id.to_owned();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("tasks-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(0xffffff0a)))
+                    .child(icon(icons::CHECKLIST, px(14.)).text_color(colour::label()))
+                    .child("Updated tasks")
+                    .child(
+                        div()
+                            .font_family(theme::MONO_FONT)
+                            .text_color(colour::address())
+                            .child(format!("{done}/{}", todos.len())),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        icon(
+                            if open {
+                                icons::CHEVRON_DOWN
+                            } else {
+                                icons::CHEVRON_RIGHT
+                            },
+                            px(13.),
+                        )
+                        .text_color(muted()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.open.remove(&key) {
+                            this.open.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| {
+                d.child(div().ml(px(22.)).child(self.render_todos(input)))
+            })
+            .into_any_element()
+    }
+
+    /// The latest task list of what is shown, pinned above the input: its progress, folded or closed at will.
+    fn render_task_panel(
+        &mut self,
+        items: &[ChatItem],
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !view_on(cx, "chat.view.tasks") {
+            return None;
+        }
+        let scope = self.agent.clone();
+        let (id, input) = items.iter().rev().find_map(|i| match i {
+            ChatItem::Tool {
+                id,
+                name,
+                input,
+                parent,
+                ..
+            } if name == "TodoWrite" && *parent == scope => Some((id.clone(), input.clone())),
+            _ => None,
+        })?;
+        if self.tasks_closed.as_deref() == Some(id.as_str()) {
+            return None;
+        }
+        let todos = look::todos(&input);
+        if todos.is_empty() {
+            return None;
+        }
+        let done = todos.iter().filter(|t| t.1 == "completed").count();
+        let all = todos.len();
+        let since = self.busy_since.map(|t| t.elapsed()).unwrap_or_default();
+        let folded = self.tasks_folded;
+        let close_id = id.clone();
+        Some(
+            div()
+                .mx(px(10.))
+                .mt(px(4.))
+                .rounded(px(8.))
+                .bg(colour::toolbar())
+                .border_1()
+                .border_color(colour::border())
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .child(icon(icons::CHECKLIST, px(14.)).text_color(colour::label()))
+                        .child(
+                            div()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child("Tasks"),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme::MONO_FONT)
+                                .text_color(colour::address())
+                                .child(format!("{done}/{all}")),
+                        )
+                        .child(
+                            div()
+                                .w(px(80.))
+                                .h(px(4.))
+                                .rounded(px(2.))
+                                .bg(rgba(0xffffff1a))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded(px(2.))
+                                        .w(px(80. * done as f32 / all.max(1) as f32))
+                                        .bg(if done == all {
+                                            colour::done()
+                                        } else {
+                                            colour::current()
+                                        }),
+                                ),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            crate::workbench::parts::action_button(
+                                "chat-tasks-fold",
+                                if folded {
+                                    icons::CHEVRON_UP
+                                } else {
+                                    icons::CHEVRON_DOWN
+                                },
+                            )
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(if folded {
+                                    "Show the tasks"
+                                } else {
+                                    "Fold the tasks"
+                                })
+                                .build(w, cx)
+                            })
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    this.tasks_folded = !this.tasks_folded;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            crate::workbench::parts::action_button(
+                                "chat-tasks-close",
+                                icons::CLOSE,
+                            )
+                            .tooltip(|w, cx| {
+                                Tooltip::new("Close (it comes back when Claude updates the tasks)")
+                                    .build(w, cx)
+                            })
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.tasks_closed = Some(close_id.clone());
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+                .when(!folded, |d| {
+                    d.child(
+                        div()
+                            .id("chat-tasks-list")
+                            .max_h(px(160.))
+                            .overflow_y_scroll()
+                            .px(px(10.))
+                            .pb(px(6.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(todos.into_iter().map(|(text, status)| {
+                                let glyph: AnyElement = match status.as_str() {
+                                    "completed" => icon(icons::CHECK, px(13.))
+                                        .text_color(colour::done())
+                                        .into_any_element(),
+                                    "in_progress" if busy => div()
+                                        .w(px(13.))
+                                        .font_family(theme::MONO_FONT)
+                                        .text_color(colour::current())
+                                        .child(look::spinner_frame(since))
+                                        .into_any_element(),
+                                    "in_progress" => icon(icons::ARROW_RIGHT, px(13.))
+                                        .text_color(colour::current())
+                                        .into_any_element(),
+                                    _ => div()
+                                        .w(px(13.))
+                                        .text_color(muted())
+                                        .child("○")
+                                        .into_any_element(),
+                                };
+                                div().flex().items_center().gap(px(8.)).child(glyph).child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .when(status == "completed", |d| {
+                                            d.text_color(muted()).line_through()
+                                        })
+                                        .when(status == "in_progress", |d| {
+                                            d.text_color(colour::target())
+                                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        })
+                                        .child(text),
+                                )
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// While Claude works: its spinner, a shimmering word, the clock and what is running.
+    fn render_status(&self, items: &[ChatItem], cx: &App) -> AnyElement {
+        let since = self.busy_since.map(|t| t.elapsed()).unwrap_or_default();
+        if !view_on(cx, "chat.view.status") {
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(muted())
+                .child(icon(icons::LOADING, px(14.)).text_color(muted()))
+                .child("Working…")
+                .into_any_element();
+        }
+        let scope = self.agent.as_deref();
+        let thinking = matches!(items.last(), Some(ChatItem::Thinking { .. }));
+        let word = if thinking {
+            "Thinking"
+        } else {
+            look::verb(since, items.len() % 5)
+        };
+        let doing = items.iter().rev().find_map(|i| match i {
+            ChatItem::Tool {
+                name,
+                input,
+                status: ToolStatus::Running,
+                parent,
+                ..
+            } if parent.as_deref() == scope => Some(match look::mcp_parts(name) {
+                Some((server, tool)) => format!("{server}.{tool}"),
+                None => {
+                    let d = describe_tool(name, input);
+                    format!(
+                        "{}{}",
+                        d.verb,
+                        d.target.map(|t| format!(" {t}")).unwrap_or_default()
+                    )
+                }
+            }),
+            _ => None,
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(2.))
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .w(px(16.))
+                    .flex_none()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(15.))
+                    .text_color(colour::claude())
+                    .child(look::spinner_frame(since)),
+            )
+            .child(shimmer_text(&format!("{word}…"), since, colour::claude()))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(11.))
+                    .text_color(muted())
+                    .child(format!(
+                        "{}{} · Esc to stop",
+                        look::elapsed_text(since),
+                        doing.map(|d| format!(" · {d}")).unwrap_or_default()
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// The pictures waiting to go with the next message, each with a way to take it off.
+    fn render_attachments(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.attachments.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .px(px(8.))
+                .pt(px(8.))
+                .children(
+                    self.attachments
+                        .clone()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, path)| {
+                            let shown = path.clone();
+                            div()
+                                .relative()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("attachment-{i}")))
+                                        .size(px(56.))
+                                        .rounded(px(6.))
+                                        .overflow_hidden()
+                                        .border_1()
+                                        .border_color(colour::border())
+                                        .cursor_pointer()
+                                        .child(
+                                            img(PathBuf::from(&path))
+                                                .size_full()
+                                                .object_fit(ObjectFit::Cover),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                this.preview = Some(shown.clone());
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("attachment-remove-{i}")))
+                                        .absolute()
+                                        .top(px(-5.))
+                                        .right(px(-5.))
+                                        .size(px(16.))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(colour::toolbar())
+                                        .border_1()
+                                        .border_color(colour::border())
+                                        .cursor_pointer()
+                                        .child(
+                                            icon(icons::CLOSE, px(10.))
+                                                .text_color(theme::foreground()),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                this.attachments.retain(|p| *p != path);
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A turn's cost and size as Claude shows it: small icon-and-value chips, the breakdown on hover.
+    fn render_turn_footer(item: &ChatItem) -> Option<AnyElement> {
+        let ChatItem::Result {
+            id,
+            cost_usd,
+            duration_ms,
+            input_tokens,
+            output_tokens,
+            tokens,
+            ..
+        } = item
+        else {
+            return None;
+        };
+        let chip = |glyph: crate::base::icons::Glyph, text: String, colour: Rgba| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .child(icon(glyph, px(11.)).text_color(muted()))
+                .child(div().text_color(colour).child(text))
+        };
+        let mut tip = Vec::new();
+        if let Some(ms) = duration_ms {
+            tip.push(format!("Took {}", duration(*ms)));
+        }
+        if let Some(n) = input_tokens {
+            tip.push(format!("Input: {n} tokens"));
+        }
+        if let Some(n) = tokens.uncached {
+            tip.push(format!("  new: {n}"));
+        }
+        if let Some(n) = tokens.cache_read {
+            tip.push(format!("  read from cache: {n}"));
+        }
+        if let Some(n) = tokens.cache_write {
+            tip.push(format!("  written to cache: {n}"));
+        }
+        if let Some(n) = output_tokens {
+            tip.push(format!("Output: {n} tokens"));
+        }
+        if let (Some(c), Some(w)) = (tokens.context, tokens.context_window) {
+            tip.push(format!(
+                "Context after the turn: {c} of {w} ({:.0}%)",
+                c as f64 * 100. / w.max(1) as f64
+            ));
+        }
+        if let Some(c) = cost_usd {
+            tip.push(format!("Cost: ${c:.4}"));
+        }
+        let tip = tip.join("\n");
+        let cached = tokens.cache_read.filter(|n| *n > 0);
+        Some(
+            div()
+                .flex()
+                .justify_end()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("footer-{id}")))
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .max_w_full()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(10.))
+                        .hover(|s| s.bg(rgba(0xffffff0a)))
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(10.5))
+                        .text_color(muted())
+                        .when_some(*duration_ms, |d, ms| {
+                            d.child(chip(icons::HISTORY, duration(ms), muted()))
+                        })
+                        .when_some(*input_tokens, |d, n| {
+                            d.child(chip(icons::ARROW_UP, count(n), colour::address()))
+                        })
+                        .when_some(*output_tokens, |d, n| {
+                            d.child(chip(icons::CHEVRON_DOWN, count(n), colour::label()))
+                        })
+                        .when_some(cached, |d, n| {
+                            d.child(chip(icons::DATABASE, count(n), muted()))
+                        })
+                        .when_some(*cost_usd, |d, c| {
+                            d.child(chip(icons::PULSE, format!("${c:.3}"), colour::target()))
+                        })
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_todos(&self, input: &Value) -> AnyElement {
@@ -1081,12 +2156,14 @@ impl ChatView {
                     .collect()
             })
             .unwrap_or_default();
+        let attachments = self.render_attachments(cx);
         div().flex_none().px(px(10.)).pt(px(6.)).pb(px(10.)).child(
             div()
                 .border_1()
                 .border_color(theme::input_border())
                 .rounded(px(6.))
                 .bg(theme::input_bg())
+                .children(attachments)
                 .child(Textarea::new(&self.input).appearance(false))
                 .child(
                     div()
@@ -1123,6 +2200,19 @@ impl ChatView {
                             cx,
                         ))
                         .child(div().flex_1())
+                        .child(
+                            crate::workbench::parts::action_button(
+                                "chat-attach",
+                                icons::DEVICE_CAMERA,
+                            )
+                            .tooltip(|w, cx| {
+                                Tooltip::new("Attach pictures (or paste or drop them here)")
+                                    .build(w, cx)
+                            })
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.pick_pictures(cx)),
+                            ),
+                        )
                         .child(if busy {
                             crate::workbench::parts::action_button("chat-stop", icons::DEBUG_STOP)
                                 .tooltip(|w, cx| Tooltip::new("Stop").build(w, cx))
@@ -1147,6 +2237,29 @@ const MODES: &[(&str, &str)] = &[
     ("auto", "Auto"),
     ("plan", "Plan"),
 ];
+
+/// Text with Claude's shimmer: a bright band moving across it.
+fn shimmer_text(text: &str, elapsed: Duration, base: Rgba) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .children(
+            look::shimmer(text, elapsed, base, rgb(0xfff1e6))
+                .into_iter()
+                .map(|(c, colour)| div().text_color(colour).child(c.to_string())),
+        )
+        .into_any_element()
+}
+
+/// The subagent an item belongs to (its Task call), if any.
+fn item_parent(item: &ChatItem) -> Option<&str> {
+    match item {
+        ChatItem::Text { parent, .. }
+        | ChatItem::Thinking { parent, .. }
+        | ChatItem::Tool { parent, .. } => parent.as_deref(),
+        _ => None,
+    }
+}
 
 fn notice(error: bool, text: &str) -> AnyElement {
     div()
@@ -1175,8 +2288,8 @@ fn notice(error: bool, text: &str) -> AnyElement {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (items, busy, model, servers) = {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (all_items, busy, model, servers) = {
             let s = self.session.read(cx);
             (
                 s.transcript.items.clone(),
@@ -1184,6 +2297,57 @@ impl Render for ChatView {
                 s.transcript.model.clone(),
                 s.transcript.mcp_servers.clone(),
             )
+        };
+        let classic = configuration::get_bool(cx, "chat.view.classic");
+        // The turn's clock, and how long each thinking block took (as seen here).
+        match (busy, self.busy_since) {
+            (true, None) => self.busy_since = Some(Instant::now()),
+            (false, Some(_)) => self.busy_since = None,
+            _ => {}
+        }
+        let last_id = all_items.last().map(|i| i.id().to_owned());
+        for item in &all_items {
+            if let ChatItem::Thinking { id, .. } = item {
+                let live = busy && last_id.as_deref() == Some(id.as_str());
+                match self.thinking.get_mut(id) {
+                    None if live => {
+                        self.thinking.insert(id.clone(), (Instant::now(), None));
+                    }
+                    Some((start, took @ None)) if !live => *took = Some(start.elapsed()),
+                    _ => {}
+                }
+            }
+        }
+        // The subagent opened, if it is still there.
+        let agent = self
+            .agent
+            .clone()
+            .and_then(|a| match all_items.iter().find(|i| i.id() == a) {
+                Some(ChatItem::Tool {
+                    input,
+                    status,
+                    result,
+                    ..
+                }) => Some((a, input.clone(), *status, result.clone())),
+                _ => None,
+            });
+        if agent.is_none() {
+            self.agent = None;
+        }
+        let cards = view_on(cx, "chat.view.agentCards");
+        // What is shown: the subagent's own items, or the chat without its subagents' (they are on their cards).
+        let items: Vec<ChatItem> = match &agent {
+            Some((a, ..)) => all_items
+                .iter()
+                .filter(|i| item_parent(i) == Some(a.as_str()))
+                .cloned()
+                .collect(),
+            None if cards => all_items
+                .iter()
+                .filter(|i| item_parent(i).is_none())
+                .cloned()
+                .collect(),
+            None => all_items.clone(),
         };
         // New items follow the end of the chat, unless the user scrolled up.
         if items.len() != self.seen {
@@ -1202,12 +2366,18 @@ impl Render for ChatView {
                 self.scroll.scroll_to_bottom();
             }
         }
+        // The spinner and shimmer move while Claude works.
+        if busy && !classic {
+            window.request_animation_frame();
+        }
         let streaming = matches!(
             items.last(),
             Some(ChatItem::Text { .. } | ChatItem::Thinking { .. })
         );
         let meter = usage::context_meter(cx);
-        let header = (model.is_some() || !servers.is_empty() || meter.is_some()).then(|| {
+        let header = (agent.is_none()
+            && (model.is_some() || !servers.is_empty() || meter.is_some()))
+        .then(|| {
             let failed = servers.iter().filter(|s| s.1 != "connected").count();
             let tip = servers
                 .iter()
@@ -1223,13 +2393,24 @@ impl Render for ChatView {
                 .py(px(4.))
                 .text_size(px(11.5))
                 .text_color(muted())
+                .when(!classic, |d| {
+                    d.bg(colour::toolbar())
+                        .border_b_1()
+                        .border_color(colour::border())
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(11.))
+                })
                 .when_some(model, |d, m| {
                     d.child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(4.))
-                            .child(icon(icons::SPARKLE, px(13.)).text_color(muted()))
+                            .child(icon(icons::SPARKLE, px(13.)).text_color(if classic {
+                                muted()
+                            } else {
+                                colour::claude()
+                            }))
                             .child(m),
                     )
                 })
@@ -1249,38 +2430,218 @@ impl Render for ChatView {
                 .child(div().flex_1())
                 .children(meter)
         });
+        // In a subagent: the way back, what it is, and what it was asked.
+        let agent_bar = agent.as_ref().map(|(_, input, status, _)| {
+            let label = session::agent_label(input);
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .bg(colour::toolbar())
+                .border_b_1()
+                .border_color(colour::border())
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .id("chat-agent-back")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(theme::text_link())
+                        .hover(|s| s.bg(rgba(0xffffff12)))
+                        .child(icon(icons::ARROW_LEFT, px(13.)).text_color(theme::text_link()))
+                        .child("Chat")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.agent = None;
+                            this.seen = 0;
+                            cx.notify();
+                        })),
+                )
+                .child(icon(icons::CHEVRON_RIGHT, px(12.)).text_color(muted()))
+                .child(icon(icons::HUBOT, px(14.)).text_color(colour::label()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(status_mark(*status))
+        });
         let mut list: Vec<AnyElement> = Vec::new();
-        if items.is_empty() {
+        if let Some((a, input, _, _)) = &agent
+            && let Some(prompt) = input.get("prompt").and_then(Value::as_str)
+        {
+            list.push(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .bg(colour::panel())
+                    .border_1()
+                    .border_color(colour::border())
+                    .child(
+                        div()
+                            .mb(px(4.))
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(10.5))
+                            .text_color(colour::label())
+                            .child("TASK"),
+                    )
+                    .child(markdown(format!("agent-prompt-{a}"), prompt))
+                    .into_any_element(),
+            );
+        }
+        if items.is_empty() && agent.is_none() {
             list.push(welcome());
         }
-        for (i, item) in items.iter().enumerate() {
+        let grouping = view_on(cx, "chat.view.groupTools");
+        let plain_tool = |i: &ChatItem| {
+            matches!(i, ChatItem::Tool { name, status, .. }
+                if name != "TodoWrite"
+                    && !(cards && session::is_agent_tool(name))
+                    && *status != ToolStatus::Running)
+        };
+        let mut i = 0;
+        while i < items.len() {
+            let item = &items[i];
             if repeats_next_error(item, items.get(i + 1)) {
+                i += 1;
                 continue;
+            }
+            // Three or more finished tool calls in a row fold to one line, as Claude shows them.
+            if grouping && plain_tool(item) {
+                let run = items[i..].iter().take_while(|x| plain_tool(x)).count();
+                if run >= 3 {
+                    let key = format!("group-{}", item.id());
+                    let open = self.open.contains(&key);
+                    list.push(self.render_group(&key, &items[i..i + run], open, cx));
+                    if open {
+                        for x in &items[i..i + run] {
+                            if let Some(el) = self.render_item(x, cx) {
+                                list.push(div().ml(px(14.)).child(el).into_any_element());
+                            }
+                        }
+                    }
+                    i += run;
+                    continue;
+                }
             }
             if let Some(el) = self.render_item(item, cx) {
                 list.push(el);
             }
+            i += 1;
         }
-        if busy && !streaming {
+        // A finished subagent's answer to the chat.
+        if let Some((_, _, status, Some(result))) = &agent
+            && *status != ToolStatus::Running
+            && !result.is_empty()
+        {
             list.push(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(muted())
-                    .child(icon(icons::LOADING, px(14.)).text_color(muted()))
-                    .child("Working…")
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(colour::border())
+                    .child(
+                        div()
+                            .mb(px(4.))
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(10.5))
+                            .text_color(colour::done())
+                            .child("REPORT"),
+                    )
+                    .child(markdown("agent-report", result))
                     .into_any_element(),
             );
         }
+        let agent_running = agent.as_ref().is_some_and(|a| a.2 == ToolStatus::Running);
+        if (busy && !streaming && agent.is_none())
+            || agent_running
+            || (busy && !classic && agent.is_none())
+        {
+            list.push(self.render_status(&items, cx));
+        }
+        let tasks = self.render_task_panel(&all_items, busy, cx);
+        let preview = self.preview.clone().map(|path| {
+            div()
+                .id("chat-preview")
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .p(px(16.))
+                .bg(rgba(0x000000d9))
+                .cursor_pointer()
+                .child(
+                    img(PathBuf::from(&path))
+                        .max_w_full()
+                        .max_h(gpui_kit::relative(0.85))
+                        .object_fit(ObjectFit::Contain),
+                )
+                .child(
+                    div()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(11.))
+                        .text_color(muted())
+                        .child(format!(
+                            "{} · click or Esc to close",
+                            std::path::Path::new(&path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        )),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.preview = None;
+                    cx.notify();
+                }))
+        });
         div()
+            .id("chat-root")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .min_h_0()
             .text_size(px(13.))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                let ks = &e.keystroke;
+                if ks.key == "v"
+                    && ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && this.paste_picture(cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    if this.preview.take().is_some() {
+                        cx.notify();
+                    } else if this.session.read(cx).busy {
+                        this.session.update(cx, |s, _| s.interrupt());
+                    }
+                }
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.attach_pictures(paths.paths(), cx);
+            }))
             .children(header)
+            .children(agent_bar)
             .child(
                 div()
                     .id("chat-list")
@@ -1293,10 +2654,97 @@ impl Render for ChatView {
                     .pb(px(12.))
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .gap(px(if classic { 10. } else { 8. }))
                     .children(list.into_iter().map(|el| div().flex_shrink_0().child(el))),
             )
+            .children(tasks)
             .child(self.render_input(busy, cx))
+            .children(preview)
+    }
+}
+
+impl ChatView {
+    /// Finished tool calls in a row, folded: "Ran 5 tools · Read ×3 · ps2 ×2".
+    fn render_group(
+        &mut self,
+        key: &str,
+        run: &[ChatItem],
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut counts: Vec<(String, usize, bool)> = Vec::new();
+        let mut failed = 0;
+        for item in run {
+            if let ChatItem::Tool { name, status, .. } = item {
+                if *status == ToolStatus::Error {
+                    failed += 1;
+                }
+                let (what, mcp) = match look::mcp_parts(name) {
+                    Some((server, _)) => (server.to_owned(), true),
+                    None => (name.clone(), false),
+                };
+                match counts.iter_mut().find(|c| c.0 == what && c.2 == mcp) {
+                    Some(c) => c.1 += 1,
+                    None => counts.push((what, 1, mcp)),
+                }
+            }
+        }
+        let key = key.to_owned();
+        div()
+            .id(SharedString::from(key.clone()))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .text_size(px(12.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(0xffffff0a)))
+            .child(
+                icon(
+                    if open {
+                        icons::CHEVRON_DOWN
+                    } else {
+                        icons::CHEVRON_RIGHT
+                    },
+                    px(13.),
+                )
+                .text_color(muted()),
+            )
+            .child(format!("Ran {} tools", run.len()))
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .gap(px(8.))
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(11.))
+                    .children(counts.into_iter().map(|(what, n, mcp)| {
+                        let tint = if mcp {
+                            look::server_colour(&what)
+                        } else {
+                            colour::mnemonic()
+                        };
+                        div().text_color(tint).child(format!("{what} ×{n}"))
+                    })),
+            )
+            .when(failed > 0, |d| {
+                d.child(
+                    div()
+                        .text_color(colour::error())
+                        .child(format!("{failed} failed")),
+                )
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !this.open.remove(&key) {
+                    this.open.insert(key.clone());
+                }
+                cx.notify();
+            }))
+            .into_any_element()
     }
 }
 
@@ -1404,6 +2852,56 @@ fn register_settings(cx: &mut App) {
                     "MCP servers kept out of the chat, by name: their tools are not sent, which saves tokens. Code Designer Studio's own (studio) is not started at all.",
                 )
                 .order(6),
+                s(
+                    "chat.view.classic",
+                    Kind::Boolean,
+                    json!(false),
+                    "Classic view: the plain chat, without any of the extras below (status, task list, subagent cards, grouped tools, MCP highlighting, thumbnails, Claude-style footers).",
+                )
+                .order(10)
+                .common(),
+                s(
+                    "chat.view.status",
+                    Kind::Boolean,
+                    json!(true),
+                    "While Claude works, show its animated status: a spinner, a shimmering word, the time and what is running; thinking shows how long it took.",
+                )
+                .order(11),
+                s(
+                    "chat.view.tasks",
+                    Kind::Boolean,
+                    json!(true),
+                    "Pin Claude's task list above the input, with its progress (it can be folded or closed there).",
+                )
+                .order(12),
+                s(
+                    "chat.view.agentCards",
+                    Kind::Boolean,
+                    json!(true),
+                    "Show each subagent as a card with what it is doing; a click opens its own conversation. Off: their steps appear inline in the chat. Every agent's steps are also written to Output, Claude Agents.",
+                )
+                .order(13),
+                s(
+                    "chat.view.groupTools",
+                    Kind::Boolean,
+                    json!(true),
+                    "Fold three or more finished tool calls in a row to one line (\"Ran 5 tools\"); a click opens them.",
+                )
+                .order(14),
+                s(
+                    "chat.view.highlightMcp",
+                    Kind::Boolean,
+                    json!(true),
+                    "Pick out MCP tool calls: the server as a coloured badge, the tool and its arguments coloured as Disassembly colours operands.",
+                )
+                .order(15),
+                s(
+                    "chat.view.thumbnails",
+                    Kind::Boolean,
+                    json!(true),
+                    "Show pictures (attached, read or returned by tools) as thumbnails; a click shows one large. Off: a count of them.",
+                )
+                .order(16),
             ],
         },
     );
@@ -1458,6 +2956,11 @@ pub fn activate(cx: &mut App) {
                 "Show Chats...",
             )
             .action(
+                "workbench.action.chat.manage",
+                icons::LAYERS,
+                "Manage Chats",
+            )
+            .action(
                 "workbench.action.chat.usage",
                 icons::DASHBOARD,
                 "Token Usage",
@@ -1470,6 +2973,9 @@ pub fn activate(cx: &mut App) {
             .action("workbench.mcp.listServer", icons::PLUG, "MCP Servers")
             .action("workbench.action.openAccounts", icons::ACCOUNT, "Accounts"),
     );
+    contributions::register_editor_type(cx, manager::CHATS_PAGE, |_, window, cx| {
+        manager::create(window, cx)
+    });
     contributions::register_editor_type(cx, accounts::ACCOUNTS, |_, window, cx| {
         let view = cx.new(|cx| accounts::AccountsEditor::new(window, cx));
         contributions::EditorInstance::new(view)
@@ -1495,6 +3001,17 @@ pub fn activate(cx: &mut App) {
             crate::workbench::editors::open_editor(input, true, window, cx);
         };
     let entries: Vec<(Command, &[&str])> = vec![
+        (
+            Command::new(
+                "workbench.action.chat.manage",
+                "Manage Chats",
+                |window, cx| {
+                    crate::workbench::editors::open_editor(manager::input(), true, window, cx);
+                },
+            )
+            .category("Chat"),
+            &[],
+        ),
         (
             Command::new(
                 "workbench.action.openAccounts",

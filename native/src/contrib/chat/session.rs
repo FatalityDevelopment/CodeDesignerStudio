@@ -20,7 +20,7 @@ use futures::{
 use gpui_kit::{AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use serde_json::{Value, json};
 
-use super::transcript::{Answer, ChatItem, Transcript};
+use super::transcript::{Answer, ChatItem, ToolStatus, Transcript};
 
 /// What a message is sent with: the chat's settings when it was sent.
 #[derive(Clone, Debug, PartialEq)]
@@ -239,6 +239,30 @@ pub struct ChatSession {
     /// The `initialize` request's id, and Claude Code's answer to it: its models, agents and commands (skills).
     init_request: Option<String>,
     pub capabilities: Option<Value>,
+    /// What the subagents' steps were last logged as (Output, Claude Agents): item id → its status.
+    logged: HashMap<String, ToolStatus>,
+}
+
+/// The Output channel the subagents' steps go to, so every agent can be followed as it works.
+pub const AGENTS_CHANNEL: &str = "Claude Agents";
+
+/// What an agent is called in the log and on its card: its task's description, else its type.
+pub fn agent_label(input: &Value) -> String {
+    let s = |k: &str| {
+        input
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    s("description")
+        .or_else(|| s("subagent_type"))
+        .unwrap_or("Agent")
+        .to_owned()
+}
+
+/// Whether a tool call starts a subagent.
+pub fn is_agent_tool(name: &str) -> bool {
+    matches!(name, "Task" | "Agent")
 }
 
 /// An answer Claude Code owes over the control channel: what it said, or why it could not.
@@ -266,6 +290,7 @@ impl ChatSession {
             waiting: HashMap::new(),
             init_request: None,
             capabilities: None,
+            logged: HashMap::new(),
         }
     }
 
@@ -298,6 +323,23 @@ impl ChatSession {
             .map(|a| a.iter().filter_map(ChatItem::from_json).collect())
             .unwrap_or_default();
         session.transcript = Transcript::new(items);
+        session.transcript.images = saved
+            .get("images")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        let paths = v
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|p| p.as_str().map(str::to_owned))
+                            .collect();
+                        (k.clone(), paths)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         session.transcript.session_id = saved
             .get("sessionId")
             .and_then(Value::as_str)
@@ -314,6 +356,7 @@ impl ChatSession {
             "sessionId": self.transcript.session_id,
             "items": self.transcript.items.iter().map(ChatItem::to_json).collect::<Vec<_>>(),
             "account": self.account,
+            "images": self.transcript.images,
         });
         let dir = chats_dir();
         let _ = std::fs::create_dir_all(&dir);
@@ -586,6 +629,7 @@ impl ChatSession {
             _ => {}
         }
         self.transcript.ingest(&line);
+        self.log_agents(cx);
         if line.get("type").and_then(Value::as_str) == Some("result") {
             self.updated = now_ms();
             self.busy = false;
@@ -594,6 +638,71 @@ impl ChatSession {
         }
         cx.emit(Changed);
         cx.notify();
+    }
+
+    /// Logs what each subagent started and finished since the last line (Output, Claude Agents).
+    fn log_agents(&mut self, cx: &mut Context<Self>) {
+        let mut lines = Vec::new();
+        for item in &self.transcript.items {
+            let ChatItem::Tool {
+                id,
+                name,
+                input,
+                status,
+                result,
+                parent,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let before = self.logged.get(id).copied();
+            if before == Some(*status) {
+                continue;
+            }
+            let agent = parent.as_ref().and_then(|p| match self.transcript.get(p) {
+                Some(ChatItem::Tool { input, .. }) => Some(agent_label(input)),
+                _ => None,
+            });
+            if is_agent_tool(name) {
+                let label = agent_label(input);
+                match status {
+                    ToolStatus::Running => lines.push(format!("[{label}] started")),
+                    ToolStatus::Done | ToolStatus::Error => {
+                        let word = if *status == ToolStatus::Done {
+                            "finished"
+                        } else {
+                            "failed"
+                        };
+                        let report: String = result
+                            .as_deref()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(600)
+                            .collect();
+                        lines.push(format!("[{label}] {word}"));
+                        lines.extend(report.lines().map(|l| format!("[{label}]   {l}")));
+                    }
+                }
+            } else if let Some(agent) = agent {
+                let d = super::display::describe_tool(name, input);
+                let what = format!(
+                    "{}{}",
+                    d.verb,
+                    d.target.map(|t| format!(" {t}")).unwrap_or_default()
+                );
+                match status {
+                    ToolStatus::Running => lines.push(format!("[{agent}] → {what}")),
+                    ToolStatus::Done => lines.push(format!("[{agent}] ✓ {what}")),
+                    ToolStatus::Error => lines.push(format!("[{agent}] ✗ {what}")),
+                }
+            }
+            self.logged.insert(id.clone(), *status);
+        }
+        for line in lines {
+            let at = crate::platform::output::timestamp();
+            crate::platform::output::append(cx, AGENTS_CHANNEL, format!("{at} {line}"));
+        }
     }
 
     fn respond(&mut self, request_id: &str, response: Value) {
@@ -728,7 +837,13 @@ impl ChatSession {
     }
 
     /// Sends a message. While a turn runs it waits in a queue and goes when the turn ends.
-    pub fn send(&mut self, text: String, options: Options, cx: &mut Context<Self>) {
+    pub fn send(
+        &mut self,
+        text: String,
+        attachments: Vec<String>,
+        options: Options,
+        cx: &mut Context<Self>,
+    ) {
         if self.title == "New Chat" {
             let title: String = text
                 .split_whitespace()
@@ -743,6 +858,9 @@ impl ChatSession {
         }
         let queued = self.busy || !self.queue.is_empty();
         let id = self.transcript.next_id("user");
+        if !attachments.is_empty() {
+            self.transcript.images.insert(id.clone(), attachments);
+        }
         self.transcript.upsert(ChatItem::User {
             id: id.clone(),
             text: text.clone(),
@@ -780,7 +898,7 @@ impl ChatSession {
         if let Some(ChatItem::User { queued: true, .. }) = self.transcript.get(&item_id) {
             self.transcript.remove(&item_id);
             self.transcript.upsert(ChatItem::User {
-                id: item_id,
+                id: item_id.clone(),
                 text: text.clone(),
                 queued: false,
             });
@@ -792,8 +910,26 @@ impl ChatSession {
             return;
         }
         let session = self.transcript.session_id.clone().unwrap_or_default();
+        // Attached pictures go first as image blocks, then the text.
+        let pictures: Vec<Value> = self
+            .transcript
+            .images
+            .get(&item_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| super::images::block(std::path::Path::new(p)))
+            .collect();
+        let content = if pictures.is_empty() {
+            Value::String(text)
+        } else {
+            let mut blocks = pictures;
+            if !text.is_empty() {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
+            Value::Array(blocks)
+        };
         self.write(&json!({
-            "type": "user", "message": { "role": "user", "content": text }, "parent_tool_use_id": null, "session_id": session,
+            "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null, "session_id": session,
         }));
     }
 
