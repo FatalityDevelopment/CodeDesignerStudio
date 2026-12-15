@@ -22,8 +22,26 @@ use crate::{
 };
 
 pub const ACCESS_TRACE: &str = "console.accessTrace";
-/// Spaces whose accesses the emulator traces: the CPUs' buses.
-pub const TRACEABLE: [&str; 3] = ["ee", "ee-ram", "iop"];
+/// Spaces whose accesses a PS2 emulator traces: the CPUs' buses and EE RAM. Other consoles trace their CPUs' buses
+/// (the Xbox's "x86"), as Describe names them.
+const PS2_TRACEABLE: [&str; 3] = ["ee", "ee-ram", "iop"];
+
+/// The spaces the connected emulator traces.
+pub fn traceable(cx: &App) -> Vec<String> {
+    if super::cheats::console_id(cx) == "ps2" {
+        return PS2_TRACEABLE.iter().map(|s| s.to_string()).collect();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for c in target::description(cx)
+        .map(|d| d.cpus.clone())
+        .unwrap_or_default()
+    {
+        if !c.code_space.is_empty() && !out.contains(&c.code_space) {
+            out.push(c.code_space);
+        }
+    }
+    out
+}
 /// Records read back, at most.
 const READ_LIMIT: u64 = 100_000;
 /// Rows drawn, at most (the rest are counted).
@@ -49,14 +67,15 @@ struct TraceState {
 
 impl Global for TraceState {}
 
-/// "iop 1f402016 3" or "ee 0x1000a000 0x100": a space, a hex address, and a length (hex with 0x, else decimal).
-pub fn parse_range(text: &str) -> Result<TraceRange, String> {
+/// "iop 1f402016 3" or "ee 0x1000a000 0x100": a space (one of `traceable`), a hex address, and a length (hex with
+/// 0x, else decimal).
+pub fn parse_range(text: &str, traceable: &[String]) -> Result<TraceRange, String> {
     let parts: Vec<&str> = text.split_whitespace().collect();
     let (Some(space), Some(at)) = (parts.first(), parts.get(1)) else {
         return Err("Type a space, an address and a length: iop 1f402016 3".into());
     };
-    if !TRACEABLE.contains(space) {
-        return Err(format!("Accesses are traced in {}.", TRACEABLE.join(", ")));
+    if !traceable.iter().any(|t| t == space) {
+        return Err(format!("Accesses are traced in {}.", traceable.join(", ")));
     }
     let address = u64::from_str_radix(at.trim_start_matches("0x"), 16)
         .map_err(|_| format!("\"{at}\" is not a hex address."))?;
@@ -81,7 +100,7 @@ pub fn parse_range(text: &str) -> Result<TraceRange, String> {
 }
 
 pub fn can_trace(cx: &App, space: &str) -> bool {
-    target::has_capability(cx, "trace.access") && TRACEABLE.contains(&space)
+    target::has_capability(cx, "trace.access") && traceable(cx).iter().any(|t| t == space)
 }
 
 /// Adds a range (Memory Map's Trace Accesses) and opens Access Trace.
@@ -425,7 +444,7 @@ impl Render for AccessTrace {
                     quick_input::prompt(
                         "Trace accesses to: space, hex address, length (iop 1f402016 3)",
                         |text, _, cx| {
-                            match parse_range(&text) {
+                            match parse_range(&text, &traceable(cx)) {
                                 Ok(r) => {
                                     let s = cx.default_global::<TraceState>();
                                     if !s.ranges.contains(&r) {
@@ -555,14 +574,20 @@ mod tests {
 
     #[test]
     fn reads_a_range_as_typed() {
-        let r = parse_range("iop 1f402016 3").unwrap();
+        let ps2: Vec<String> = PS2_TRACEABLE.iter().map(|s| s.to_string()).collect();
+        let r = parse_range("iop 1f402016 3", &ps2).unwrap();
         assert_eq!(
             (r.space.as_str(), r.address, r.length),
             ("iop", 0x1f40_2016, 3)
         );
-        assert_eq!(parse_range("ee 0x1000a000 0x100").unwrap().length, 0x100);
-        assert_eq!(parse_range("ee 100").unwrap().length, 4);
-        assert!(parse_range("gs 0 4").is_err());
-        assert!(parse_range("ee zz").is_err());
+        assert_eq!(
+            parse_range("ee 0x1000a000 0x100", &ps2).unwrap().length,
+            0x100
+        );
+        assert_eq!(parse_range("ee 100", &ps2).unwrap().length, 4);
+        assert!(parse_range("gs 0 4", &ps2).is_err());
+        assert!(parse_range("ee zz", &ps2).is_err());
+        // The Xbox traces its CPU's bus.
+        assert!(parse_range("x86 80010000 4", &["x86".to_string()]).is_ok());
     }
 }

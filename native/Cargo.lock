@@ -1140,6 +1140,7 @@ dependencies = [
  "prost",
  "protox",
  "raw-window-handle",
+ "resvg",
  "serde_json",
  "sha1_smol",
  "smallvec",

@@ -316,34 +316,6 @@ pub fn format_value(bytes: &[u8], t: ScanType, hex: bool, big_endian: bool) -> S
     }
 }
 
-/// Raw PS2 codes that write `bytes` at an EE RAM address: 0/1/2 codes for 1, 2 and 4 bytes (8 as two words).
-pub fn write_codes(address: u64, bytes: &[u8]) -> Vec<String> {
-    let a = address & 0x01ff_ffff;
-    match bytes.len() {
-        1 => vec![format!("0{a:07X} 000000{:02X}", bytes[0])],
-        2 => vec![format!(
-            "1{a:07X} 0000{:04X}",
-            u16::from_le_bytes([bytes[0], bytes[1]])
-        )],
-        4 => vec![format!(
-            "2{a:07X} {:08X}",
-            u32::from_le_bytes(bytes.try_into().unwrap())
-        )],
-        8 => vec![
-            format!(
-                "2{a:07X} {:08X}",
-                u32::from_le_bytes(bytes[..4].try_into().unwrap())
-            ),
-            format!(
-                "2{:07X} {:08X}",
-                a + 4,
-                u32::from_le_bytes(bytes[4..].try_into().unwrap())
-            ),
-        ],
-        _ => Vec::new(),
-    }
-}
-
 // ── The editor ──────────────────────────────────────────────────────────────
 
 /// A running search: what it looks for, and how far it got.
@@ -992,6 +964,7 @@ impl Render for Scanner {
 
         // ── Results ──
         let be = self.big_endian(cx);
+        let console = super::cheats::console_id(cx);
         let hex = self.session.as_ref().map(|s| s.hex).unwrap_or(self.hex);
         let mut table = div().flex().flex_col().px(px(12.)).py(px(8.)).child(
             div()
@@ -1024,11 +997,9 @@ impl Render for Scanner {
                 .or(r.previous.as_ref())
                 .map(|v| v.bytes.clone())
                 .unwrap_or_default();
-            let codes = if address.space == "ee-ram" {
-                write_codes(address.address, &bytes)
-            } else {
-                Vec::new()
-            };
+            let codes =
+                super::consoles::write_codes(&console, &address.space, address.address, &bytes)
+                    .unwrap_or_default();
             codes_all.extend(codes.iter().cloned());
             let changed = !before.is_empty() && before != now;
             let (go, wr, ptr) = (address.clone(), address.clone(), address.clone());
@@ -1261,19 +1232,5 @@ mod tests {
             "0x000003E8"
         );
         assert_eq!(format_value(b"AB\x01", ScanType::Text, false, false), "AB·");
-    }
-
-    #[test]
-    fn writes_ps2_codes_by_size() {
-        assert_eq!(write_codes(0x0034_7A52, &[0xE7]), ["00347A52 000000E7"]);
-        assert_eq!(
-            write_codes(0x2034_7A50, &[0xE7, 0x03]),
-            ["10347A50 000003E7"]
-        );
-        assert_eq!(
-            write_codes(0x0010_0000, &1000u32.to_le_bytes()),
-            ["20100000 000003E8"]
-        );
-        assert_eq!(write_codes(0x0010_0000, &[1, 0, 0, 0, 2, 0, 0, 0]).len(), 2);
     }
 }

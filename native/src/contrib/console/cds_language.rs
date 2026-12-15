@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::{
     cdp::{self, pb},
     cheats::{self, CdsResult},
+    consoles::{Dialect, PREPROCESSOR, PS2, dialect, script_console},
     target,
 };
 use crate::platform::{
@@ -27,74 +28,10 @@ use crate::platform::{
 
 pub const CHANNEL: &str = "CDS";
 
-/// Directives: lines the compiler reads itself.
-const DIRECTIVES: &[&str] = &[
-    "address",
-    "hexcode",
-    "string",
-    "setreg",
-    "li",
-    "la",
-    "load",
-    "store",
-    "mem",
-    "pointer",
-    "scope",
-    "freeze",
-    "cond",
-    "endcond",
-    "timer",
-    "endtimer",
-    "assert",
-    "breakpoint",
-    "watchpoint",
-    "log",
-    "print",
-];
-/// The preprocessor's words.
-const PREPROCESSOR: &[&str] = &[
-    "const",
-    "alias",
-    "macro",
-    "endmacro",
-    "include",
-    "if",
-    "else",
-    "endif",
-    "while",
-    "endwhile",
-    "repeat",
-    "endrepeat",
-    "function",
-    "extern",
-    "at",
-];
-/// R5900 instructions, with the pseudo-instructions CDS takes.
-const MNEMONICS: &[&str] = &[
-    "add", "addi", "addiu", "addu", "and", "andi", "beq", "beql", "bgez", "bgezal", "bgezall",
-    "bgezl", "bgtz", "bgtzl", "blez", "blezl", "bltz", "bltzal", "bltzall", "bltzl", "bne", "bnel",
-    "break", "dadd", "daddi", "daddiu", "daddu", "div", "divu", "dsll", "dsll32", "dsllv", "dsra",
-    "dsra32", "dsrav", "dsrl", "dsrl32", "dsrlv", "dsub", "dsubu", "j", "jal", "jalr", "jr", "lb",
-    "lbu", "ld", "ldl", "ldr", "lh", "lhu", "lq", "lui", "lw", "lwl", "lwr", "lwu", "lwc1", "mfhi",
-    "mflo", "mthi", "mtlo", "movn", "movz", "mult", "multu", "nor", "or", "ori", "sb", "sd", "sdl",
-    "sdr", "sh", "sll", "sllv", "slt", "slti", "sltiu", "sltu", "sq", "sra", "srav", "srl", "srlv",
-    "sub", "subu", "sw", "swl", "swr", "swc1", "sync", "syscall", "xor", "xori", "mfc0", "mtc0",
-    "mfc1", "mtc1", "add.s", "sub.s", "mul.s", "div.s", "mov.s", "neg.s", "abs.s", "sqrt.s",
-    "cvt.s.w", "cvt.w.s", "c.eq.s", "c.lt.s", "c.le.s", "bc1t", "bc1f", "bc1tl", "bc1fl", "mult1",
-    "div1", "mflo1", "mfhi1", "pand", "por", "pxor", "pnor", "paddw", "psubw", "pcpyld", "pcpyud",
-    "pextlw", "nop", "move", "b", "beqz", "bnez", "not", "neg", "negu", "blt", "bgt", "ble", "bge",
-    "bltu", "bgtu", "bleu", "bgeu",
-];
-const REGISTERS: &[&str] = &[
-    "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
-    "t7", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp",
-    "ra",
-];
-
 // ── Highlighting ────────────────────────────────────────────────────────────
 
 /// The highlight names of a text, as byte ranges (the theme's names: keyword, comment, string, number...).
-pub fn tokens(text: &str) -> Vec<(Range<usize>, &'static str)> {
+pub fn tokens(text: &str, dialect: &Dialect) -> Vec<(Range<usize>, &'static str)> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -122,7 +59,11 @@ pub fn tokens(text: &str) -> Vec<(Range<usize>, &'static str)> {
             i = end;
             continue;
         }
-        if (c == b'/' && bytes.get(i + 1) == Some(&b'/')) || c == b';' || c == b'#' {
+        // `#` starts a comment, except in ARM code, where it starts an immediate (`mov r0, #1`).
+        if (c == b'/' && bytes.get(i + 1) == Some(&b'/'))
+            || c == b';'
+            || c == b'#' && dialect.console != "nds"
+        {
             let end = text[i..].find('\n').map(|e| i + e).unwrap_or(bytes.len());
             out.push((start..end, "comment"));
             i = end;
@@ -148,8 +89,9 @@ pub fn tokens(text: &str) -> Vec<(Range<usize>, &'static str)> {
                 j += 1;
             }
             let word = &text[i + 1..j];
-            let kind = if REGISTERS.contains(&word)
-                || word.starts_with('f')
+            let kind = if dialect.dollar_registers && dialect.registers.contains(&word)
+                || dialect.dollar_registers
+                    && word.starts_with('f')
                     && word[1..].chars().all(|c| c.is_ascii_digit())
                     && word.len() > 1
             {
@@ -196,12 +138,13 @@ pub fn tokens(text: &str) -> Vec<(Range<usize>, &'static str)> {
                 || word.chars().all(|c| c.is_ascii_digit())
             {
                 Some("number")
-            } else if DIRECTIVES.contains(&lower.as_str()) || PREPROCESSOR.contains(&lower.as_str())
+            } else if dialect.directives.contains(&lower.as_str())
+                || PREPROCESSOR.contains(&lower.as_str())
             {
                 Some("keyword")
-            } else if MNEMONICS.contains(&lower.as_str()) {
+            } else if dialect.mnemonics.contains(&lower.as_str()) {
                 Some("function")
-            } else if REGISTERS.contains(&lower.as_str()) {
+            } else if dialect.registers.contains(&lower.as_str()) {
                 Some("variable")
             } else if lower == "hi" || lower == "lo" {
                 Some("keyword")
@@ -237,9 +180,12 @@ impl InputHighlighter for CdsHighlighter {
         text: &Rope,
         _: bool,
         _: &mut Window,
-        _: &mut Context<EditorState>,
+        cx: &mut Context<EditorState>,
     ) {
-        self.tokens = tokens(&text.to_string());
+        // The script's own dialect: its lines say which, else the connected console's.
+        let text = text.to_string();
+        let dialect = dialect(script_console(&text, Some(&cheats::console_id(cx)))).unwrap_or(PS2);
+        self.tokens = tokens(&text, &dialect);
     }
 
     fn styles(
@@ -318,9 +264,12 @@ fn compile_file(
     path: Option<PathBuf>,
     done: impl FnOnce(Result<(CdsResult, Value), String>, &mut App) + 'static,
 ) {
-    let Some(program) = cheats::compiler_program(cx) else {
+    let console = super::consoles::script_console(&source, Some(&cheats::console_id(cx)));
+    let Some(program) = cheats::compiler_program(cx, console) else {
         done(
-            Err("No emulator to compile with: set Ps2Emulator's path, or add a launch configuration.".into()),
+            Err(format!(
+                "No {console} emulator to compile with: set its path in Consoles, or add a launch configuration."
+            )),
             cx,
         );
         return;
@@ -411,6 +360,7 @@ fn apply_command(cx: &mut App) {
         return;
     }
     let name = name_of(&path);
+    let source_text = source.clone();
     compile_file(cx, source, path, move |result, cx| {
         let (r, raw) = match result {
             Ok(x) => x,
@@ -433,7 +383,21 @@ fn apply_command(cx: &mut App) {
         let plan = Plan::of(&raw);
         let plan_marks = Plan::of(&raw);
         let cdp = target::connection(cx);
-        let cpu = target::step_cpu(cx).unwrap_or_else(|| "ee".into());
+        // The script's dialect: its codes' format, and the CPU it is applied to.
+        let dialect = super::consoles::dialect(super::consoles::script_console(
+            &source_text,
+            Some(&cheats::console_id(cx)),
+        ))
+        .unwrap_or(super::consoles::PS2);
+        let cpu = target::description(cx)
+            .and_then(|d| {
+                d.cpus
+                    .iter()
+                    .find(|c| c.id == dialect.cpu)
+                    .map(|c| c.id.clone())
+            })
+            .or_else(|| target::step_cpu(cx))
+            .unwrap_or_else(|| dialect.cpu.into());
         let space = target::description(cx)
             .and_then(|d| {
                 d.cpus
@@ -444,6 +408,7 @@ fn apply_command(cx: &mut App) {
             .unwrap_or_else(|| "ee".into());
         let codes = r.code_list();
         let cheat_name = format!("cds: {name}");
+        let format = dialect.format.to_owned();
         let (mark_cpu, mark_space) = (cpu.clone(), space.clone());
         let Some(cdp) = cdp else { return };
         let task = cdp::run(async move {
@@ -488,7 +453,7 @@ fn apply_command(cx: &mut App) {
                         cheat: Some(pb::Cheat {
                             id: String::new(),
                             name: cheat_name.clone(),
-                            format: "ps2-raw".into(),
+                            format: format.clone(),
                             code: codes
                                 .iter()
                                 .map(cheats::code_text)
@@ -675,9 +640,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn colours_a_ds_script_with_its_own_words() {
+        let t = "address $02000000\nmov r0, #1\nthumb\n";
+        let d = dialect(script_console(t, None)).unwrap();
+        assert_eq!(d.console, "nds");
+        let kinds: Vec<(&str, &str)> = tokens(t, &d)
+            .iter()
+            .map(|(r, k)| (&t[r.clone()], *k))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("address", "keyword"),
+                ("$02000000", "number"),
+                ("mov", "function"),
+                ("r0", "variable"),
+                ("1", "number"),
+                ("thumb", "keyword")
+            ]
+        );
+    }
+
+    #[test]
     fn highlights_cds_as_code_designer_colours_it() {
         let text = "// moon jump\nloop:\n  addiu v0, zero, 1\n  lw $t0, 0($sp)\nfreeze half $00347A52 = 03E7\nj :loop\n20123456 000003E8";
-        let t = tokens(text);
+        let t = tokens(text, &PS2);
         let at = |s: &str| {
             let i = text.find(s).unwrap();
             t.iter().find(|(r, _)| r.start == i).map(|x| x.1)

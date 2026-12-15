@@ -115,6 +115,32 @@ impl Art {
     }
 }
 
+/// An SVG picture drawn at `width` x `height` (the pack's coordinates for it), in GPUI's BGRA order.
+fn render_svg(bytes: &[u8], width: f32, height: f32) -> Option<Arc<RenderImage>> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let (w, h) = (width.round() as u32, height.round() as u32);
+    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
+    let size = tree.size();
+    let transform = tiny_skia::Transform::from_scale(width / size.width(), height / size.height());
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    // Premultiplied RGBA from the rasteriser: straight alpha, then BGRA.
+    let mut data = pixmap.take();
+    for px in data.as_chunks_mut::<4>().0 {
+        let a = px[3] as f32 / 255.;
+        if a > 0. {
+            for c in &mut px[..3] {
+                *c = (*c as f32 / a).round().min(255.) as u8;
+            }
+        }
+        px.swap(0, 2);
+    }
+    let image = image::RgbaImage::from_raw(w, h, data)?;
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![
+        image::Frame::new(image)
+    ])))
+}
+
 fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let mut rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 {
@@ -138,11 +164,14 @@ fn art_entry(pack: &Value, device: &str) -> Option<Value> {
 pub(super) fn art_for(system: &str, device: &str) -> Option<Art> {
     let pack = crate::contrib::packs::for_console(system)?;
     let entry = art_entry(&pack.manifest, device)?;
-    let image = decode(&crate::contrib::packs::read_file(
-        &pack,
-        entry["image"].as_str()?,
-    )?)?;
     let f = |v: &Value| v.as_f64().map(|n| n as f32);
+    let file = entry["image"].as_str()?;
+    let bytes = crate::contrib::packs::read_file(&pack, file)?;
+    let image = if file.to_ascii_lowercase().ends_with(".svg") {
+        render_svg(&bytes, f(&entry["width"])?, f(&entry["height"])?)?
+    } else {
+        decode(&bytes)?
+    };
     let mut buttons: Vec<(String, f32, f32)> = entry["buttons"]
         .as_object()?
         .iter()
@@ -1572,7 +1601,11 @@ mod tests {
             })
         );
         assert!(matches!(art.shapes.get("l1"), Some(Shape::Rect { .. })));
-        assert!(art_for("n64", "dualshock2").is_none());
+        // A console without a picture for the device.
+        assert!(art_for("gb", "dualshock2").is_none());
+        // The DS's picture is an SVG, drawn here.
+        let ds = art_for("nds", "ds-lite").expect("the DS pack's SVG draws");
+        assert_eq!(ds.width, 1200.);
     }
 
     #[test]
