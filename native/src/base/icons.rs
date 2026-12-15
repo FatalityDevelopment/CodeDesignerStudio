@@ -59,6 +59,8 @@ codicons! {
     FOLDER = "folder",
     FOLDER_OPENED = "folder-opened",
     GAME = "game",
+    DISCARD = "discard",
+    REFERENCES = "references",
     DIFF = "diff",
     NOTE = "note",
     ARROW_UP = "arrow-up",
