@@ -3,6 +3,7 @@
 //! in an Output channel of their own. Built for any game with an online service; the PS2's Medius games (SOCOM II)
 //! are the first, through the PS2 pack.
 
+pub mod packets;
 pub mod servers_view;
 pub mod service;
 
@@ -15,6 +16,9 @@ use crate::platform::{
 };
 
 pub fn activate(cx: &mut App) {
+    contributions::register_editor_type(cx, packets::viewer::PACKET_VIEWER, |_, window, cx| {
+        packets::viewer::create(window, cx)
+    });
     contributions::register_editor_type(cx, servers_view::ONLINE_SERVERS, |_, window, cx| {
         servers_view::create(window, cx)
     });
@@ -29,6 +33,12 @@ pub fn activate(cx: &mut App) {
     };
     for command in [
         Command::new("ps2Online.servers", "Online Servers", servers_view::show).category("Online"),
+        Command::new(
+            "network.packetViewer",
+            "Packet Viewer",
+            packets::viewer::show,
+        )
+        .category("Network"),
         Command::new(
             "online.startServer",
             "Start the Online Server",
@@ -73,6 +83,10 @@ pub fn activate(cx: &mut App) {
     menus::register(
         cx,
         MenuEntry::new("run", "6_network", 1., "ps2Online.servers"),
+    );
+    menus::register(
+        cx,
+        MenuEntry::new("run", "6_network", 2., "network.packetViewer"),
     );
     menus::register(
         cx,
