@@ -5,6 +5,7 @@
 
 mod accounts;
 mod claude_info;
+mod code;
 mod customizations;
 mod display;
 mod images;
@@ -13,6 +14,7 @@ mod manager;
 mod mcp;
 mod session;
 pub mod studio;
+mod tab;
 mod transcript;
 pub mod ui_control;
 mod usage;
@@ -27,11 +29,10 @@ use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, ClipboardEntry, Context, Entity, ExternalPaths,
     FocusHandle, Focusable, Global, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent,
     ObjectFit, ParentElement, PathPromptOptions, Render, Rgba, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, WeakEntity, Window,
     component::{
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
-        text::TextView,
         tooltip::Tooltip,
     },
     div, img,
@@ -63,10 +64,11 @@ use transcript::{Answer, ChatItem, ToolStatus};
 
 const CONTAINER: &str = "chat";
 
-/// The open chat and its view.
+/// The open chat and its views: the side bar's, and the chat tab's while one is open.
 struct Chat {
     session: Entity<ChatSession>,
     view: Option<Entity<ChatView>>,
+    tabs: Vec<WeakEntity<ChatView>>,
 }
 
 impl Global for Chat {}
@@ -83,8 +85,17 @@ fn session(cx: &mut App) -> Entity<ChatSession> {
     cx.set_global(Chat {
         session: session.clone(),
         view: None,
+        tabs: Vec::new(),
     });
     session
+}
+
+/// A chat tab's view, so it follows the chat opened (the side bar's is `Chat::view`).
+fn add_view(view: &Entity<ChatView>, cx: &mut App) {
+    session(cx);
+    let tabs = &mut cx.global_mut::<Chat>().tabs;
+    tabs.retain(|v| v.upgrade().is_some());
+    tabs.push(view.downgrade());
 }
 
 fn open(id: String, cx: &mut App) {
@@ -95,20 +106,40 @@ fn open(id: String, cx: &mut App) {
     });
     storage::set("chat.active", id.as_str());
     let session = cx.new(|_| ChatSession::load(&id));
-    let view = cx.global::<Chat>().view.clone();
+    let views: Vec<Entity<ChatView>> = {
+        let c = cx.global::<Chat>();
+        c.view
+            .iter()
+            .cloned()
+            .chain(c.tabs.iter().filter_map(WeakEntity::upgrade))
+            .collect()
+    };
     cx.global_mut::<Chat>().session = session.clone();
-    if let Some(view) = view {
-        view.update(cx, |v, cx| v.attach(session, cx));
+    for view in views {
+        view.update(cx, |v, cx| v.attach(session.clone(), cx));
     }
     cx.refresh_windows();
 }
 
+/// Shows the chat where it is: its tab while one is open, else the side bar.
 fn show(window: &mut Window, cx: &mut App) {
+    if tab::is_open(cx) {
+        workbench::editors::open_editor(tab::input(), true, window, cx);
+        return;
+    }
     workbench::update(cx, |wb, cx| wb.show_auxiliary_container(CONTAINER, cx));
     if let Some(view) = cx.try_global::<Chat>().and_then(|c| c.view.clone()) {
         let input = view.read(cx).input.clone();
         input.update(cx, |s, cx| s.focus(window, cx));
     }
+}
+
+/// The side bar holds the chat (and shows it).
+fn chat_in_side_bar(cx: &App) -> bool {
+    workbench::read(cx, |wb, _| {
+        wb.auxiliary_bar_visible && wb.auxiliary_bar_container == CONTAINER
+    })
+    .unwrap_or(false)
 }
 
 /// Whether one of the chat's extras is on: its own setting, unless Classic view turns them all off.
@@ -226,11 +257,17 @@ pub struct ChatView {
     tasks_closed: Option<String>,
     /// The picture shown large over the chat.
     preview: Option<String>,
+    /// In a tab: the conversation in a column of reading width, and no pinned task list (the tab's widgets list
+    /// the tasks).
+    wide: bool,
     _subscriptions: Vec<Subscription>,
 }
 
+/// How wide the conversation and the input get in a chat tab.
+const COLUMN: f32 = 860.;
+
 impl ChatView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
@@ -257,6 +294,7 @@ impl ChatView {
             tasks_folded: false,
             tasks_closed: None,
             preview: None,
+            wide,
             _subscriptions: vec![enter],
         };
         view.attach(session, cx);
@@ -435,9 +473,11 @@ fn button(
         .child(label)
 }
 
-fn markdown(id: impl Into<SharedString>, text: &str) -> AnyElement {
-    TextView::markdown(gpui_kit::ElementId::Name(id.into()), text.to_owned())
+/// Markdown, its code blocks coloured as the editor colours code.
+fn markdown(id: impl Into<SharedString>, text: &str, cx: &App) -> AnyElement {
+    gpui_kit::base::text::TextView::markdown(gpui_kit::ElementId::Name(id.into()), text.to_owned())
         .selectable(true)
+        .shared_code_block_highlighter(code::highlighter(cx))
         .text_size(px(13.))
         .into_any_element()
 }
@@ -571,7 +611,7 @@ impl ChatView {
             }
             ChatItem::Text { id, text, parent } => div()
                 .when(parent.is_some() && self.agent.is_none(), |d| d.ml(px(18.)))
-                .child(markdown(format!("md-{id}"), text))
+                .child(markdown(format!("md-{id}"), text, cx))
                 .into_any_element(),
             ChatItem::Thinking { id, text, .. } => {
                 let open = self.open.contains(id);
@@ -2023,7 +2063,7 @@ impl ChatView {
                     .child(icon(icons::CHECKLIST, px(14.)).text_color(theme::foreground()))
                     .child("Claude's plan"),
             )
-            .child(markdown(format!("plan-{id}"), &plan))
+            .child(markdown(format!("plan-{id}"), &plan, cx))
             .child(if status == Answer::Pending {
                 div()
                     .flex()
@@ -2506,7 +2546,7 @@ impl Render for ChatView {
                             .text_color(colour::label())
                             .child("TASK"),
                     )
-                    .child(markdown(format!("agent-prompt-{a}"), prompt))
+                    .child(markdown(format!("agent-prompt-{a}"), prompt, cx))
                     .into_any_element(),
             );
         }
@@ -2570,7 +2610,7 @@ impl Render for ChatView {
                             .text_color(colour::done())
                             .child("REPORT"),
                     )
-                    .child(markdown("agent-report", result))
+                    .child(markdown("agent-report", result, cx))
                     .into_any_element(),
             );
         }
@@ -2581,7 +2621,12 @@ impl Render for ChatView {
         {
             list.push(self.render_status(&items, cx));
         }
-        let tasks = self.render_task_panel(&all_items, busy, cx);
+        let wide = self.wide;
+        let tasks = if wide {
+            None
+        } else {
+            self.render_task_panel(&all_items, busy, cx)
+        };
         let preview = self.preview.clone().map(|path| {
             div()
                 .id("chat-preview")
@@ -2661,13 +2706,23 @@ impl Render for ChatView {
                     .px(px(14.))
                     .pt(px(8.))
                     .pb(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(if classic { 10. } else { 8. }))
-                    .children(list.into_iter().map(|el| div().flex_shrink_0().child(el))),
+                    .child(
+                        div()
+                            .w_full()
+                            .when(wide, |d| d.max_w(px(COLUMN)).mx_auto().pt(px(8.)))
+                            .flex()
+                            .flex_col()
+                            .gap(px(if classic { 10. } else { 8. }))
+                            .children(list.into_iter().map(|el| div().flex_shrink_0().child(el))),
+                    ),
             )
             .children(tasks)
-            .child(self.render_input(busy, cx))
+            .child(
+                div()
+                    .w_full()
+                    .when(wide, |d| d.max_w(px(COLUMN)).mx_auto().pb(px(8.)))
+                    .child(self.render_input(busy, cx)),
+            )
             .children(preview)
     }
 }
@@ -2796,7 +2851,7 @@ fn render_view(window: &mut Window, cx: &mut App) -> AnyElement {
     let view = match cx.global::<Chat>().view.clone() {
         Some(v) => v,
         None => {
-            let v = cx.new(|cx| ChatView::new(window, cx));
+            let v = cx.new(|cx| ChatView::new(false, window, cx));
             cx.global_mut::<Chat>().view = Some(v.clone());
             v
         }
@@ -2960,6 +3015,11 @@ pub fn activate(cx: &mut App) {
             })
             .action("workbench.action.chat.newChat", icons::ADD, "New Chat")
             .action(
+                "workbench.action.chat.openInEditor",
+                icons::LINK_EXTERNAL,
+                "Open Chat in Editor",
+            )
+            .action(
                 "workbench.action.chat.history",
                 icons::HISTORY,
                 "Show Chats...",
@@ -2985,6 +3045,7 @@ pub fn activate(cx: &mut App) {
     contributions::register_editor_type(cx, manager::CHATS_PAGE, |_, window, cx| {
         manager::create(window, cx)
     });
+    contributions::register_editor_type(cx, tab::CHAT_TAB, |_, window, cx| tab::create(window, cx));
     contributions::register_editor_type(cx, accounts::ACCOUNTS, |_, window, cx| {
         let view = cx.new(|cx| accounts::AccountsEditor::new(window, cx));
         contributions::EditorInstance::new(view)
@@ -3059,12 +3120,59 @@ pub fn activate(cx: &mut App) {
             &[],
         ),
         (
+            Command::new(
+                "workbench.action.chat.openInEditor",
+                "Open Chat in Editor",
+                |window, cx| {
+                    // The chat moves: the side bar that held it closes.
+                    if chat_in_side_bar(cx) {
+                        workbench::update(cx, |wb, cx| {
+                            wb.auxiliary_bar_visible = false;
+                            wb.save_layout();
+                            cx.notify();
+                        });
+                    }
+                    workbench::editors::open_editor(tab::input(), true, window, cx);
+                },
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
+            Command::new(
+                "workbench.action.chat.openInSidebar",
+                "Open Chat in Side Bar",
+                |window, cx| {
+                    let tabs: Vec<(usize, usize)> = workbench::read(cx, |wb, _| {
+                        wb.groups
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(g, group)| {
+                                group
+                                    .editors
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, e)| e.input.type_id == tab::CHAT_TAB)
+                                    .map(move |(ix, _)| (g, ix))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                    // Last first, so the positions before hold.
+                    for (g, ix) in tabs.into_iter().rev() {
+                        workbench::editors::close_editor(g, ix, window, cx);
+                    }
+                    show(window, cx);
+                },
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
             Command::new("workbench.action.chat.open", "Open Chat", |window, cx| {
-                let open = workbench::read(cx, |wb, _| {
-                    wb.auxiliary_bar_visible && wb.auxiliary_bar_container == CONTAINER
-                })
-                .unwrap_or(false);
-                if open {
+                if tab::is_open(cx) {
+                    show(window, cx);
+                } else if chat_in_side_bar(cx) {
                     workbench::update(cx, |wb, cx| {
                         wb.auxiliary_bar_visible = false;
                         wb.save_layout();

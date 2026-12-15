@@ -123,6 +123,9 @@ codicons! {
     SYMBOL_NAMESPACE = "symbol-namespace",
     SYMBOL_FIELD = "symbol-field",
     DEVICE_CAMERA = "device-camera",
+    LINK_EXTERNAL = "link-external",
+    GIT_BRANCH = "git-branch",
+    SCREEN_NORMAL = "screen-normal",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).
