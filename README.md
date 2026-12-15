@@ -175,6 +175,10 @@ debugger and its memory regions.
   idle, green while running, red while paused and amber while an AI is at work (the chat, or an agent using
   Studio's tools). Output follows its last line until you scroll up; a click in it, switching channel or coming back
   to the window follows it again.
+- **Token Usage and Agents & Skills** (native, the chat's title bar): Token Usage asks Claude Code what fills the
+  chat's context (its /context and /usage over the control channel) and adds up each turn and tool result; the
+  context meter sits in the chat header and the status bar. Agents & Skills lists and creates agents, skills,
+  commands, CLAUDE.md files and hooks for you and for the open folder, with Claude Code's built-in ones read-only.
 - **Game artwork:** the Run view shows the loaded game's box cover and title (from the pack's game list when the
   emulator gives only a serial). Covers come from your own artwork folder for the console when you name one
   (Settings > Emulators > Artwork Folders; images named by No-Intro title or by serial, matched against the game

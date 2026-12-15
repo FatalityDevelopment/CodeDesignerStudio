@@ -4,12 +4,14 @@
 //! get their own cards), and the input picks the model, effort and what Claude may do without asking.
 
 mod accounts;
+mod customizations;
 mod display;
 mod mcp;
 mod session;
 pub mod studio;
 mod transcript;
 pub mod ui_control;
+mod usage;
 
 use std::collections::{HashMap, HashSet};
 
@@ -471,6 +473,7 @@ impl ChatView {
                 status,
                 result,
                 parent,
+                ..
             } => {
                 if name == "TodoWrite" {
                     return Some(self.render_todos(input));
@@ -1156,7 +1159,8 @@ impl Render for ChatView {
             items.last(),
             Some(ChatItem::Text { .. } | ChatItem::Thinking { .. })
         );
-        let header = (model.is_some() || !servers.is_empty()).then(|| {
+        let meter = usage::context_meter(cx);
+        let header = (model.is_some() || !servers.is_empty() || meter.is_some()).then(|| {
             let failed = servers.iter().filter(|s| s.1 != "connected").count();
             let tip = servers
                 .iter()
@@ -1195,6 +1199,8 @@ impl Render for ChatView {
                             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
                     )
                 })
+                .child(div().flex_1())
+                .children(meter)
         });
         let mut list: Vec<AnyElement> = Vec::new();
         if items.is_empty() {
@@ -1356,7 +1362,21 @@ fn register_settings(cx: &mut App) {
     );
 }
 
+/// What Claude Code said it offers (its initialize answer): models, agents, commands and skills.
+fn capabilities(cx: &App) -> Option<serde_json::Value> {
+    cx.try_global::<Chat>()?
+        .session
+        .read(cx)
+        .capabilities
+        .clone()
+}
+
 pub fn activate(cx: &mut App) {
+    usage::activate(cx);
+    contributions::register_editor_type(cx, customizations::CUSTOMIZATIONS, |_, window, cx| {
+        let view = cx.new(|cx| customizations::CustomizationsEditor::new(window, cx));
+        contributions::EditorInstance::new(view)
+    });
     register_settings(cx);
     ui_control::start(cx);
     contributions::register_view_container(
@@ -1384,6 +1404,16 @@ pub fn activate(cx: &mut App) {
                 "workbench.action.chat.history",
                 icons::HISTORY,
                 "Show Chats...",
+            )
+            .action(
+                "workbench.action.chat.usage",
+                icons::DASHBOARD,
+                "Token Usage",
+            )
+            .action(
+                "workbench.action.chat.customizations",
+                icons::HUBOT,
+                "Agents & Skills",
             )
             .action("workbench.mcp.listServer", icons::PLUG, "MCP Servers")
             .action("workbench.action.openAccounts", icons::ACCOUNT, "Accounts"),
@@ -1419,6 +1449,23 @@ pub fn activate(cx: &mut App) {
                 "Accounts",
                 move |window, cx| {
                     open_screen(accounts::ACCOUNTS, "Accounts", icons::ACCOUNT, window, cx)
+                },
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
+            Command::new(
+                "workbench.action.chat.customizations",
+                "Agents & Skills",
+                move |window, cx| {
+                    open_screen(
+                        customizations::CUSTOMIZATIONS,
+                        "Agents & Skills",
+                        icons::HUBOT,
+                        window,
+                        cx,
+                    )
                 },
             )
             .category("Chat"),

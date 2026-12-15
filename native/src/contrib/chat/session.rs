@@ -5,7 +5,7 @@
 //! either build, and continue with --resume.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -13,7 +13,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use futures::{StreamExt, channel::mpsc};
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui_kit::{AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use serde_json::{Value, json};
 
@@ -231,7 +234,15 @@ pub struct ChatSession {
     /// Messages sent while a turn ran, waiting for it to end.
     queue: Vec<(String, String, Options)>,
     requests: u64,
+    /// Our questions to Claude Code over the control channel, waiting for its answer.
+    waiting: HashMap<String, oneshot::Sender<Result<Value, String>>>,
+    /// The `initialize` request's id, and Claude Code's answer to it: its models, agents and commands (skills).
+    init_request: Option<String>,
+    pub capabilities: Option<Value>,
 }
+
+/// An answer Claude Code owes over the control channel: what it said, or why it could not.
+pub type Answered = oneshot::Receiver<Result<Value, String>>;
 
 /// The session changed (items, busy): views draw again.
 pub struct Changed;
@@ -252,6 +263,9 @@ impl ChatSession {
             always_allow: HashSet::new(),
             queue: Vec::new(),
             requests: 0,
+            waiting: HashMap::new(),
+            init_request: None,
+            capabilities: None,
         }
     }
 
@@ -471,6 +485,7 @@ impl ChatSession {
         });
         let id = self.request_id();
         self.write(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "initialize" } }));
+        self.init_request = Some(id);
         true
     }
 
@@ -514,6 +529,8 @@ impl ChatSession {
     }
 
     pub fn stop(&mut self) {
+        // Questions it had not answered get no answer now.
+        self.waiting.clear();
         if let Some(mut p) = self.process.take() {
             let _ = p.child.kill();
             let _ = p.child.wait();
@@ -537,7 +554,35 @@ impl ChatSession {
                 self.control_request(id, line.get("request").cloned().unwrap_or(Value::Null), cx);
                 return;
             }
-            Some("control_response" | "control_cancel_request") => return,
+            Some("control_response") => {
+                let r = line.get("response").cloned().unwrap_or(Value::Null);
+                let id = r
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if self.init_request.as_deref() == Some(id) {
+                    if let Some(answer) = r.get("response").filter(|a| a.is_object()) {
+                        self.capabilities = Some(answer.clone());
+                        cx.emit(Changed);
+                    }
+                    return;
+                }
+                if let Some(tx) = self.waiting.remove(id) {
+                    let _ = tx.send(
+                        if r.get("subtype").and_then(Value::as_str) == Some("error") {
+                            Err(r
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Claude Code refused the request")
+                                .to_owned())
+                        } else {
+                            Ok(r.get("response").cloned().unwrap_or(json!({})))
+                        },
+                    );
+                }
+                return;
+            }
+            Some("control_cancel_request") => return,
             _ => {}
         }
         self.transcript.ingest(&line);
@@ -651,6 +696,35 @@ impl ChatSession {
         });
         cx.emit(Changed);
         cx.notify();
+    }
+
+    /// Asks the running Claude Code something over the control channel (`get_context_usage`, `get_usage`).
+    fn query(&mut self, request: Value) -> Answered {
+        let (tx, rx) = oneshot::channel();
+        if self.process.is_none() {
+            let _ = tx.send(Err("Claude Code is not running".into()));
+            return rx;
+        }
+        let id = self.request_id();
+        self.waiting.insert(id.clone(), tx);
+        self.write(&json!({ "type": "control_request", "request_id": id, "request": request }));
+        rx
+    }
+
+    /// What fills this chat's context and what the session has used, as /context and /usage show them. Starts
+    /// Claude Code for the chat (resuming it) when it is not running; a running turn is asked as it is.
+    pub fn usage(
+        &mut self,
+        options: &Options,
+        cx: &mut Context<Self>,
+    ) -> Option<(Answered, Answered)> {
+        if !self.busy && !self.start(options, cx) {
+            return None;
+        }
+        Some((
+            self.query(json!({ "subtype": "get_context_usage", "detail": "full" })),
+            self.query(json!({ "subtype": "get_usage", "skip_behaviors": true })),
+        ))
     }
 
     /// Sends a message. While a turn runs it waits in a queue and goes when the turn ends.
