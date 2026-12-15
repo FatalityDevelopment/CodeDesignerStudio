@@ -3,7 +3,8 @@
 //! - views: a pane inside a container;
 //! - editor types: what an editor tab shows for a given input;
 //! - status bar items;
-//! - floating widgets over the editor area (the debug toolbar).
+//! - floating widgets over the editor area (the debug toolbar);
+//! - text languages: highlighting and checking for a file extension (Code Designer Script).
 //!
 //! The workbench only renders what is registered.
 
@@ -201,6 +202,36 @@ pub struct StatusItem {
 /// (`None`) while it has nothing to show.
 pub type RenderFloating = Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
 
+/// A problem a checker found in a text file: 0-based line, the columns it spans, whether it is an error.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextProblem {
+    pub line: u32,
+    pub start: u32,
+    pub end: u32,
+    pub error: bool,
+    pub message: SharedString,
+}
+
+/// Checks a file's text (from `path`, for its includes); calls back with what it found.
+pub type TextCheck = Rc<
+    dyn Fn(
+        String,
+        Option<std::path::PathBuf>,
+        &mut App,
+        Box<dyn FnOnce(Vec<TextProblem>, &mut App)>,
+    ),
+>;
+
+/// A language for files with an extension: its highlighter, and a checker run a moment after typing stops.
+pub struct TextLanguage {
+    pub extension: &'static str,
+    /// The language's id, as the editor and status bar name it ("cds").
+    pub id: &'static str,
+    pub name: &'static str,
+    pub highlighter: gpui_kit::component::input::InputHighlighterFactory,
+    pub check: Option<TextCheck>,
+}
+
 #[derive(Default)]
 pub struct Contributions {
     pub containers: Vec<ViewContainer>,
@@ -208,6 +239,7 @@ pub struct Contributions {
     pub editor_types: Vec<EditorType>,
     pub status_items: Vec<Rc<StatusItem>>,
     pub floating: Vec<RenderFloating>,
+    pub text_languages: Vec<Rc<TextLanguage>>,
 }
 
 impl Global for Contributions {}
@@ -250,6 +282,31 @@ pub fn register_floating(
     cx.default_global::<Contributions>()
         .floating
         .push(Rc::new(render));
+}
+
+pub fn register_text_language(cx: &mut App, language: TextLanguage) {
+    cx.default_global::<Contributions>()
+        .text_languages
+        .push(Rc::new(language));
+}
+
+/// The language registered for a file's extension, if any.
+pub fn text_language(cx: &App, path: &std::path::Path) -> Option<Rc<TextLanguage>> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    cx.try_global::<Contributions>()?
+        .text_languages
+        .iter()
+        .find(|l| l.extension == ext)
+        .cloned()
+}
+
+/// A registered language's name, by its id ("cds": "Code Designer Script").
+pub fn text_language_name(cx: &App, id: &str) -> Option<&'static str> {
+    cx.try_global::<Contributions>()?
+        .text_languages
+        .iter()
+        .find(|l| l.id == id)
+        .map(|l| l.name)
 }
 
 pub fn floating(cx: &App) -> Vec<RenderFloating> {

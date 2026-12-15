@@ -179,6 +179,10 @@ debugger and its memory regions.
   emulator's own compiler (`ps2 cds compile - --json`) and sends them once or to its cheat engine. The Cheat Manager
   keeps a game's cheat lists (`cheats/<serial>/<list>.json` in the open folder, or Studio's folder with none open,
   the web build's files): tick, name, section, source compiled as you type, notes; Compile, Send, Save .bin.
+- **Code Designer Script files** (native): `.cds` files are highlighted and checked by the emulator's compiler a
+  moment after typing stops (errors and warnings under the text). CDS: Compile writes the codes to the CDS output;
+  CDS: Apply checks the script's asserts, puts its codes in the cheat engine and sets its breakpoints and
+  watchpoints. Languages like this register through `contributions::register_text_language`.
 - **Token Usage and Agents & Skills** (native, the chat's title bar): Token Usage asks Claude Code what fills the
   chat's context (its /context and /usage over the control channel) and adds up each turn and tool result; the
   context meter sits in the chat header and the status bar. Agents & Skills lists and creates agents, skills,
