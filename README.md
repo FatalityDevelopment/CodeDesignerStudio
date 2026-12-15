@@ -183,6 +183,10 @@ debugger and its memory regions.
   moment after typing stops (errors and warnings under the text). CDS: Compile writes the codes to the CDS output;
   CDS: Apply checks the script's asserts, puts its codes in the cheat engine and sets its breakpoints and
   watchpoints. Languages like this register through `contributions::register_text_language`.
+- **Snapshots and Memory Diff** (native): the Snapshot Manager (Run view's camera button) takes snapshots of the
+  running game (the chosen memory, the screen, the machine state) into the web build's `snapshots/<serial>/`
+  folders, restores, renames, notes, deletes and compares them, and reads one address in every snapshot (Address
+  History). Memory Diff shows the changed words between two snapshots or a snapshot and memory now, copied as codes.
 - **Token Usage and Agents & Skills** (native, the chat's title bar): Token Usage asks Claude Code what fills the
   chat's context (its /context and /usage over the control channel) and adds up each turn and tool result; the
   context meter sits in the chat header and the status bar. Agents & Skills lists and creates agents, skills,

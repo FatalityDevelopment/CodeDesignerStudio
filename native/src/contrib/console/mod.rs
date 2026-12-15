@@ -25,6 +25,8 @@ mod memory;
 mod placeholder_panes;
 mod run_info;
 mod setup;
+mod snapshot_views;
+mod snapshots;
 pub mod target;
 
 use std::rc::Rc;
@@ -354,6 +356,16 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                 ))
                                 .on_click(|_, window, cx| {
                                     commands::execute("console.controller", window, cx)
+                                }),
+                        )
+                        .child(
+                            parts::action_button("console-snapshots", icons::DEVICE_CAMERA)
+                                .tooltip(parts::command_tooltip(
+                                    "Snapshots: save memory and the screen, compare, restore, address history",
+                                    "console.snapshotManager",
+                                ))
+                                .on_click(|_, window, cx| {
+                                    commands::execute("console.snapshotManager", window, cx)
                                 }),
                         )
                         .child(
@@ -903,6 +915,14 @@ pub fn activate(cx: &mut App) {
     });
     contributions::register_floating(cx, debug_toolbar::render);
     cds_language::activate(cx);
+    contributions::register_editor_type(cx, snapshot_views::SNAPSHOT_MANAGER, |_, window, cx| {
+        let view = cx.new(|cx| snapshot_views::SnapshotManager::new(window, cx));
+        contributions::EditorInstance::new(view)
+    });
+    contributions::register_editor_type(cx, snapshot_views::MEMORY_DIFF, |_, _, cx| {
+        let view = cx.new(snapshot_views::MemoryDiff::new);
+        contributions::EditorInstance::new(view)
+    });
     contributions::register_editor_type(cx, cheat_manager::CHEAT_MANAGER, |_, window, cx| {
         let view = cx.new(|cx| cheat_manager::CheatManager::new(window, cx));
         contributions::EditorInstance::new(view)
@@ -1199,6 +1219,38 @@ pub fn activate(cx: &mut App) {
                     )
                 },
             )
+            .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::new(
+                "console.snapshotManager",
+                "Snapshot Manager",
+                |window, cx| {
+                    open_editor(
+                        snapshot_views::SNAPSHOT_MANAGER,
+                        "Snapshot Manager",
+                        icons::DEVICE_CAMERA,
+                        window,
+                        cx,
+                    )
+                },
+            )
+            .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.memoryDiff", "Memory Diff", |window, cx| {
+                open_editor(
+                    snapshot_views::MEMORY_DIFF,
+                    "Memory Diff",
+                    icons::DIFF,
+                    window,
+                    cx,
+                )
+            })
             .category("Run"),
             &[],
             None,
