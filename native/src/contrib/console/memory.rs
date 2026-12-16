@@ -259,40 +259,35 @@ impl MemoryEditor {
             }),
             peek: true,
         };
-        target::call(
-            cx,
-            "Memory.Read",
-            |c| async move { c.memory_client().read(request).await },
-            move |reply, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    if mine != this.reads {
-                        return;
-                    }
-                    let next = Page {
-                        address,
-                        data: reply.data,
-                        unreadable: reply
-                            .unreadable
-                            .iter()
-                            .map(|u| (u.offset, u.length))
-                            .collect(),
-                    };
-                    this.changed = match &this.page {
-                        Some(before) if before.address == next.address => next
-                            .data
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, b)| before.data.get(*i).is_some_and(|old| old != *b))
-                            .map(|(i, _)| address + i as u64)
-                            .collect(),
-                        _ => HashSet::new(),
-                    };
-                    this.page = Some(next);
-                    this.problem = None;
-                    cx.notify();
-                });
-            },
-        );
+        super::memory_dump::read_memory(cx, request, move |reply, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                if mine != this.reads {
+                    return;
+                }
+                let next = Page {
+                    address,
+                    data: reply.data,
+                    unreadable: reply
+                        .unreadable
+                        .iter()
+                        .map(|u| (u.offset, u.length))
+                        .collect(),
+                };
+                this.changed = match &this.page {
+                    Some(before) if before.address == next.address => next
+                        .data
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, b)| before.data.get(*i).is_some_and(|old| old != *b))
+                        .map(|(i, _)| address + i as u64)
+                        .collect(),
+                    _ => HashSet::new(),
+                };
+                this.page = Some(next);
+                this.problem = None;
+                cx.notify();
+            });
+        });
     }
 
     fn write_byte(&mut self, offset: u64, value: u8, cx: &mut Context<Self>) {
@@ -305,14 +300,9 @@ impl MemoryEditor {
             }),
             data: vec![value],
         };
-        target::call(
-            cx,
-            "Memory.Write",
-            |c| async move { c.memory_client().write(request).await },
-            move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.read(cx));
-            },
-        );
+        super::memory_dump::write_memory(cx, request, move |cx| {
+            let _ = weak.update(cx, |this, cx| this.read(cx));
+        });
     }
 
     fn scroll_rows(&mut self, delta: i64, cx: &mut Context<Self>) {
@@ -433,7 +423,9 @@ impl Focusable for MemoryEditor {
 
 impl Render for MemoryEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let connected = target::console(cx).is_some_and(|c| c.state == State::Connected);
+        // A memory dump reads without an emulator.
+        let connected = target::console(cx).is_some_and(|c| c.state == State::Connected)
+            || super::memory_dump::any(cx);
         let Some(d) = target::description(cx).filter(|_| connected).cloned() else {
             return div()
                 .p(px(20.))

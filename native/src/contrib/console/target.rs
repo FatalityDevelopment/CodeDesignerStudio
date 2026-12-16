@@ -43,6 +43,8 @@ pub struct Console {
     pub error: Option<String>,
     pub hello: Option<pb::HelloReply>,
     pub description: Option<pb::TargetDescription>,
+    /// The description the views see: the target's with the open memory dumps added (memory_dump.rs).
+    merged: Option<pb::TargetDescription>,
     /// Where the target is paused (from Session events and calls); None while it runs.
     pub paused: Option<pb::PauseInfo>,
     /// Register values per CPU, read when the target pauses.
@@ -68,9 +70,17 @@ pub fn console(cx: &App) -> Option<&Console> {
 }
 
 fn update<R>(cx: &mut App, f: impl FnOnce(&mut Console) -> R) -> R {
-    let r = f(cx.default_global::<Console>());
+    let dumps = super::memory_dump::list(cx);
+    let c = cx.default_global::<Console>();
+    let r = f(c);
+    c.merged = super::memory_dump::merge(c.description.as_ref(), &dumps);
     cx.refresh_windows();
     r
+}
+
+/// Makes the description again after the memory dumps change.
+pub fn remerge(cx: &mut App) {
+    update(cx, |_| ());
 }
 
 pub fn is_connected(cx: &App) -> bool {
@@ -838,8 +848,9 @@ pub fn toggle_breakpoint(cpu: String, address: u64, cx: &mut App) {
     }
 }
 
+/// The target's description with the open memory dumps' CPUs and spaces (only those while none is connected).
 pub fn description(cx: &App) -> Option<&pb::TargetDescription> {
-    console(cx)?.description.as_ref()
+    console(cx)?.merged.as_ref()
 }
 
 #[cfg(test)]
