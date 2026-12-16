@@ -241,6 +241,35 @@ pub struct Contributions {
     pub floating: Vec<RenderFloating>,
     pub text_languages: Vec<Rc<TextLanguage>>,
     pub file_editors: Vec<FileEditor>,
+    pub title_actions: Vec<Rc<EditorTitleAction>>,
+}
+
+/// A button in an editor group's title bar, shown while its active editor is one `when` takes (VS Code's
+/// editor/title menu: Open Preview to the Side on a Markdown file).
+pub struct EditorTitleAction {
+    pub command: &'static str,
+    pub icon: crate::base::icons::Glyph,
+    pub title: &'static str,
+    pub when: Rc<dyn Fn(&EditorInput) -> bool>,
+}
+
+pub fn register_editor_title_action(cx: &mut App, action: EditorTitleAction) {
+    cx.default_global::<Contributions>()
+        .title_actions
+        .push(Rc::new(action));
+}
+
+/// The title bar buttons for an editor.
+pub fn editor_title_actions(cx: &App, input: &EditorInput) -> Vec<Rc<EditorTitleAction>> {
+    cx.try_global::<Contributions>()
+        .map(|c| {
+            c.title_actions
+                .iter()
+                .filter(|a| (a.when)(input))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Opens some files in an editor of their own instead of the text editor (a console workspace in its form): the

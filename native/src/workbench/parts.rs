@@ -507,6 +507,24 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
                 .pr(px(8.))
                 .border_b_1()
                 .border_color(theme::tabs_border())
+                .children(
+                    group
+                        .active_editor()
+                        .map(|e| crate::platform::contributions::editor_title_actions(cx, &e.input))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, a)| {
+                            let command = a.command;
+                            action_button(SharedString::from(format!("title-{g}-{i}")), a.icon)
+                                .tooltip(command_tooltip(a.title, command))
+                                .on_click(move |_, window, cx| {
+                                    editors::focus_group(g, window, cx);
+                                    commands::execute(command, window, cx)
+                                })
+                        })
+                        .collect::<Vec<_>>(),
+                )
                 .child(
                     action_button(
                         SharedString::from(format!("split-{g}")),

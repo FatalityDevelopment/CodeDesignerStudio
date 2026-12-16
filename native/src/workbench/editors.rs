@@ -129,6 +129,23 @@ pub fn open_editor(input: EditorInput, pinned: bool, window: &mut Window, cx: &m
     update_title(window, cx);
 }
 
+/// Opens `input` beside the active group (VS Code's "to the side"): in the group to its right, made when there is
+/// none.
+pub fn open_to_side(input: EditorInput, window: &mut Window, cx: &mut App) {
+    update(cx, |wb, cx| {
+        let at = wb.active_group + 1;
+        if at >= wb.groups.len() {
+            wb.groups.push(EditorGroup {
+                editors: Vec::new(),
+                active: None,
+            });
+        }
+        wb.active_group = at;
+        cx.notify();
+    });
+    open_editor(input, true, window, cx);
+}
+
 /// Split Editor (Ctrl+\): the active editor, also in a new group to the right of the active one.
 pub fn split_editor(window: &mut Window, cx: &mut App) {
     update(cx, |wb, cx| {

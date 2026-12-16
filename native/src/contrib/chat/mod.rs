@@ -5,7 +5,7 @@
 
 mod accounts;
 mod claude_info;
-mod code;
+pub mod code;
 mod customizations;
 mod display;
 mod images;

@@ -8,6 +8,7 @@ mod editor_commands;
 pub mod explorer;
 pub mod files;
 pub mod hex;
+mod markdown;
 pub mod online;
 pub mod output;
 pub mod packs;
@@ -27,6 +28,7 @@ pub fn activate_contributions(cx: &mut App) {
     explorer::activate(cx);
     files::activate(cx);
     editor_commands::activate(cx);
+    markdown::activate(cx);
     output::activate(cx);
     terminal::activate(cx);
     packs::activate(cx);
