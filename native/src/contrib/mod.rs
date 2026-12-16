@@ -4,6 +4,7 @@
 pub mod chat;
 pub mod console;
 pub mod debug_commands;
+mod editor_commands;
 pub mod explorer;
 pub mod files;
 pub mod hex;
@@ -25,6 +26,7 @@ pub fn activate_contributions(cx: &mut App) {
     workbench_actions::activate(cx);
     explorer::activate(cx);
     files::activate(cx);
+    editor_commands::activate(cx);
     output::activate(cx);
     terminal::activate(cx);
     packs::activate(cx);
