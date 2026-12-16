@@ -116,6 +116,17 @@ fn read_games(system: &str) -> HashMap<String, KnownGame> {
     }
 }
 
+/// Every game in a console's list: (normalized serial, title and region).
+pub fn game_list(system: &str) -> Vec<(String, KnownGame)> {
+    if system.is_empty() {
+        return Vec::new();
+    }
+    games(system)
+        .iter()
+        .map(|(s, g)| (s.clone(), g.clone()))
+        .collect()
+}
+
 /// A game by serial from its console's list, in its installed pack.
 pub fn known_game(system: &str, serial: &str) -> Option<&'static KnownGame> {
     if system.is_empty() || serial.trim().is_empty() {

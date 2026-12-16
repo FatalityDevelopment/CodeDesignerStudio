@@ -137,7 +137,12 @@ fn info_row(
 
 /// The box: the cover once found, else a plain case with the game's initials.
 fn cover_box(cover: Cover, title: &str) -> AnyElement {
-    const WIDTH: f32 = 72.;
+    cover_box_sized(cover, title, 72.)
+}
+
+/// A game's cover `width` wide (its initials on a case while there is no picture).
+pub(super) fn cover_box_sized(cover: Cover, title: &str, width: f32) -> AnyElement {
+    let initials_size = (width / 5.).clamp(9., 28.);
     let (picture, aspect) = match cover {
         Cover::Ready(image, aspect) => (Some(image), aspect),
         _ => (None, CASE_ASPECT),
@@ -145,8 +150,8 @@ fn cover_box(cover: Cover, title: &str) -> AnyElement {
     div()
         .relative()
         .flex_none()
-        .w(px(WIDTH))
-        .h(px(WIDTH / aspect))
+        .w(px(width))
+        .h(px(width / aspect))
         .rounded(px(3.))
         .overflow_hidden()
         .bg(rgb(0x222b3d))
@@ -154,7 +159,7 @@ fn cover_box(cover: Cover, title: &str) -> AnyElement {
             Some(image) => d.child(img(image).size_full()),
             None => d.flex().items_center().justify_center().child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(px(initials_size))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .text_color(rgba(0xffffff8c))
                     .child(game_art::initials(title)),

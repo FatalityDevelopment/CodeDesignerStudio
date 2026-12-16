@@ -12,6 +12,7 @@ mod cheat_porter;
 mod cheats;
 mod cheats_view;
 mod code_porter;
+mod compatibility;
 mod consoles;
 mod controller;
 mod debug_toolbar;
@@ -942,6 +943,14 @@ pub fn activate(cx: &mut App) {
         let view = cx.new(|cx| snapshot_views::SnapshotManager::new(window, cx));
         contributions::EditorInstance::new(view)
     });
+    contributions::register_editor_type(cx, compatibility::COMPATIBILITY, |_, window, cx| {
+        let view = cx.new(|cx| compatibility::Compatibility::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, code_porter::CODE_PORTER, |_, window, cx| {
         let view = cx.new(|cx| code_porter::CodePorter::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1022,10 +1031,18 @@ pub fn activate(cx: &mut App) {
                     })
                     .unwrap_or_else(|| "Emulator".into())
             })
+            .action("console.start", icons::DEBUG_START, "Start Emulator…")
+            .action("console.openGame", icons::DEVICE_DESKTOP, "Game")
+            .action("console.setup", icons::SETTINGS_GEAR, "Console Setup")
             .action(
-                "console.startConfiguration",
-                icons::DEBUG_START,
-                "Start Emulator…",
+                "console.compatibility",
+                icons::CHECKLIST,
+                "Game Compatibility",
+            )
+            .action(
+                "debugCommands.show",
+                icons::DEBUG_CONSOLE,
+                "Debug Commands (Bots and Scripts)",
             ),
     );
     contributions::register_view(
@@ -1571,6 +1588,16 @@ pub fn activate(cx: &mut App) {
                 },
             )
             .hidden(),
+            &[],
+            None,
+        ),
+        (
+            Command::new(
+                "console.compatibility",
+                "Game Compatibility",
+                compatibility::show,
+            )
+            .category("Console"),
             &[],
             None,
         ),
