@@ -1168,11 +1168,13 @@ pub fn activate(cx: &mut App) {
     );
     contributions::register_view(
         cx,
-        View::new("packs.list", "consoles", "Console Packs", render_list).action(
-            "packs.installFromFolder",
-            icons::ADD,
-            "Install from Folder…",
-        ),
+        View::new("packs.list", "consoles", "Console Packs", render_list)
+            .action(
+                "packs.installFromFolder",
+                icons::ADD,
+                "Install from Folder…",
+            )
+            .action("packs.refresh", icons::REFRESH, "Refresh"),
     );
     contributions::register_editor_type(cx, DETAILS, |input, _, cx| {
         let id = input.resource.trim_start_matches("pack:").to_owned();
@@ -1181,6 +1183,65 @@ pub fn activate(cx: &mut App) {
             id,
         }))
     });
+    commands::register(
+        cx,
+        Command::new("packs.refresh", "Refresh Console Packs", |_, cx| reload(cx))
+            .category("Consoles"),
+    );
+    commands::register(
+        cx,
+        Command::new("packs.show", "Show Console Packs", |window, cx| {
+            commands::execute("workbench.view.consoles", window, cx)
+        })
+        .category("Consoles"),
+    );
+    commands::register(
+        cx,
+        Command::with_arg(
+            "packs.uninstall",
+            "Uninstall Console Pack…",
+            |arg, window, cx| {
+                if let Some(id) = arg {
+                    match uninstall(&id, cx) {
+                        Ok(()) => {
+                            crate::platform::output::log(cx, format!("Uninstalled the {id} pack."))
+                        }
+                        Err(e) => crate::platform::output::log(
+                            cx,
+                            format!("[error] Uninstalling {id}: {e}"),
+                        ),
+                    }
+                    return;
+                }
+                // Only packs installed into Studio's folder can go; the repository's stay.
+                let user = packs_dir();
+                let items: Vec<crate::workbench::quick_input::QuickPickItem> = installed()
+                    .iter()
+                    .filter(|p| p.dir.starts_with(&user))
+                    .map(|p| crate::workbench::quick_input::QuickPickItem {
+                        label: format!("{}  {}", p.name, p.version).into(),
+                        keys: None,
+                        keywords: vec![p.id.clone().into()],
+                        run: commands::RunCommand::with_arg("packs.uninstall", p.id.clone()),
+                    })
+                    .collect();
+                if items.is_empty() {
+                    crate::platform::output::log(
+                        cx,
+                        "No installed console pack to uninstall: the repository's packs stay.",
+                    );
+                    return;
+                }
+                crate::workbench::quick_input::show(
+                    "Uninstall which console pack?",
+                    items,
+                    window,
+                    cx,
+                );
+            },
+        )
+        .category("Consoles"),
+    );
     commands::register(
         cx,
         Command::new(
