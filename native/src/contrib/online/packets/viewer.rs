@@ -110,7 +110,26 @@ fn border() -> Rgba {
 enum Side {
     None,
     Keys,
+    Composer,
 }
+
+/// The capture filters a source offers (`.pv` capture filter): none, a protocol, a port, an address.
+#[derive(Clone, Copy, PartialEq)]
+enum FilterKind {
+    None,
+    Protocol,
+    Port,
+    Ip,
+}
+
+const FILTER_PROTOCOLS: [(ps2pb::NetProtocol, &str); 6] = [
+    (ps2pb::NetProtocol::NetTcp, "TCP"),
+    (ps2pb::NetProtocol::NetUdp, "UDP"),
+    (ps2pb::NetProtocol::NetIcmp, "ICMP"),
+    (ps2pb::NetProtocol::NetArp, "ARP"),
+    (ps2pb::NetProtocol::NetDns, "DNS"),
+    (ps2pb::NetProtocol::NetDhcp, "DHCP"),
+];
 
 pub struct PacketViewer {
     focus: FocusHandle,
@@ -129,6 +148,10 @@ pub struct PacketViewer {
     layer: Option<usize>,
     closed: HashSet<usize>,
     side: Side,
+    composer: Option<Entity<super::composer::Composer>>,
+    filter_kind: FilterKind,
+    filter_protocol: ps2pb::NetProtocol,
+    filter_value: Entity<InputState>,
     scroll: UniformListScrollHandle,
     seen: usize,
     _subscriptions: Vec<Subscription>,
@@ -176,6 +199,8 @@ impl PacketViewer {
                 }
             }),
         ];
+        let filter_value =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Port or IPv4 address"));
         let direction = match saved["direction"].as_str() {
             Some("NET_TX") => 1,
             Some("NET_RX") => 2,
@@ -205,11 +230,15 @@ impl PacketViewer {
             selected: None,
             layer: None,
             closed: HashSet::new(),
-            side: if saved["side"].as_str() == Some("keys") {
-                Side::Keys
-            } else {
-                Side::None
+            side: match saved["side"].as_str() {
+                Some("keys") => Side::Keys,
+                Some("composer") => Side::Composer,
+                _ => Side::None,
             },
+            composer: None,
+            filter_kind: FilterKind::None,
+            filter_protocol: ps2pb::NetProtocol::NetTcp,
+            filter_value,
             scroll: UniformListScrollHandle::new(),
             seen: 0,
             _subscriptions: subs,
@@ -227,7 +256,11 @@ impl PacketViewer {
                 "hideNoise": self.hide_noise,
                 "follow": self.follow,
                 "source": self.source.clone().unwrap_or_default(),
-                "side": if self.side == Side::Keys { "keys" } else { "" },
+                "side": match self.side {
+                    Side::Keys => "keys",
+                    Side::Composer => "composer",
+                    Side::None => "",
+                },
             }),
         );
     }
@@ -609,8 +642,9 @@ fn hex_dump(
     });
     div()
         .id("pv-hex")
-        .flex_none()
-        .overflow_y_scroll()
+        .flex_shrink(1.)
+        .min_w(px(160.))
+        .overflow_scroll()
         .px(px(10.))
         .py(px(6.))
         .font_family(theme::MONO_FONT)
@@ -767,7 +801,7 @@ impl PacketViewer {
         div()
             .id("pv-detail")
             .flex_1()
-            .min_w_0()
+            .min_w(px(260.))
             .overflow_y_scroll()
             .border_r_1()
             .border_color(border())
@@ -873,7 +907,7 @@ impl PacketViewer {
 }
 
 impl Render for PacketViewer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let services = service::services(cx);
         // A source that is gone (its pack turned off) falls back to the emulator.
         if self
@@ -1077,7 +1111,26 @@ impl Render for PacketViewer {
                         .tooltip(move |w, cx| Tooltip::new(f.clone()).build(w, cx)),
                 )
             })
+            .child(separator())
+            .child(self.render_filter(can_capture, cx))
             .child(div().flex_1())
+            .child(
+                action(
+                    "pv-composer",
+                    icons::EDIT,
+                    "Composer: build, edit and inject packets",
+                    self.side == Side::Composer,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.side = if this.side == Side::Composer {
+                        Side::None
+                    } else {
+                        Side::Composer
+                    };
+                    this.save(cx);
+                    cx.notify();
+                })),
+            )
             .child(
                 action(
                     "pv-keys",
@@ -1405,6 +1458,20 @@ impl Render for PacketViewer {
                 .child("Select a packet to see its layers, what it is for, and its bytes.")
                 .into_any_element(),
         };
+        let composer = if self.side == Side::Composer {
+            let c = self
+                .composer
+                .get_or_insert_with(|| super::composer::create(window, cx))
+                .clone();
+            let (picked, source) = (selected_packet.clone(), self.source());
+            c.update(cx, |c, _| {
+                c.selected = picked;
+                c.source = source;
+            });
+            Some(c)
+        } else {
+            None
+        };
         let main = div()
             .flex_1()
             .min_w_0()
@@ -1459,8 +1526,144 @@ impl Render for PacketViewer {
                     .min_h_0()
                     .flex()
                     .child(main)
-                    .when(self.side == Side::Keys, |d| d.child(self.render_keys(cx))),
+                    .when(self.side == Side::Keys, |d| d.child(self.render_keys(cx)))
+                    .when_some(composer, |d, c| d.child(c)),
             )
+    }
+}
+
+impl PacketViewer {
+    /// The capture filter controls (`Capture filter` in the web build): which frames the source queues.
+    fn render_filter(&self, can_filter: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut kinds = div()
+            .flex()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(border())
+            .overflow_hidden();
+        for (i, (kind, label)) in [
+            (FilterKind::None, "None"),
+            (FilterKind::Protocol, "Protocol"),
+            (FilterKind::Port, "Port"),
+            (FilterKind::Ip, "Address"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            kinds = kinds.child(
+                seg(
+                    SharedString::from(format!("pv-filter-{i}")),
+                    label,
+                    self.filter_kind == kind,
+                    i == 0,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.filter_kind = kind;
+                    cx.notify();
+                })),
+            );
+        }
+        let value: AnyElement = match self.filter_kind {
+            FilterKind::Protocol => {
+                let mut protocols = div()
+                    .flex()
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(border())
+                    .overflow_hidden();
+                for (i, (p, label)) in FILTER_PROTOCOLS.into_iter().enumerate() {
+                    protocols = protocols.child(
+                        seg(
+                            SharedString::from(format!("pv-filter-p-{i}")),
+                            label,
+                            self.filter_protocol == p,
+                            i == 0,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.filter_protocol = p;
+                                cx.notify();
+                            },
+                        )),
+                    );
+                }
+                protocols.into_any_element()
+            }
+            FilterKind::Port | FilterKind::Ip => div()
+                .w(px(130.))
+                .child(Input::new(&self.filter_value).small())
+                .into_any_element(),
+            FilterKind::None => div().into_any_element(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("pv-filter-label")
+                    .text_color(theme::description_foreground())
+                    .child("Capture filter")
+                    .tooltip(|w, cx| {
+                        Tooltip::new("Which frames the source queues for the capture").build(w, cx)
+                    }),
+            )
+            .child(kinds)
+            .child(value)
+            .child(
+                div()
+                    .id("pv-filter-apply")
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded(px(2.))
+                    .bg(rgb(0x3a3d41))
+                    .when(!can_filter, |d| d.opacity(0.5))
+                    .when(can_filter, |d| {
+                        d.cursor_pointer().hover(|s| s.bg(rgb(0x45494e))).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.apply_filter(cx)),
+                        )
+                    })
+                    .child("Apply"),
+            )
+            .into_any_element()
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let value = self.filter_value.read(cx).value().trim().to_owned();
+        let filter = match self.filter_kind {
+            FilterKind::None => capture::Filter::None,
+            FilterKind::Protocol => capture::Filter::Protocol(self.filter_protocol),
+            FilterKind::Port => match value.parse::<u16>() {
+                Ok(p) => capture::Filter::Port(p),
+                Err(_) => {
+                    output::log(cx, "[warning] A port is 0 to 65535.");
+                    return;
+                }
+            },
+            FilterKind::Ip => {
+                let quad = value.split('.').count() == 4
+                    && value.split('.').all(|p| p.parse::<u8>().is_ok());
+                if !quad {
+                    output::log(
+                        cx,
+                        "[warning] An address is a dotted quad, like 192.168.1.10.",
+                    );
+                    return;
+                }
+                capture::Filter::Ip(value)
+            }
+        };
+        let none = filter == capture::Filter::None;
+        capture::set_filter(self.source(), filter, cx, move |result, cx| {
+            output::log(
+                cx,
+                match result {
+                    Ok(()) if none => "The capture keeps every frame.".to_owned(),
+                    Ok(()) => "The capture keeps only matching frames.".to_owned(),
+                    Err(e) => format!("[error] Could not set the capture filter: {e}"),
+                },
+            )
+        });
     }
 }
 

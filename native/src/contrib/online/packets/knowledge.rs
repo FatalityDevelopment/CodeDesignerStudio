@@ -35,6 +35,8 @@ pub struct GameField {
     pub name: String,
     pub offset: usize,
     pub kind: String,
+    /// A derived value ("len(text)+6"), filled when left empty.
+    pub auto: Option<String>,
 }
 
 /// One of a game's own messages (DME class 2).
@@ -298,6 +300,7 @@ pub fn add_game(into: &mut GameCatalog, v: &Value, name: &str) {
                         name: text(f, "name"),
                         offset: f["offset"].as_u64().unwrap_or(0) as usize,
                         kind: text(f, "type"),
+                        auto: Some(text(f, "auto")).filter(|a| !a.is_empty()),
                     })
                     .collect(),
             },
