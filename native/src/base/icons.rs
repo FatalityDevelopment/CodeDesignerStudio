@@ -134,6 +134,21 @@ codicons! {
     RADIO_TOWER = "radio-tower",
     BROADCAST = "broadcast",
     SERVER_PROCESS = "server-process",
+    REPO_FORKED = "repo-forked",
+    LIBRARY = "library",
+    FOLDER_LIBRARY = "folder-library",
+    VERIFIED = "verified",
+    PREVIEW = "preview",
+    OPEN_PREVIEW = "open-preview",
+    MARKDOWN = "markdown",
+    FILTER = "filter",
+    PASS_FILLED = "pass-filled",
+    CIRCLE_SLASH = "circle-slash",
+    BEAKER = "beaker",
+    WAND = "wand",
+    ISSUES = "issues",
+    PLAY_CIRCLE = "play-circle",
+    BRACKET_ERROR = "bracket-error",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).

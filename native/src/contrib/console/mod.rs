@@ -8,8 +8,10 @@ mod cds_language;
 mod cheat_converter;
 mod cheat_formats;
 mod cheat_manager;
+mod cheat_porter;
 mod cheats;
 mod cheats_view;
+mod code_porter;
 mod consoles;
 mod controller;
 mod debug_toolbar;
@@ -940,6 +942,14 @@ pub fn activate(cx: &mut App) {
         let view = cx.new(|cx| snapshot_views::SnapshotManager::new(window, cx));
         contributions::EditorInstance::new(view)
     });
+    contributions::register_editor_type(cx, code_porter::CODE_PORTER, |_, window, cx| {
+        let view = cx.new(|cx| code_porter::CodePorter::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, memory_diff::MEMORY_DIFF, |_, window, cx| {
         let view = cx.new(|cx| memory_diff::MemoryDiff::new(window, cx));
         contributions::EditorInstance::new(view)
@@ -965,7 +975,10 @@ pub fn activate(cx: &mut App) {
         cx,
         View::new("console.cheats", "run", "Cheats", cheats_view::render)
             .order(5)
-            .action("console.cheatManager", icons::SPARKLE, "Cheat Manager"),
+            .action("console.scanner", icons::SEARCH, "Cheat Scanner")
+            .action("console.cheatManager", icons::SPARKLE, "Cheat Manager")
+            .action("cheats.convert", icons::ARROW_SWAP, "Code Converter")
+            .action("console.codePorter", icons::REPO_FORKED, "Code Porter"),
     );
     contributions::register_editor_type(cx, controller::CONTROLLER, |_, window, cx| {
         let view = cx.new(|cx| controller::Controller::new(window, cx));
@@ -1558,6 +1571,11 @@ pub fn activate(cx: &mut App) {
                 },
             )
             .hidden(),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.codePorter", "Code Porter", code_porter::show).category("Cheats"),
             &[],
             None,
         ),
