@@ -238,6 +238,18 @@
               "common": true,
               "description": "The PS2 online server program (ps2-online.exe) Studio starts from Online Servers. Empty: ps2-online.exe next to Ps2Emulator (Ps2Emulator: Path)."
             },
+            "ps2Online.serverIp": {
+              "type": "string",
+              "default": "",
+              "order": 0,
+              "description": "The address DNS answers with and Medius hands out: where consoles and emulators reach these servers. Empty: this machine's LAN address. When only Ps2Emulator on this machine plays, 192.0.2.1 (its network's gateway, which leads to this server) also works; never 127.0.0.1, which a PS2 takes for itself."
+            },
+            "ps2Online.bindAddress": {
+              "type": "string",
+              "default": "",
+              "order": 0,
+              "description": "The address every server listens on. Empty: all of this machine's addresses (0.0.0.0). Set 127.0.0.1 when another program's connection already holds a Medius port on the LAN address (the server then stops with \"cannot listen\")."
+            },
             "ps2Online.dnasCertificates": {
               "type": "string",
               "default": "",

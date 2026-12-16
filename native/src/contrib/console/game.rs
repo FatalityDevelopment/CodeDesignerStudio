@@ -189,6 +189,10 @@ impl GameView {
         for (_, (image, _, _)) in self.screens.drain() {
             cx.drop_image(image, None);
         }
+        // A new connection counts its own frames: the last one's would keep the header on its frame and at 0 FPS.
+        self.frame = 0;
+        self.fps = None;
+        self.fps_mark = (0, Instant::now());
         let Some(address) = address else { return };
         let Some(cdp) = target::connection(cx) else {
             return;
