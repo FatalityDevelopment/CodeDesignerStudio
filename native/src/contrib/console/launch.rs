@@ -240,6 +240,56 @@ fn write_section_file(cx: &App, section: &str) -> Option<String> {
     Some(path.display().to_string())
 }
 
+/// `${onlineServer:<service>:<flag>[:<setting>]}`: while Studio runs the online service `<service>`
+/// (`ps2.ps2online`), the flag and the address of that server (the emulator then uses it in place of its own); the
+/// setting named after it (`ps2Emulator.online`, the emulator's built-in servers) then counts as off. With the
+/// service stopped, nothing. Gives the arguments and the settings to treat as off.
+pub fn apply_online_servers(
+    args: &[String],
+    running: &dyn Fn(&str) -> bool,
+) -> (Vec<String>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut off = Vec::new();
+    for a in args {
+        let Some(rest) = a
+            .strip_prefix("${onlineServer:")
+            .and_then(|r| r.strip_suffix('}'))
+        else {
+            out.push(a.clone());
+            continue;
+        };
+        let mut parts = rest.splitn(3, ':');
+        let (Some(service), Some(flag)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if running(service) {
+            // Studio's server listens on every address, so the emulator on this PC reaches it on loopback; the
+            // server's DNS sends the game on to its LAN address.
+            out.push(flag.to_owned());
+            out.push("127.0.0.1".to_owned());
+            off.extend(parts.next().map(str::to_owned));
+        }
+    }
+    (out, off)
+}
+
+/// `config` with its `${onlineServer:...}` arguments filled from the services Studio is running, and the settings
+/// they turn off.
+fn with_online_servers(config: &LaunchConfig, cx: &App) -> (LaunchConfig, Vec<String>) {
+    let running = |key: &str| {
+        crate::contrib::online::service::state(cx, key)
+            .is_some_and(|s| s == crate::contrib::online::service::RunState::Running)
+    };
+    let (args, off) = apply_online_servers(&config.args, &running);
+    (
+        LaunchConfig {
+            args,
+            ..config.clone()
+        },
+        off,
+    )
+}
+
 /// Fills `config`'s placeholders from the settings (no file dialogs), as a launch does: other programs Studio
 /// starts the same way (a pack's online server) use it.
 pub fn resolve_from_settings(config: &LaunchConfig, cx: &App) -> Resolve {
@@ -247,9 +297,10 @@ pub fn resolve_from_settings(config: &LaunchConfig, cx: &App) -> Resolve {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     let setting = |k: &str| setting_text(cx, k);
-    let flag = |k: &str| configuration::get_bool(cx, k);
+    let (config, off) = with_online_servers(config, cx);
+    let flag = |k: &str| !off.iter().any(|o| o == k) && configuration::get_bool(cx, k);
     let section_file = |section: &str| write_section_file(cx, section);
-    resolve(config, &[], &setting, &flag, &section_file, &workspace)
+    resolve(&config, &[], &setting, &flag, &section_file, &workspace)
 }
 
 /// Resolves `config` (asking for the files it names) and launches it.
@@ -268,9 +319,10 @@ fn start_with(
         .unwrap_or_default();
     let result = {
         let setting = |k: &str| setting_text(cx, k);
-        let flag = |k: &str| configuration::get_bool(cx, k);
+        let (filled, off) = with_online_servers(&config, cx);
+        let flag = |k: &str| !off.iter().any(|o| o == k) && configuration::get_bool(cx, k);
         let section_file = |section: &str| write_section_file(cx, section);
-        resolve(&config, &picked, &setting, &flag, &section_file, &workspace)
+        resolve(&filled, &picked, &setting, &flag, &section_file, &workspace)
     };
     match result {
         Resolve::Done(launch) => {
@@ -419,5 +471,22 @@ mod tests {
                 .iter()
                 .all(|c| c.args.iter().any(|a| a == "${portFile}"))
         );
+    }
+
+    #[test]
+    fn online_server_replaces_the_built_in_servers_while_studio_runs_one() {
+        let args: Vec<String> = [
+            "${onlineServer:ps2.ps2online:--online-server:ps2Emulator.online}",
+            "--disc",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        let (on, off) = apply_online_servers(&args, &|k| k == "ps2.ps2online");
+        assert_eq!(on, ["--online-server", "127.0.0.1", "--disc"]);
+        assert_eq!(off, ["ps2Emulator.online"]);
+        let (stopped, off) = apply_online_servers(&args, &|_| false);
+        assert_eq!(stopped, ["--disc"]);
+        assert!(off.is_empty());
     }
 }
