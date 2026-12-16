@@ -29,6 +29,7 @@ mod launch;
 mod map_views;
 mod memory;
 mod memory_diff;
+mod memory_dump;
 mod run_info;
 mod scanner;
 mod setup;
@@ -712,6 +713,25 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
 
 // ── Commands ─────────────────────────────────────────────────────────────────
 
+/// Opens a memory dump (EE RAM by default, from address 0; a different base as `path@0x...`) in Disassembly.
+fn open_dump(path: std::path::PathBuf, window: &mut Window, cx: &mut App) {
+    let text = path.display().to_string();
+    let (file, base) = match text.rsplit_once('@') {
+        Some((f, b)) if b.starts_with("0x") => (
+            std::path::PathBuf::from(f),
+            u64::from_str_radix(&b[2..], 16).ok(),
+        ),
+        _ => (path, None),
+    };
+    match memory_dump::open(&file, base, "ee", cx) {
+        Ok(d) => disassembly::show(&d.id, memory_dump::start_address(&d), window, cx),
+        Err(e) => crate::platform::output::log(
+            cx,
+            format!("[error] Open Memory Dump: {}: {e}", file.display()),
+        ),
+    }
+}
+
 fn show_run(cx: &mut App) {
     workbench::update(cx, |wb, cx| wb.show_sidebar_container("run", cx));
 }
@@ -1357,7 +1377,7 @@ pub fn activate(cx: &mut App) {
                 )
             })
             .category("Run")
-            .enabled(connected),
+            .enabled(|cx| target::is_connected(cx) || memory_dump::any(cx)),
             &[],
             Some(MenuEntry::new(
                 "run",
@@ -1371,7 +1391,7 @@ pub fn activate(cx: &mut App) {
                 open_editor(memory::MEMORY, "Memory", icons::DATABASE, window, cx)
             })
             .category("Run")
-            .enabled(connected),
+            .enabled(|cx| target::is_connected(cx) || memory_dump::any(cx)),
             &[],
             Some(MenuEntry::new("run", "4_views", 2., "console.openMemory")),
         ),
@@ -1468,6 +1488,80 @@ pub fn activate(cx: &mut App) {
             None,
         ),
         (
+            Command::with_arg(
+                "console.openMemoryDump",
+                "Open Memory Dump…",
+                |arg, window, cx| match arg {
+                    Some(path) => open_dump(std::path::PathBuf::from(path.to_string()), window, cx),
+                    None => {
+                        let answer = crate::platform::dialogs::prompt_for_paths(
+                            cx,
+                            gpui_kit::PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Open a memory dump (EE RAM is 32 MB from 0)".into()),
+                            },
+                        );
+                        let handle = window.window_handle();
+                        cx.spawn(async move |cx| {
+                            if let Ok(Ok(Some(paths))) = answer.await
+                                && let Some(path) = paths.into_iter().next()
+                            {
+                                let _ =
+                                    handle.update(cx, |_, window, cx| open_dump(path, window, cx));
+                            }
+                        })
+                        .detach();
+                    }
+                },
+            )
+            .category("Run"),
+            &[],
+            Some(MenuEntry::new(
+                "run",
+                "4_views",
+                4.,
+                "console.openMemoryDump",
+            )),
+        ),
+        (
+            Command::new(
+                "console.closeMemoryDump",
+                "Close Memory Dump…",
+                |window, cx| {
+                    let items = memory_dump::list(cx)
+                        .into_iter()
+                        .map(|d| quick_input::QuickPickItem {
+                            label: d.path.clone().into(),
+                            keys: None,
+                            keywords: vec![],
+                            run: commands::RunCommand::with_arg("console.closeMemoryDumpId", d.id),
+                        })
+                        .collect();
+                    quick_input::show("Close which memory dump?", items, window, cx);
+                },
+            )
+            .category("Run")
+            .enabled(memory_dump::any),
+            &[],
+            None,
+        ),
+        (
+            Command::with_arg(
+                "console.closeMemoryDumpId",
+                "Close Memory Dump",
+                |arg, _, cx| {
+                    if let Some(id) = arg {
+                        memory_dump::close(&id, cx)
+                    }
+                },
+            )
+            .hidden(),
+            &[],
+            None,
+        ),
+        (
             Command::new("console.showOutput", "Show Emulator Output", |_, cx| {
                 crate::base::storage::set("output.channel", target::OUTPUT_CHANNEL);
                 workbench::update(cx, |wb, cx| wb.show_panel_container("output", cx));
@@ -1526,6 +1620,7 @@ pub fn activate(cx: &mut App) {
         },
     );
 
+    memory_dump::restore(cx);
     // The console workspace F5 starts, as the web build's.
     workspace::restore(cx);
     contributions::register_status_item(

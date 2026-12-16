@@ -662,6 +662,41 @@ impl Render for SnapshotManager {
                                             }),
                                         ),
                                     )
+                                    .children(s.regions.first().cloned().map(|region| {
+                                        let dir = s.dir.clone();
+                                        tool(
+                                            format!("snap-dump-{i}"),
+                                            icons::SYMBOL_MISC,
+                                            Some("Open in Disassembly".into()),
+                                            true,
+                                            false,
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            // The dump disassembles as the CPU that runs that memory (IOP RAM as the IOP).
+                                            let like = if region.space.to_lowercase().contains("iop") {
+                                                "iop"
+                                            } else {
+                                                "ee"
+                                            };
+                                            match super::memory_dump::open(
+                                                &dir.join(&region.file),
+                                                Some(region.address),
+                                                like,
+                                                cx,
+                                            ) {
+                                                Ok(d) => super::disassembly::show(
+                                                    &d.id,
+                                                    super::memory_dump::start_address(&d),
+                                                    window,
+                                                    cx,
+                                                ),
+                                                Err(e) => crate::platform::output::log(
+                                                    cx,
+                                                    format!("[error] Opening the snapshot's memory: {e}"),
+                                                ),
+                                            }
+                                        })
+                                    }))
                                     .child(
                                         tool(
                                             format!("snap-rename-{i}"),

@@ -633,11 +633,33 @@ impl Disassembly {
             hints: hints as i32,
             ..Default::default()
         };
-        target::call(
-            cx,
-            "Code.Disassemble",
-            |c| async move { c.code_client().disassemble(request).await },
-            move |reply, cx| {
+        // A memory dump's lines are answered by memory_dump.rs; the rest by the emulator.
+        let Some(task) = super::memory_dump::disassemble(cx, request) else {
+            return;
+        };
+        cx.spawn(async move |_, cx| {
+            let reply = match task.await {
+                Ok(Ok(reply)) => reply.into_inner(),
+                Ok(Err(status)) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        if mine == this.loads {
+                            this.problem = Some(super::cdp::describe(&status));
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        if mine == this.loads {
+                            this.problem = Some(e);
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+            {
                 let _ = weak.update(cx, |this, cx| {
                     if mine != this.loads {
                         return;
@@ -656,8 +678,9 @@ impl Disassembly {
                         .then(|| "Nothing can be read here.".to_owned());
                     cx.notify();
                 });
-            },
-        );
+            }
+        })
+        .detach();
     }
 
     fn go_to(&mut self, address: u64, cx: &mut Context<Self>) {
@@ -1032,9 +1055,7 @@ impl Disassembly {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(cpu), Some(address), Some(conn)) =
-            (self.cpu(cx), self.edit_at, target::connection(cx))
-        else {
+        let (Some(cpu), Some(address)) = (self.cpu(cx), self.edit_at) else {
             return;
         };
         if from_bytes {
@@ -1057,8 +1078,9 @@ impl Disassembly {
                 data: bytes,
                 ..Default::default()
             };
-            let task =
-                super::cdp::run(async move { conn.code_client().disassemble(request).await });
+            let Some(task) = super::memory_dump::disassemble(cx, request) else {
+                return;
+            };
             cx.spawn_in(window, async move |this, cx| {
                 let result = task.await;
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -1099,7 +1121,9 @@ impl Disassembly {
             ..Default::default()
         };
         let (big_endian, isa) = (cpu.big_endian, cpu.isa.clone());
-        let task = super::cdp::run(async move { conn.code_client().assemble(request).await });
+        let Some(task) = super::memory_dump::assemble(cx, &cpu.id, request) else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1143,9 +1167,7 @@ impl Disassembly {
 
     /// Writes the bytes to memory, and shows the line again.
     fn write_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(cpu), Some(address), Some(conn)) =
-            (self.cpu(cx), self.edit_at, target::connection(cx))
-        else {
+        let (Some(cpu), Some(address)) = (self.cpu(cx), self.edit_at) else {
             return;
         };
         let text = self.edit_bytes.read(cx).value().to_string();
@@ -1158,38 +1180,23 @@ impl Disassembly {
         if bytes == self.edit_original {
             return;
         }
-        let space = cpu.code_space.clone();
-        let task = super::cdp::run(async move {
-            conn.memory_client()
-                .write(pb::WriteMemoryRequest {
-                    address: Some(pb::Address { space, address }),
-                    data: bytes,
-                })
-                .await
-        });
+        let request = pb::WriteMemoryRequest {
+            address: Some(pb::Address {
+                space: cpu.code_space.clone(),
+                address,
+            }),
+            data: bytes,
+        };
         let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let result = task.await;
+        super::memory_dump::write_memory(cx, request, move |cx| {
             let _ = weak.update(cx, |this, cx| {
-                match result {
-                    Ok(Ok(_)) => {
-                        this.strip_key = None;
-                        if let Some(top) = this.top {
-                            this.load(top, 0, cx);
-                        }
-                    }
-                    Ok(Err(status)) => {
-                        this.problem = Some(format!(
-                            "Writing 0x{address:X}: {}",
-                            super::cdp::describe(&status)
-                        ))
-                    }
-                    Err(e) => this.problem = Some(format!("Writing 0x{address:X}: {e}")),
+                this.strip_key = None;
+                if let Some(top) = this.top {
+                    this.load(top, 0, cx);
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
     }
 
     fn set_pc(&mut self, address: u64, cx: &mut Context<Self>) {
@@ -1296,20 +1303,15 @@ impl Disassembly {
             }),
             peek: true,
         };
-        target::call(
-            cx,
-            "Memory.Read",
-            |c| async move { c.memory_client().read(request).await },
-            move |reply, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.strip = Some(Strip {
-                        start,
-                        bytes: reply.data,
-                    });
-                    cx.notify();
+        super::memory_dump::read_memory(cx, request, move |reply, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.strip = Some(Strip {
+                    start,
+                    bytes: reply.data,
                 });
-            },
-        );
+                cx.notify();
+            });
+        });
     }
 
     /// Loads what the debug tools tab shows (modules, threads, the call stack), once per pause.
@@ -1556,7 +1558,9 @@ fn th(text: &'static str, right: bool) -> Div {
 
 impl Render for Disassembly {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let connected = target::console(cx).is_some_and(|c| c.state == State::Connected);
+        // A memory dump reads without an emulator.
+        let connected = target::console(cx).is_some_and(|c| c.state == State::Connected)
+            || super::memory_dump::any(cx);
         let Some(d) = target::description(cx).filter(|_| connected).cloned() else {
             return div()
                 .size_full()
@@ -1778,12 +1782,16 @@ impl Disassembly {
         let hinting = has_capability(cx, "code.hints", Some(&cpu.id));
         let hints = self.hints;
         let weak_hints = weak.clone();
-        let state = format!(
-            "{} · {}",
-            cpu.name,
-            if paused { "paused" } else { "running" }
-        )
-        .to_uppercase();
+        let state = if super::memory_dump::get(cx, &cpu.id).is_some() {
+            cpu.name.to_uppercase()
+        } else {
+            format!(
+                "{} · {}",
+                cpu.name,
+                if paused { "paused" } else { "running" }
+            )
+            .to_uppercase()
+        };
         let cpu_name = cpu.name.clone();
         div()
             .flex()
