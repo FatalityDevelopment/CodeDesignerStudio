@@ -101,7 +101,8 @@ pub fn default_bindings(device: &pb::InputDevice) -> Bindings {
     }
 }
 
-/// A port's bindings: what `console.controllers` saved for this console and port, else the defaults.
+/// A port's bindings: the open console workspace's for this console, else what `console.controllers` saved for
+/// this console and port, else the defaults.
 pub fn bindings_for(
     cx: &App,
     system: &str,
@@ -109,7 +110,11 @@ pub fn bindings_for(
     device: &pb::InputDevice,
 ) -> Bindings {
     let defaults = default_bindings(device);
-    let saved = configuration::get(cx, "console.controllers");
+    // The open console workspace's bindings for this console take the place of the settings'.
+    let saved = match super::workspace::controllers_for(cx, system) {
+        Some(ports) => serde_json::json!({ system: ports }),
+        None => configuration::get(cx, "console.controllers"),
+    };
     let table = |kind: &str| -> Option<HashMap<String, String>> {
         let t = saved.get(system)?.get(&port.id)?.get(kind)?.as_object()?;
         Some(
@@ -323,8 +328,23 @@ impl Pads {
     }
 }
 
-/// Saves a port's bindings in `console.controllers` (None restores the defaults).
+/// Saves a port's bindings in the open console workspace when it is this console's, else in `console.controllers`
+/// (None restores the defaults).
 pub fn save_bindings(cx: &mut App, system: &str, port: &str, bindings: Option<&Bindings>) {
+    // Into the open console workspace when it is this console's.
+    let as_json = bindings.map(|b| {
+        let table = |t: &HashMap<String, String>| {
+            Value::Object(
+                t.iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                    .collect::<Map<_, _>>(),
+            )
+        };
+        serde_json::json!({ "keyboard": table(&b.keyboard), "gamepad": table(&b.gamepad) })
+    });
+    if super::workspace::save_controllers(cx, system, port, as_json) {
+        return;
+    }
     let mut all = configuration::get(cx, "console.controllers")
         .as_object()
         .cloned()

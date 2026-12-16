@@ -35,6 +35,8 @@ mod setup;
 mod snapshot_views;
 mod snapshots;
 pub mod target;
+pub mod workspace;
+mod workspace_editor;
 
 use std::rc::Rc;
 
@@ -1089,7 +1091,7 @@ pub fn activate(cx: &mut App) {
                     if target::is_paused(cx) {
                         target::resume(cx);
                     } else if !target::is_connected(cx) {
-                        commands::execute("console.startConfiguration", window, cx);
+                        commands::execute("console.start", window, cx);
                     }
                 },
             )
@@ -1374,6 +1376,98 @@ pub fn activate(cx: &mut App) {
             Some(MenuEntry::new("run", "4_views", 2., "console.openMemory")),
         ),
         (
+            Command::new("console.start", "Start Emulator…", |window, cx| {
+                show_run(cx);
+                // The open console workspace if there is one, else a launch configuration.
+                match workspace::active(cx) {
+                    Some((path, _)) => workspace::start(&path, window, cx),
+                    None => start_configuration(window, cx),
+                }
+            })
+            .category("Run")
+            .hidden(),
+            &[],
+            None,
+        ),
+        (
+            Command::new(
+                "console.newWorkspace",
+                "New Console Workspace…",
+                workspace::create,
+            )
+            .category("Console"),
+            &[],
+            Some(MenuEntry::new("file", "1_new", 5., "console.newWorkspace")),
+        ),
+        (
+            Command::with_arg(
+                "console.newWorkspaceFor",
+                "New Console Workspace for",
+                |arg, window, cx| {
+                    if let Some(pack) = arg {
+                        workspace::create_for(pack.to_string(), window, cx)
+                    }
+                },
+            )
+            .hidden(),
+            &[],
+            None,
+        ),
+        (
+            Command::with_arg(
+                "console.openWorkspace",
+                "Open Console Workspace…",
+                |arg, window, cx| match arg {
+                    Some(path) => workspace::open(std::path::Path::new(path.as_ref()), window, cx),
+                    None => workspace::open_dialog(window, cx),
+                },
+            )
+            .category("Console"),
+            &[],
+            Some(MenuEntry::new(
+                "file",
+                "2_open",
+                5.,
+                "console.openWorkspace",
+            )),
+        ),
+        (
+            Command::new(
+                "console.openActiveWorkspace",
+                "Open the Active Console Workspace",
+                |window, cx| {
+                    if let Some((path, _)) = workspace::active(cx) {
+                        workspace::open(&path, window, cx)
+                    }
+                },
+            )
+            .category("Console")
+            .enabled(|cx| workspace::active(cx).is_some()),
+            &[],
+            None,
+        ),
+        (
+            Command::new(
+                "console.saveWorkspaceSetup",
+                "Save Current Setup to the Console Workspace",
+                |_, cx| workspace::save_setup(cx),
+            )
+            .category("Console")
+            .enabled(|cx| workspace::active(cx).is_some() && target::is_connected(cx)),
+            &[],
+            None,
+        ),
+        (
+            Command::new(
+                "console.registerFileTypes",
+                "Register Console Workspace File Types with Windows",
+                |_, cx| workspace::register_file_types(cx),
+            )
+            .category("Console"),
+            &[],
+            None,
+        ),
+        (
             Command::new("console.showOutput", "Show Emulator Output", |_, cx| {
                 crate::base::storage::set("output.channel", target::OUTPUT_CHANNEL);
                 workbench::update(cx, |wb, cx| wb.show_panel_container("output", cx));
@@ -1431,6 +1525,36 @@ pub fn activate(cx: &mut App) {
             tooltip: Some("Run and Debug"),
         },
     );
+
+    // The console workspace F5 starts, as the web build's.
+    workspace::restore(cx);
+    contributions::register_status_item(
+        cx,
+        StatusItem {
+            id: "console.workspace",
+            alignment: Alignment::Left,
+            priority: 79,
+            text: Rc::new(|cx| workspace::active(cx).map(|(_, w)| w.name().into())),
+            command: Some("console.openActiveWorkspace"),
+            tooltip: Some("Console workspace: F5 starts it"),
+        },
+    );
+    contributions::register_editor_type(
+        cx,
+        workspace_editor::WORKSPACE_EDITOR,
+        |input, window, cx| {
+            let path = std::path::PathBuf::from(input.resource.to_string());
+            let view = cx.new(|cx| workspace_editor::WorkspaceEditor::new(path, window, cx));
+            let mut instance = contributions::EditorInstance::new(view.clone());
+            instance.focus = Some(Rc::new(move |window, cx| {
+                view.read(cx).focus_handle(cx).focus(window, cx)
+            }));
+            instance
+        },
+    );
+    contributions::register_file_editor(cx, |path, _| {
+        workspace::workspace_console(path).map(|_| workspace_editor::input(path))
+    });
 
     // Stop a launched emulator when Studio closes.
     cx.on_app_quit(|cx| {

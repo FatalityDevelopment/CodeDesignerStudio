@@ -45,6 +45,18 @@ pub struct Emulator {
     pub programs: Vec<String>,
     /// The setting holding its path; without one the path lives in console.emulatorPaths.
     pub path_setting: Option<String>,
+    /// How a console workspace starts it (`${game}`, `${bios}`, `${firmware:<name>}`...).
+    pub args: Vec<String>,
+}
+
+/// A firmware file a console needs (`console.firmware`): the name workspaces keep it under (`${firmware:<name>}`),
+/// the file dialog's title, and the setting holding the usual file.
+#[derive(Clone, Debug)]
+pub struct Firmware {
+    pub name: String,
+    pub title: String,
+    pub optional: bool,
+    pub setting: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +69,7 @@ pub struct Pack {
     pub console_id: String,
     pub console_name: String,
     pub games: Vec<String>,
+    pub firmware: Vec<Firmware>,
     pub emulators: Vec<Emulator>,
     pub manifest: Value,
     /// Its folder.
@@ -133,6 +146,20 @@ pub fn parse(m: Value, dir: PathBuf) -> Pack {
         console_id: text(&c, "id"),
         console_name: text(&c, "name"),
         games: strings(c.get("games")),
+        firmware: c
+            .get("firmware")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                Some(Firmware {
+                    name: f.get("name")?.as_str()?.to_owned(),
+                    title: text(f, "title"),
+                    optional: f.get("optional").and_then(Value::as_bool).unwrap_or(false),
+                    setting: Some(text(f, "setting")).filter(|s| !s.is_empty()),
+                })
+            })
+            .collect(),
         emulators: m
             .get("emulators")
             .and_then(Value::as_array)
@@ -145,6 +172,7 @@ pub fn parse(m: Value, dir: PathBuf) -> Pack {
                     description: text(e, "description"),
                     programs: strings(e.get("programs")),
                     path_setting: Some(text(e, "pathSetting")).filter(|s| !s.is_empty()),
+                    args: strings(e.get("args")),
                 })
             })
             .collect(),
@@ -367,7 +395,7 @@ pub fn effective_path(cx: &App, e: &Emulator) -> String {
         .unwrap_or(set)
 }
 
-fn set_emulator_path(cx: &mut App, e: &Emulator, path: String) {
+pub fn set_emulator_path(cx: &mut App, e: &Emulator, path: String) {
     match &e.path_setting {
         Some(key) => configuration::update(cx, key, json!(path)),
         None => {
