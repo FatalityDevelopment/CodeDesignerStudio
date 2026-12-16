@@ -74,6 +74,24 @@ pub fn register(cx: &mut App, key: &str, command: &str) {
     )]);
 }
 
+/// Binds `key` to run `command` while a widget of `context` has focus ("Input": the text editor), ahead of that
+/// widget's own binding for the key (Expand Selection over the editor's Shift+Alt+Right).
+pub fn register_in(cx: &mut App, key: &str, command: &str, context: &'static str) {
+    let keys = cx.default_global::<Keys>();
+    keys.by_command
+        .entry(SharedString::from(command.to_owned()))
+        .or_default()
+        .insert(0, key.to_owned());
+    keys.all
+        .push((key.to_owned(), SharedString::from(command.to_owned())));
+    let gpui_keys: &'static str = Box::leak(to_gpui(key).into_boxed_str());
+    cx.bind_keys([KeyBinding::new(
+        gpui_keys,
+        RunCommand::new(command.to_owned()),
+        Some(context),
+    )]);
+}
+
 /// The command's main key, as VS Code shows it.
 pub fn label(cx: &App, command: &str) -> Option<String> {
     cx.try_global::<Keys>()?

@@ -214,6 +214,14 @@ pub struct TextFileEditor {
 }
 
 impl TextFileEditor {
+    /// Highlights the text as `language` (Change Language Mode).
+    pub fn set_language(&mut self, language: &'static str, cx: &mut Context<Self>) {
+        self.language = language;
+        self.state
+            .update(cx, |s, cx| s.set_highlighter(language, cx));
+        cx.notify();
+    }
+
     fn new(
         path: Option<PathBuf>,
         resource: SharedString,
@@ -709,6 +717,10 @@ fn quick_open(window: &mut Window, cx: &mut App) {
 
 /// Runs one of the text editor's own actions in the active editor (Undo, Find, ...), for the Edit and Selection
 /// menus: focus the editor, then dispatch the action to it.
+pub fn run_editor_action(action: Box<dyn gpui_kit::Action>, window: &mut Window, cx: &mut App) {
+    editor_action(action, window, cx)
+}
+
 fn editor_action(action: Box<dyn gpui_kit::Action>, window: &mut Window, cx: &mut App) {
     if let Some(editor) = active_text_editor(cx) {
         let state = editor.read(cx).state.clone();
@@ -990,7 +1002,7 @@ pub fn activate(cx: &mut App) {
                 let pos = editor.read(cx).state.read(cx).cursor_position();
                 Some(format!("Ln {}, Col {}", pos.line + 1, pos.character + 1).into())
             }),
-            command: None,
+            command: Some("workbench.action.gotoLine"),
             tooltip: Some("Go to Line/Column"),
         },
     );
@@ -1008,7 +1020,7 @@ pub fn activate(cx: &mut App) {
                         .into(),
                 )
             }),
-            command: None,
+            command: Some("workbench.action.editor.changeLanguageMode"),
             tooltip: Some("Select Language Mode"),
         },
     );

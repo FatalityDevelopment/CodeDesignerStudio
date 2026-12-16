@@ -1077,7 +1077,12 @@ pub fn activate(cx: &mut App) {
             render_breakpoints,
         )
         .order(2)
-        .action("console.addBreakpoint", icons::ADD, "Add Breakpoint…"),
+        .action("console.addBreakpoint", icons::ADD, "Add Breakpoint…")
+        .action(
+            "console.removeAllBreakpoints",
+            icons::CLOSE_ALL,
+            "Remove All Breakpoints",
+        ),
     );
     map_views::activate(cx);
 
@@ -1228,6 +1233,47 @@ pub fn activate(cx: &mut App) {
             .enabled(connected),
             &[],
             Some(MenuEntry::new("run", "2_execution", 9., "console.reset").title("Reset")),
+        ),
+        (
+            Command::new(
+                "console.removeAllBreakpoints",
+                "Remove All Breakpoints",
+                |_, cx| {
+                    let ids: Vec<u64> = target::console(cx)
+                        .map(|c| c.breakpoints.iter().map(|b| b.id).collect())
+                        .unwrap_or_default();
+                    for id in ids {
+                        target::remove_breakpoint(id, cx);
+                    }
+                },
+            )
+            .category("Run")
+            .enabled(|cx| target::console(cx).is_some_and(|c| !c.breakpoints.is_empty())),
+            &[],
+            Some(MenuEntry::new(
+                "run",
+                "3_breakpoints",
+                9.,
+                "console.removeAllBreakpoints",
+            )),
+        ),
+        (
+            Command::new("console.refreshModules", "Refresh Modules", |_, cx| {
+                target::refresh_modules(cx)
+            })
+            .category("Run")
+            .enabled(connected),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.refreshSymbols", "Refresh Symbols", |_, cx| {
+                labels::refresh_symbols(cx)
+            })
+            .category("Run")
+            .enabled(connected),
+            &[],
+            None,
         ),
         (
             Command::with_arg(

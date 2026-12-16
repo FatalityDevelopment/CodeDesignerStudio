@@ -63,6 +63,26 @@ fn input() -> EditorInput {
     }
 }
 
+/// The Debug page last opened, for the commands that act on it.
+#[derive(Default)]
+struct Page(Option<gpui_kit::WeakEntity<DebugCommandsPage>>);
+impl gpui_kit::Global for Page {}
+
+/// Opens the Debug page, then runs `f` on it.
+fn on_page(
+    window: &mut Window,
+    cx: &mut App,
+    f: impl FnOnce(&mut DebugCommandsPage, &mut Window, &mut Context<DebugCommandsPage>) + 'static,
+) {
+    show(window, cx);
+    window.defer(cx, move |window, cx| {
+        let page = cx.try_global::<Page>().and_then(|p| p.0.clone());
+        if let Some(page) = page {
+            let _ = page.update(cx, |page, cx| f(page, window, cx));
+        }
+    });
+}
+
 pub fn show(window: &mut Window, cx: &mut App) {
     workbench::editors::open_editor(input(), true, window, cx);
 }
@@ -1181,6 +1201,7 @@ pub fn activate(cx: &mut App) {
     );
     contributions::register_editor_type(cx, DEBUG_COMMANDS, |_, window, cx| {
         let view = cx.new(|cx| DebugCommandsPage::new(window, cx));
+        cx.set_global(Page(Some(view.downgrade())));
         EditorInstance::new(view)
     });
     let entries = [
@@ -1209,6 +1230,22 @@ pub fn activate(cx: &mut App) {
         )
         .category("Debug Commands")
         .hidden(),
+        Command::new("debugCommands.new", "New Debug Command...", |window, cx| {
+            on_page(window, cx, |page, window, cx| page.new_command(window, cx))
+        })
+        .category("Debug Commands"),
+        Command::new(
+            "debugCommands.import",
+            "Import Debug Commands...",
+            |window, cx| on_page(window, cx, |page, _, cx| page.import(cx)),
+        )
+        .category("Debug Commands"),
+        Command::new(
+            "debugCommands.export",
+            "Export Debug Commands...",
+            |window, cx| on_page(window, cx, |page, _, cx| page.export(cx)),
+        )
+        .category("Debug Commands"),
         Command::new(
             "debugCommands.chooseFolder",
             "Choose the Mods Folder...",
