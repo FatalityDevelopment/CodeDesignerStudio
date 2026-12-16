@@ -149,6 +149,9 @@ codicons! {
     ISSUES = "issues",
     PLAY_CIRCLE = "play-circle",
     BRACKET_ERROR = "bracket-error",
+    LIST_TREE = "list-tree",
+    CHECK_ALL = "check-all",
+    TARGET = "target",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).

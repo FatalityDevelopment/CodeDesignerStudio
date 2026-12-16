@@ -5,6 +5,8 @@
 mod access_trace;
 pub mod cdp;
 mod cds_language;
+mod cheat_archive;
+mod cheat_archive_model;
 mod cheat_converter;
 mod cheat_formats;
 mod cheat_manager;
@@ -95,6 +97,13 @@ fn register_settings(cx: &mut App) {
                 Kind::Json,
                 json!([]),
                 "Folders of your own box covers, per console, shown ahead of the game database and the pack's covers: [{\"console\": \"ps2\", \"folder\": \"D:\\\\Covers\\\\PS2\"}]. Images are found by the game's name as No-Intro writes it (\"Mario Kart DS (USA).jpg\", or with the punctuation as dashes, \"Mario-Kart-DS--USA-.jpg\"), matched against the game file's name or its title, or named by serial (\"SCUS-97275.png\", a DS game code \"AMCE.jpg\").",
+            )
+            .order(3),
+            Setting::new(
+                cheat_archive::ARCHIVE_SETTING,
+                Kind::Json,
+                json!([]),
+                "Folders the Cheat Archive shows: folders of cheat text files (.txt, .cht, CMP and Code Designer cheat files), each subfolder a database, such as the CheatCodeArchive's Database folder.",
             )
             .order(3),
             Setting::new(
@@ -943,6 +952,14 @@ pub fn activate(cx: &mut App) {
         let view = cx.new(|cx| snapshot_views::SnapshotManager::new(window, cx));
         contributions::EditorInstance::new(view)
     });
+    contributions::register_editor_type(cx, cheat_archive::CHEAT_ARCHIVE, |_, window, cx| {
+        let view = cx.new(|cx| cheat_archive::CheatArchive::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, compatibility::COMPATIBILITY, |_, window, cx| {
         let view = cx.new(|cx| compatibility::Compatibility::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -987,7 +1004,8 @@ pub fn activate(cx: &mut App) {
             .action("console.scanner", icons::SEARCH, "Cheat Scanner")
             .action("console.cheatManager", icons::SPARKLE, "Cheat Manager")
             .action("cheats.convert", icons::ARROW_SWAP, "Code Converter")
-            .action("console.codePorter", icons::REPO_FORKED, "Code Porter"),
+            .action("console.codePorter", icons::REPO_FORKED, "Code Porter")
+            .action("console.cheatArchive", icons::LIBRARY, "Cheat Archive"),
     );
     contributions::register_editor_type(cx, controller::CONTROLLER, |_, window, cx| {
         let view = cx.new(|cx| controller::Controller::new(window, cx));
@@ -1039,6 +1057,7 @@ pub fn activate(cx: &mut App) {
                 icons::CHECKLIST,
                 "Game Compatibility",
             )
+            .action("console.cheatArchive", icons::LIBRARY, "Cheat Archive")
             .action(
                 "debugCommands.show",
                 icons::DEBUG_CONSOLE,
@@ -1588,6 +1607,16 @@ pub fn activate(cx: &mut App) {
                 },
             )
             .hidden(),
+            &[],
+            None,
+        ),
+        (
+            Command::with_arg(
+                "console.cheatArchive",
+                "Cheat Archive",
+                |arg, window, cx| cheat_archive::show(arg.map(|a| a.to_string()), window, cx),
+            )
+            .category("Cheats"),
             &[],
             None,
         ),
