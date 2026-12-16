@@ -6,6 +6,7 @@
 mod accounts;
 mod claude_info;
 pub mod code;
+mod code_actions;
 mod customizations;
 mod display;
 mod images;
@@ -2987,6 +2988,7 @@ fn session_capabilities(cx: &App) -> Option<serde_json::Value> {
 }
 
 pub fn activate(cx: &mut App) {
+    code_actions::activate(cx);
     usage::activate(cx);
     contributions::register_editor_type(cx, customizations::CUSTOMIZATIONS, |_, window, cx| {
         let view = cx.new(|cx| customizations::CustomizationsEditor::new(window, cx));
