@@ -26,6 +26,13 @@ fn main() {
             workbench::title_bar::install_menus(cx);
             workbench::open_window(cx, |window, cx| {
                 contrib::welcome::open_startup_editor(window, cx);
+                // Files given on the command line (a console workspace double-clicked in Explorer) open in their editor.
+                for arg in std::env::args().skip(1) {
+                    let path = std::path::Path::new(&arg);
+                    if !arg.starts_with('-') && path.is_file() {
+                        contrib::files::open_file(path, true, window, cx);
+                    }
+                }
                 // For trying commands at startup without clicking (development): STUDIO_RUN_COMMAND=<id>[;<id>...],
                 // with STUDIO_RUN_ARG for the first one's argument (a path for workbench.action.files.openPath),
                 // and STUDIO_RUN_DELAY_MS between them (for commands that need the one before to finish).

@@ -240,6 +240,26 @@ pub struct Contributions {
     pub status_items: Vec<Rc<StatusItem>>,
     pub floating: Vec<RenderFloating>,
     pub text_languages: Vec<Rc<TextLanguage>>,
+    pub file_editors: Vec<FileEditor>,
+}
+
+/// Opens some files in an editor of their own instead of the text editor (a console workspace in its form): the
+/// input for a file it takes, None for the rest.
+pub type FileEditor = Rc<dyn Fn(&std::path::Path, &App) -> Option<EditorInput>>;
+
+pub fn register_file_editor(
+    cx: &mut App,
+    editor: impl Fn(&std::path::Path, &App) -> Option<EditorInput> + 'static,
+) {
+    cx.default_global::<Contributions>()
+        .file_editors
+        .push(Rc::new(editor));
+}
+
+/// The editor a feature opens `path` in, if one takes it.
+pub fn file_editor(cx: &App, path: &std::path::Path) -> Option<EditorInput> {
+    let editors = cx.try_global::<Contributions>()?.file_editors.clone();
+    editors.iter().find_map(|e| e(path, cx))
 }
 
 impl Global for Contributions {}

@@ -117,8 +117,13 @@ pub fn file_input(path: &Path, cx: &App) -> EditorInput {
 }
 
 pub fn open_file(path: &Path, pinned: bool, window: &mut Window, cx: &mut App) {
-    let input = file_input(path, cx);
+    let input = contributions::file_editor(cx, path).unwrap_or_else(|| file_input(path, cx));
     editors::open_editor(input, pinned, window, cx);
+}
+
+/// Opens a file in the text editor even when a feature has an editor of its own for it (Edit as JSON).
+pub fn open_as_text(path: &Path, window: &mut Window, cx: &mut App) {
+    editors::open_editor(file_input(path, cx), true, window, cx);
 }
 
 /// Tree-sitter language for a file, by extension (`plaintext` when none fits).
