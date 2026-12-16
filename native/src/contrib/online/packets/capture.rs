@@ -118,6 +118,91 @@ fn key_bytes(keys: &[SessionKey]) -> Vec<Vec<u8>> {
     keys.iter().filter_map(|k| parse_key(&k.hex)).collect()
 }
 
+/// Dissects a frame as the viewer does (the packs' knowledge, the session keys): the composer's preview.
+pub fn dissect_frame(frame: &[u8], cx: &App) -> Dissection {
+    let k = knowledge::knowledge(cx);
+    let keys = state(cx).map(|s| key_bytes(&s.keys)).unwrap_or_default();
+    dissect::dissect(
+        frame,
+        &dissect::Context {
+            knowledge: &k,
+            keys: &keys,
+        },
+    )
+}
+
+/// Which frames a source keeps for the capture: every frame, a protocol, a port, or an address.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Filter {
+    None,
+    Protocol(ps2pb::NetProtocol),
+    Port(u16),
+    Ip(String),
+}
+
+pub fn set_filter(
+    source: Source,
+    filter: Filter,
+    cx: &mut App,
+    done: impl FnOnce(Result<(), String>, &mut App) + 'static,
+) {
+    let c = match channel(&source, cx) {
+        Ok(c) => c,
+        Err(e) => return done(Err(e), cx),
+    };
+    let by = match filter {
+        Filter::None => None,
+        Filter::Protocol(p) => Some(ps2pb::capture_filter::By::Protocol(p as i32)),
+        Filter::Port(p) => Some(ps2pb::capture_filter::By::Port(p as u32)),
+        Filter::Ip(ip) => Some(ps2pb::capture_filter::By::Ip(ip)),
+    };
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let reply = cdp::run(async move {
+            c.network_client()
+                .set_filter(ps2pb::CaptureFilter { by })
+                .await
+                .map(|_| ())
+                .map_err(|s| explain(&s))
+        })
+        .await;
+        cx.update(|cx| done(reply.and_then(|r| r), cx));
+    })
+    .detach();
+}
+
+/// Puts a frame on the wire: Rx as if the console received it, Tx out from the console.
+pub fn inject(
+    source: Source,
+    frame: Vec<u8>,
+    direction: Direction,
+    cx: &mut App,
+    done: impl FnOnce(Result<bool, String>, &mut App) + 'static,
+) {
+    let c = match channel(&source, cx) {
+        Ok(c) => c,
+        Err(e) => return done(Err(e), cx),
+    };
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let reply = cdp::run(async move {
+            c.network_client()
+                .inject(ps2pb::InjectRequest {
+                    direction: if direction == Direction::Rx {
+                        ps2pb::NetDirection::NetRx as i32
+                    } else {
+                        ps2pb::NetDirection::NetTx as i32
+                    },
+                    frame,
+                })
+                .await
+                .map(|r| r.into_inner().accepted)
+                .map_err(|s| explain(&s))
+        })
+        .await;
+        cx.update(|cx| done(reply.and_then(|r| r), cx));
+    })
+    .detach();
+}
+
 /// Replaces the session keys, and reads every packet again with them.
 pub fn set_session_keys(keys: Vec<SessionKey>, cx: &mut App) {
     let saved: Vec<Value> = keys

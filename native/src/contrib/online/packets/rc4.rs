@@ -69,7 +69,6 @@ pub fn decrypt(key: &[u8], hash: &[u8; 4], data: &[u8]) -> Vec<u8> {
 }
 
 /// A payload encrypted with a 64-byte key: the ciphertext and the record hash (cipher context 0-7 in its top bits).
-#[cfg(test)]
 pub fn encrypt(key: &[u8], context: u8, data: &[u8]) -> (Vec<u8>, [u8; 4]) {
     let hash = record_hash(data, context);
     let mut s = schedule(key, &hash);
@@ -93,7 +92,6 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
 }
 
 /// The 4-byte record hash: SHA-1's first bytes, the cipher context in the top 3 bits of the last.
-#[cfg(test)]
 pub fn record_hash(data: &[u8], context: u8) -> [u8; 4] {
     let h = sha1(data);
     [h[0], h[1], h[2], (h[3] & 0x1f) | ((context & 7) << 5)]
