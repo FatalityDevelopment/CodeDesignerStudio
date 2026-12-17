@@ -146,7 +146,7 @@ fn active_code(cx: &App) -> Option<CodeContext> {
 }
 
 /// Puts `text` at the end of the chat's input (the side bar's).
-fn put_in_input(text: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn put_in_input(text: &str, window: &mut Window, cx: &mut App) {
     show(window, cx);
     let Some(view) = cx.try_global::<Chat>().and_then(|c| c.view.clone()) else {
         return;

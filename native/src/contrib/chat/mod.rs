@@ -3172,19 +3172,38 @@ pub fn activate(cx: &mut App) {
             &[],
         ),
         (
-            Command::new("workbench.action.chat.open", "Open Chat", |window, cx| {
-                if tab::is_open(cx) {
-                    show(window, cx);
-                } else if chat_in_side_bar(cx) {
-                    workbench::update(cx, |wb, cx| {
-                        wb.auxiliary_bar_visible = false;
-                        wb.save_layout();
-                        cx.notify();
-                    });
-                } else {
-                    show(window, cx);
-                }
-            })
+            // As VS Code's: given a message (another feature's prompt), a new chat sends it.
+            Command::with_arg(
+                "workbench.action.chat.open",
+                "Open Chat",
+                |query, window, cx| {
+                    if let Some(query) = query.filter(|q| !q.trim().is_empty()) {
+                        if session(cx).read(cx).busy {
+                            show(window, cx);
+                            code_actions::put_in_input(&query, window, cx);
+                            return;
+                        }
+                        open(session::new_id(), cx);
+                        show(window, cx);
+                        let options = options(cx);
+                        session(cx).update(cx, |s, cx| {
+                            s.send(query.to_string(), Vec::new(), options, cx)
+                        });
+                        return;
+                    }
+                    if tab::is_open(cx) {
+                        show(window, cx);
+                    } else if chat_in_side_bar(cx) {
+                        workbench::update(cx, |wb, cx| {
+                            wb.auxiliary_bar_visible = false;
+                            wb.save_layout();
+                            cx.notify();
+                        });
+                    } else {
+                        show(window, cx);
+                    }
+                },
+            )
             .category("Chat"),
             &["ctrl+alt+i"],
         ),
