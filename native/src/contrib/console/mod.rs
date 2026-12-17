@@ -13,6 +13,7 @@ mod cheat_manager;
 mod cheat_porter;
 mod cheats;
 mod cheats_view;
+mod code_hunter;
 mod code_porter;
 mod compatibility;
 mod conflicts;
@@ -989,6 +990,14 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_editor_type(cx, code_hunter::CODE_HUNTER, |_, window, cx| {
+        let view = cx.new(|cx| code_hunter::CodeHunter::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, signature_view::SIGNATURES, |_, window, cx| {
         let view = cx.new(|cx| signature_view::SignatureView::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1757,6 +1766,11 @@ pub fn activate(cx: &mut App) {
                 signature_view::show,
             )
             .category("Cheats"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.codeHunter", "Code Hunter", code_hunter::show).category("Cheats"),
             &[],
             None,
         ),
