@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use super::{
     cheat_porter, cheats,
     cheats::{CdsResult, Cheat},
-    conflicts, hook_wizard, joker, label_sets, mod_menu, signature_view, signatures, target,
-    test_run, test_runner,
+    conflicts, hook_wizard, joker, label_sets, mod_menu, signature_view, signatures, struct_finder,
+    structs, target, test_run, test_runner,
 };
 use crate::platform::ai_tools::{
     self, AiTool, Done, Risk, address, arg, array, boolean, need, object, string,
@@ -111,6 +111,76 @@ pub fn status(cx: &mut App) -> String {
     out
 }
 
+/// Where states saved before Claude changes the game go (the newest few are kept).
+fn states_folder() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
+        .join("CodeDesignerStudio")
+        .join("states")
+        .join("before-claude")
+}
+
+/// Saves the game's state before Claude changes it (`ai_tools::save_game`).
+fn save_game(cx: &mut App, done: ai_tools::Saved) {
+    let Some(conn) = target::connection(cx).filter(|_| target::has_capability(cx, "state.save"))
+    else {
+        return done(None, cx);
+    };
+    let folder = states_folder();
+    let _ = std::fs::create_dir_all(&folder);
+    // The newest 10 are kept.
+    let mut old: Vec<std::path::PathBuf> = std::fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    old.sort();
+    for p in old.iter().rev().skip(9) {
+        let _ = std::fs::remove_file(p);
+    }
+    let path = folder.join(format!("{}.state", super::snapshots::now_ms()));
+    let file = path.display().to_string();
+    let task = super::cdp::run(async move {
+        conn.state_client()
+            .save(super::cdp::pb::SaveStateRequest {
+                target: Some(super::cdp::pb::save_state_request::Target::Path(file)),
+                with_screenshot: false,
+            })
+            .await
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let ok = matches!(task.await, Ok(Ok(_)));
+        cx.update(|cx| done(ok.then_some(path), cx));
+    })
+    .detach();
+}
+
+fn load_game(cx: &mut App, path: std::path::PathBuf, done: Done) {
+    let Some(conn) = target::connection(cx) else {
+        return done(Err("No emulator is connected.".into()), cx);
+    };
+    let file = path.display().to_string();
+    let task = super::cdp::run(async move {
+        conn.state_client()
+            .load(super::cdp::pb::LoadStateRequest {
+                source: Some(super::cdp::pb::load_state_request::Source::Path(file)),
+            })
+            .await
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let r = match task.await {
+            Ok(Ok(_)) => Ok("Loaded the state from before Claude changed the game.".to_owned()),
+            Ok(Err(s)) => Err(super::cdp::describe(&s)),
+            Err(e) => Err(e),
+        };
+        cx.update(|cx| {
+            target::refresh_status(cx);
+            done(r, cx)
+        });
+    })
+    .detach();
+}
+
 /// Opens the chat and asks Claude `prompt`.
 pub fn ask_claude(prompt: String, window: &mut gpui_kit::Window, cx: &mut App) {
     crate::platform::commands::execute_with(
@@ -182,6 +252,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 
 pub fn register(cx: &mut App) {
     ai_tools::register_context(cx, context);
+    ai_tools::register_game_states(cx, save_game, load_game);
     ai_tools::register(
         cx,
         AiTool::sync(
@@ -512,6 +583,79 @@ pub fn register(cx: &mut App) {
                     })
                     .detach();
                 });
+            },
+        ),
+    );
+    ai_tools::register(
+        cx,
+        AiTool::new(
+            "tool_struct_find",
+            Risk::Read,
+            "Works out a game object's fields from how its code uses it (the Struct Finder): watches its memory while the PS2 game runs for some seconds, then answers each field's offset, size, type (float, pointer, flag...), reads and writes, the values seen and the instructions that touched it, and a C struct. Play the part of the game that uses the object meanwhile.",
+            object(
+                json!({
+                    "address": string("The object's address, hex."),
+                    "size": string("Bytes to watch, hex (up to 10000)."),
+                    "seconds": ai_tools::number("How long to watch (default 10, at most 60)."),
+                    "name": string("The struct's name in the C answer."),
+                }),
+                &["address", "size"],
+            ),
+            |args, cx, done: Done| {
+                let prepared = (|| {
+                    let base = address(&args, "address")? as u32;
+                    let size = address(&args, "size")? as u32;
+                    if !(1..=0x10000).contains(&size) {
+                        return Err("size is 1 to 10000 (hex).".to_owned());
+                    }
+                    let conn = target::connection(cx)
+                        .ok_or("Start the game: the object is watched while it plays.")?;
+                    if !target::has_capability(cx, "trace.access") {
+                        return Err("This emulator cannot trace memory accesses.".to_owned());
+                    }
+                    if target::is_paused(cx) {
+                        return Err(
+                            "Resume the game: nothing touches the object while it is paused."
+                                .to_owned(),
+                        );
+                    }
+                    Ok((conn, base, size))
+                })();
+                let (conn, base, size) = match prepared {
+                    Ok(p) => p,
+                    Err(e) => return done(Err(e), cx),
+                };
+                let seconds = ai_tools::count(&args, "seconds", 10).clamp(1, 60);
+                let name = arg(&args, "name").unwrap_or_else(|| "Object".into());
+                cx.spawn(async move |cx: &mut AsyncApp| {
+                    let result = struct_finder::trace_fields(cx, conn, base, size, seconds, |_| {}).await;
+                    let text = result.map(|(records, fields)| {
+                        if fields.is_empty() {
+                            return format!("Nothing touched {base:08X}–{:08X} in {seconds} s ({records} accesses): play the part of the game that uses it, or check the address.", base + size - 1);
+                        }
+                        let mut out = format!("{} fields from {records} accesses:\n", fields.len());
+                        for f in &fields {
+                            let values: Vec<String> = f.values.iter().map(|v| structs::value_text(f.kind, *v)).collect();
+                            let _ = writeln!(
+                                out,
+                                "  +{:04X} {:?} {} bytes  {} reads, {} writes  values {}{}  by {}",
+                                f.offset,
+                                f.kind,
+                                f.size,
+                                f.reads,
+                                f.writes,
+                                values.join(", "),
+                                if f.distinct > f.values.len() { format!(" ({} distinct)", f.distinct) } else { String::new() },
+                                f.pcs.iter().map(|p| format!("{p:08X}")).collect::<Vec<_>>().join(" ")
+                            );
+                        }
+                        out.push('\n');
+                        out.push_str(&structs::c_struct(&name, base, size, &fields));
+                        out
+                    });
+                    cx.update(|cx| done(text, cx));
+                })
+                .detach();
             },
         ),
     );

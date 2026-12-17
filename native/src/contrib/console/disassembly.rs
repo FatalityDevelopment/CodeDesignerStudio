@@ -2253,7 +2253,12 @@ impl Disassembly {
         };
         let paused = pc.is_some();
         let can_run_to = paused && has_capability(cx, "execution.run-to", Some(&cpu.id));
-        let rows: Vec<pb::Instruction> = self.lines.iter().take(self.rows).cloned().collect();
+        let rows: Vec<pb::Instruction> = super::data_formats::apply(
+            cx,
+            &cpu.code_space,
+            cpu.big_endian,
+            self.lines.iter().take(self.rows).cloned().collect(),
+        );
         // What labels say about each row: its name, a branch target's name, a function's signature, and the
         // addresses in its hint by name.
         let desc = target::description(cx).cloned();
@@ -2682,6 +2687,31 @@ impl Disassembly {
                                 }
                             }),
                     )
+                    .item(PopupMenuItem::new("Show as Word").on_click({
+                        let space = space.clone();
+                        move |_, _, cx| {
+                            let _ = super::data_formats::set(cx, &space, address, 4, "word");
+                        }
+                    }))
+                    .item(PopupMenuItem::new("Show as Float").on_click({
+                        let space = space.clone();
+                        move |_, _, cx| {
+                            let _ = super::data_formats::set(cx, &space, address, 4, "float");
+                        }
+                    }))
+                    .item(PopupMenuItem::new("Show as Text").on_click({
+                        let space = space.clone();
+                        move |_, _, cx| {
+                            let _ = super::data_formats::set(cx, &space, address, 4, "text");
+                        }
+                    }))
+                    .item(PopupMenuItem::new("Show as Code").on_click({
+                        let space = space.clone();
+                        move |_, _, cx| {
+                            let _ = super::data_formats::set(cx, &space, address, 4, "code");
+                        }
+                    }))
+                    .separator()
                     .item(
                         PopupMenuItem::new("Ask Claude About This Function").on_click(
                             move |_, window, cx| {

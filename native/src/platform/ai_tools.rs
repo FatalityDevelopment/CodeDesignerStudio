@@ -120,6 +120,40 @@ pub fn context(cx: &App) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+// ── The game's state, kept before Claude changes it ─────────────────────────
+
+/// What a save answers: the file, or None when there is no game or it cannot.
+pub type Saved = Box<dyn FnOnce(Option<std::path::PathBuf>, &mut App)>;
+/// Saves the running game's whole state to a file.
+pub type SaveGame = fn(&mut App, Saved);
+/// Loads a state saved by `SaveGame`.
+pub type LoadGame = fn(&mut App, std::path::PathBuf, Done);
+
+struct GameStates {
+    save: SaveGame,
+    load: LoadGame,
+}
+impl Global for GameStates {}
+
+/// The console feature's way to save and load the game's state.
+pub fn register_game_states(cx: &mut App, save: SaveGame, load: LoadGame) {
+    cx.set_global(GameStates { save, load });
+}
+
+pub fn save_game(cx: &mut App, done: Saved) {
+    match cx.try_global::<GameStates>().map(|g| g.save) {
+        Some(save) => save(cx, done),
+        None => done(None, cx),
+    }
+}
+
+pub fn load_game(cx: &mut App, path: std::path::PathBuf, done: Done) {
+    match cx.try_global::<GameStates>().map(|g| g.load) {
+        Some(load) => load(cx, path, done),
+        None => done(Err("No emulator can load it.".into()), cx),
+    }
+}
+
 // ── Schemas and arguments ───────────────────────────────────────────────────
 
 pub fn string(description: &str) -> Value {

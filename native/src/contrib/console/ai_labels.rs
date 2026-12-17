@@ -391,4 +391,54 @@ pub fn register(cx: &mut App) {
             },
         ),
     );
+    ai_tools::register(
+        cx,
+        AiTool::sync(
+            "label_struct_member",
+            Risk::Write,
+            "Names a field of a struct in a label set: a member at a byte offset from a labelled address (label it first with label_add, type Struct or Pointer). Code Designer shows members under their struct and reads their live values.",
+            object(
+                json!({
+                    "parent": string("The struct's address, hex (a label in the set)."),
+                    "offset": string("The field's offset from it, hex."),
+                    "name": string("The field's name, one word."),
+                    "value_type": string("Byte, Half, Word, Float, Pointer, String..."),
+                    "comment": string("What it holds."),
+                    "set": string("The set (default the chosen one)."),
+                }),
+                &["parent", "offset", "name"],
+            ),
+            |args, cx| {
+                let parent = label_sets::hex_address(address(args, "parent")?);
+                let offset = address(args, "offset")?;
+                let name = need(args, "name")?;
+                if name.contains(char::is_whitespace) {
+                    return Err("A field's name is one word.".into());
+                }
+                let set = writable(cx, arg(args, "set"))?;
+                let parent_key = sets(cx)
+                    .into_iter()
+                    .find(|s| s.set_name == set)
+                    .and_then(|s| s.entries.into_iter().find(|e| e.address.eq_ignore_ascii_case(&parent)))
+                    .map(|e| e.address)
+                    .ok_or_else(|| format!("{set} has no label at {parent}: label it first (label_add, type Struct)."))?;
+                let space = code_space(cx);
+                label_sets::put_entry_in(
+                    cx,
+                    &set,
+                    Some(&space),
+                    LabelEntry {
+                        address: label_sets::child_address(&parent_key, offset),
+                        parent_address: Some(parent_key.clone()),
+                        offset: Some(offset),
+                        name: name.clone(),
+                        comment: arg(args, "comment"),
+                        value_type: arg(args, "value_type"),
+                        ..Default::default()
+                    },
+                );
+                Ok(format!("Named {parent_key}+0x{offset:X} {name} in {set}."))
+            },
+        ),
+    );
 }

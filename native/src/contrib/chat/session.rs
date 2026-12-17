@@ -248,6 +248,8 @@ pub struct ChatSession {
     pub capabilities: Option<Value>,
     /// What of the subagents is already in Output, Claude Agents.
     logged: AgentLog,
+    /// The files Claude changed each turn, and the game states kept before it changed the game (Keep / Undo).
+    pub edits: super::edits::EditTracker,
 }
 
 /// What of the subagents is already written to Output, Claude Agents.
@@ -419,6 +421,7 @@ impl ChatSession {
             init_request: None,
             capabilities: None,
             logged: AgentLog::default(),
+            edits: super::edits::EditTracker::default(),
         }
     }
 
@@ -657,7 +660,12 @@ impl ChatSession {
             _reader: reader,
         });
         let id = self.request_id();
-        self.write(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "initialize" } }));
+        // A PreToolUse hook on file edits and on tools that change the game: each file is saved before Claude changes
+        // it, and the game's state before Claude first changes it in a turn (Keep / Undo, restore).
+        self.write(&json!({ "type": "control_request", "request_id": id, "request": {
+            "subtype": "initialize",
+            "hooks": { "PreToolUse": [{ "matcher": super::edits::hook_matcher(), "hookCallbackIds": [super::edits::SNAPSHOT_HOOK] }] },
+        } }));
         self.init_request = Some(id);
         true
     }
@@ -759,6 +767,7 @@ impl ChatSession {
             _ => {}
         }
         self.transcript.ingest(&line);
+        self.track_edits();
         self.log_agents(cx);
         if line.get("type").and_then(Value::as_str) == Some("result") {
             self.updated = now_ms();
@@ -768,6 +777,192 @@ impl ChatSession {
         }
         cx.emit(Changed);
         cx.notify();
+    }
+
+    fn cwd(&self) -> Option<std::path::PathBuf> {
+        self.process
+            .as_ref()
+            .and_then(|p| p.fingerprint.cwd.clone())
+    }
+
+    /// Before a file edit or a change to the game runs (the snapshot hook): the file is saved, or the game's state
+    /// (once a turn); then the tool may run.
+    fn before_tool(&mut self, request_id: String, input: Value, cx: &mut Context<Self>) {
+        let tool = input
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+        if let Some(path) = super::edits::edited_path(&tool, &tool_input, self.cwd().as_deref()) {
+            self.edits.snapshot(&path);
+        }
+        let needs_state = super::edits::writes_game(&tool)
+            && self.edits.current().is_some_and(|t| t.state.is_none());
+        if !needs_state {
+            self.respond(&request_id, json!({}));
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        crate::platform::ai_tools::save_game(
+            cx,
+            Box::new(move |path, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(t) = this.edits.current() {
+                        t.state = path;
+                    }
+                    this.respond(&request_id, json!({}));
+                    let last = this.edits.turns.len().saturating_sub(1);
+                    this.emit_edits(last, cx);
+                });
+            }),
+        );
+    }
+
+    /// Edits seen in the stream: saved as they start (when the hook did not run), listed once they ran.
+    fn track_edits(&mut self) {
+        let cwd = self.cwd();
+        let recent: Vec<(String, Value, ToolStatus)> = self
+            .transcript
+            .items
+            .iter()
+            .rev()
+            .take(12)
+            .filter_map(|i| match i {
+                ChatItem::Tool {
+                    name,
+                    input,
+                    status,
+                    ..
+                } if super::edits::EDIT_TOOLS.contains(&name.as_str()) => {
+                    Some((name.clone(), input.clone(), *status))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut news = false;
+        for (name, input, status) in recent {
+            let Some(path) = super::edits::edited_path(&name, &input, cwd.as_deref()) else {
+                continue;
+            };
+            match status {
+                ToolStatus::Running => {
+                    self.edits.snapshot(&path);
+                }
+                ToolStatus::Done => news |= self.edits.applied(&path),
+                _ => {}
+            }
+        }
+        if news {
+            let last = self.edits.turns.len().saturating_sub(1);
+            self.put_card(last);
+        }
+    }
+
+    /// A turn's changed-files card, in the transcript.
+    fn put_card(&mut self, turn: usize) {
+        if let Some((id, value)) = self.edits.card(turn) {
+            self.transcript.upsert(ChatItem::Other { id, value });
+        }
+    }
+
+    fn emit_edits(&mut self, turn: usize, cx: &mut Context<Self>) {
+        self.put_card(turn);
+        self.save();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Keeps a turn's change to a file (or all its changes).
+    pub fn keep_edit(
+        &mut self,
+        turn: usize,
+        path: Option<&std::path::Path>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edits.keep(turn, path);
+        self.emit_edits(turn, cx);
+    }
+
+    /// Puts a file (or every file) a turn changed back as it was.
+    pub fn undo_edit(
+        &mut self,
+        turn: usize,
+        path: Option<&std::path::Path>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edits.undo(turn, path);
+        self.emit_edits(turn, cx);
+        cx.refresh_windows();
+    }
+
+    /// Loads the game state kept before a turn changed the game.
+    pub fn load_state(&mut self, turn: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.edits.turns.get(turn).and_then(|t| t.state.clone()) else {
+            return;
+        };
+        let weak = cx.entity().downgrade();
+        crate::platform::ai_tools::load_game(
+            cx,
+            path,
+            Box::new(move |r, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    match r {
+                        Ok(text) => {
+                            if let Some(t) = this.edits.turns.get_mut(turn) {
+                                t.state_loaded = true;
+                            }
+                            this.notice(false, text, cx);
+                        }
+                        Err(e) => {
+                            this.notice(true, format!("The state could not be loaded: {e}"), cx)
+                        }
+                    }
+                    this.emit_edits(turn, cx);
+                });
+            }),
+        );
+    }
+
+    /// Whether files (or the game) changed since a message, so it can be restored to before it.
+    pub fn can_restore(&self, user_item_id: &str) -> bool {
+        self.edits.changed_since(user_item_id)
+    }
+
+    /// Puts every file changed since a message back as it was before it (the game too, when its state was kept).
+    pub fn restore_to(&mut self, user_item_id: &str, cx: &mut Context<Self>) {
+        let (files, state) = self.edits.restore_to(user_item_id);
+        for turn in 0..self.edits.turns.len() {
+            self.put_card(turn);
+        }
+        let n = files.len();
+        self.notice(
+            false,
+            if n == 0 {
+                "No files had changed since that message.".to_owned()
+            } else {
+                format!(
+                    "Restored {} to before that message.",
+                    if n == 1 {
+                        "1 file".to_owned()
+                    } else {
+                        format!("{n} files")
+                    }
+                )
+            },
+            cx,
+        );
+        if let Some(path) = state {
+            let turn = self
+                .edits
+                .turns
+                .iter()
+                .position(|t| t.state.as_ref() == Some(&path))
+                .unwrap_or(0);
+            self.load_state(turn, cx);
+        }
+        self.save();
+        cx.refresh_windows();
     }
 
     /// Writes what each subagent did since the last line to Output, Claude Agents.
@@ -784,6 +979,16 @@ impl ChatSession {
 
     fn control_request(&mut self, request_id: String, request: Value, cx: &mut Context<Self>) {
         match request.get("subtype").and_then(Value::as_str) {
+            Some("hook_callback")
+                if request.get("callback_id").and_then(Value::as_str)
+                    == Some(super::edits::SNAPSHOT_HOOK) =>
+            {
+                self.before_tool(
+                    request_id,
+                    request.get("input").cloned().unwrap_or(Value::Null),
+                    cx,
+                )
+            }
             // Hooks we did not ask for: an empty answer lets the tool run.
             Some("hook_callback") => self.respond(&request_id, json!({})),
             Some("can_use_tool") => {
@@ -976,6 +1181,7 @@ impl ChatSession {
                 queued: false,
             });
         }
+        self.edits.start_turn(&item_id);
         self.set_busy(true, cx);
         if !self.start(&options, cx) {
             self.set_busy(false, cx);
