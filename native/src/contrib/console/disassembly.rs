@@ -2665,6 +2665,13 @@ impl Disassembly {
                                 weak_d.update(cx, |this, cx| this.open_edit(address, window, cx));
                         }),
                     )
+                    .item(
+                        PopupMenuItem::new("Hook Here…")
+                            .disabled(super::cheats::console_id(cx) != "ps2")
+                            .on_click(move |_, window, cx| {
+                                super::hook_wizard::show(Some(address as u32), window, cx)
+                            }),
+                    )
                     .separator()
                     .item(
                         PopupMenuItem::new("Go to Target Address")
