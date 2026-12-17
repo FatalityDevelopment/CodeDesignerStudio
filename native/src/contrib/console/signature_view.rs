@@ -257,12 +257,15 @@ impl SignatureView {
         });
     }
 
-    /// Names each function found once that has no name of yours.
+    /// Names each function found once that has no name of yours (nor this name already).
     fn add_labels(&mut self, cx: &mut Context<Self>) {
         let mut added = 0;
         let mut failed = None;
         for m in self.matches.iter().filter(|m| m.places == 1) {
-            if label_sets::user_label_at(cx, "ee", u64::from(m.address)).is_some() {
+            let named = labels::labels(cx)
+                .and_then(|l| l.at("ee", u64::from(m.address)))
+                .is_some_and(|r| r.label.name == m.name);
+            if named || label_sets::user_label_at(cx, "ee", u64::from(m.address)).is_some() {
                 continue;
             }
             match label_sets::set_user_label(cx, "ee", u64::from(m.address), &m.name) {

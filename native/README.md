@@ -51,6 +51,26 @@ The same split as `web/src`:
   RAM; Watch It traces the place for 10 seconds of play to show whether anything reads or writes it. The wizard
   writes the script (your code saved between the registers it uses and restored, the moved instructions, the way
   back), compiles it with the emulator's compiler as you type, and adds it to the cheat list or applies it now.
+- Live Patch (CDS: Toggle Live Patch on Save, or `cds.livePatchOnSave`): while it is on (the status bar says so),
+  saving a `.cds` file applies it to the running game as CDS: Apply does, its asserts checked first.
+- Check Conflicts in the Cheat Manager: compiles each ticked cheat and says which of them write the same memory
+  (the 0/1/2 writes, increments, serial writes, copies and bit operations; pointer writes are counted apart).
+- Code Test Run (Cheats: Code Test Run): runs a piece of assembly on the game once. The registers and words you
+  set are set, the EE runs from the code's first instruction to its end (or a `jr ra`), and what you expect
+  (`v0 == 42`, `[000A0000] != 0`) is checked against what it left, with the registers it changed; then the memory
+  and registers are put back and the game goes on. Code that never ends is stopped after 2 seconds.
+- Struct Finder (Cheats: Struct Finder): traces every access to an object while the game plays and lists the
+  fields its code touched: offset, size, a type guess (float when the FPU loads it, pointer, flag), reads and
+  writes, the values seen and the instructions (a click opens Disassembly); Copy as C Struct.
+- Function Signatures (Cheats: Function Signatures): makes a set of signatures from a game's named functions
+  (jump targets, `lui` halves with their offsets and `gp` offsets masked), kept in Studio's `signatures` folder,
+  and finds them in another game; Add Labels names each one found in exactly one place.
+- Code Hunter (Cheats: Code Hunter): say what to find (health, ammo, money…) and what you know about it; Start
+  Hunting opens a chat where Claude scans, narrows and proves the address with the emulator's debugger tools, then
+  answers with the cheat's codes.
+- Mod-Menu Builder (Cheats: Mod-Menu Builder): puts ticked cheats on controller buttons in one cheat of plain raw
+  codes: the modifier (L1 + R1) with a cheat's button turns it on, with Select added turns it off; each cheat has a
+  flag in free memory and its codes run only while it is set. The pad word comes from the Controller's Joker panel.
 - Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
   bytes highlighted; Live refreshes while running. The region under the cursor, its value as u8/u16/u32, the
   device register there with its fields decoded, and a right-click menu (Copy Address, Show in Disassembly,

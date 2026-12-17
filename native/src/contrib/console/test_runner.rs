@@ -382,6 +382,15 @@ async fn run_test(
                 }
             }
         }
+        // Code that ends `jr ra` returns to the stop too.
+        if !setup
+            .iter()
+            .any(|s| s.place == Place::Register("ra".into()))
+        {
+            registers
+                .write(set("ra", test_run::register_value(end)))
+                .await?;
+        }
         let before = {
             let values = registers
                 .read(pb::ReadRegistersRequest {
@@ -393,15 +402,6 @@ async fn run_test(
                 .values;
             read(&values)
         };
-        // Code that ends `jr ra` returns to the stop too.
-        if !setup
-            .iter()
-            .any(|s| s.place == Place::Register("ra".into()))
-        {
-            registers
-                .write(set("ra", test_run::register_value(end)))
-                .await?;
-        }
         registers.write(set("pc", u64::from(at))).await?;
         execution
             .run_to(pb::RunToRequest {
