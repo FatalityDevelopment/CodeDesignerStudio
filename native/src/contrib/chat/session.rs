@@ -240,6 +240,9 @@ pub struct ChatSession {
     always_allow: HashSet<String>,
     /// Messages sent while a turn ran, waiting for it to end.
     queue: Vec<(String, String, Options)>,
+    /// The message the turn now running was sent with: sent again in a new conversation when Claude Code no longer
+    /// has this one.
+    delivered: Option<(String, String, Options)>,
     requests: u64,
     /// Our questions to Claude Code over the control channel, waiting for its answer.
     waiting: HashMap<String, oneshot::Sender<Result<Value, String>>>,
@@ -416,6 +419,7 @@ impl ChatSession {
             stderr: Arc::new(Mutex::new(String::new())),
             always_allow: HashSet::new(),
             queue: Vec::new(),
+            delivered: None,
             requests: 0,
             waiting: HashMap::new(),
             init_request: None,
@@ -764,6 +768,25 @@ impl ChatSession {
                 return;
             }
             Some("control_cancel_request") => return,
+            Some("result") if lost_conversation(&line) && self.transcript.session_id.is_some() => {
+                // Claude Code no longer has the conversation this chat resumes (it keeps them by folder and account,
+                // and may have removed it): the message goes again in a new one instead of every turn failing.
+                self.stop();
+                self.transcript.session_id = None;
+                self.notice(
+                    false,
+                    "Claude Code no longer has this chat's conversation, so Claude starts a new one: it does not see the messages above.",
+                    cx,
+                );
+                self.busy = false;
+                if let Some((id, text, options)) = self.delivered.take() {
+                    self.deliver(id, text, options, cx);
+                }
+                self.save();
+                cx.emit(Changed);
+                cx.notify();
+                return;
+            }
             _ => {}
         }
         self.transcript.ingest(&line);
@@ -1218,6 +1241,7 @@ impl ChatSession {
             });
         }
         self.edits.start_turn(&item_id);
+        self.delivered = Some((item_id.clone(), text.clone(), options.clone()));
         self.set_busy(true, cx);
         if !self.start(&options, cx) {
             self.set_busy(false, cx);
@@ -1284,6 +1308,18 @@ fn studio_context(cx: &App) -> Option<String> {
     crate::platform::ai_tools::context(cx)
 }
 
+/// A failed result because the conversation to resume is gone ("No conversation found with session ID: …").
+fn lost_conversation(result: &Value) -> bool {
+    result.get("is_error").and_then(Value::as_bool) == Some(true)
+        && result
+            .get("errors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|e| e.contains("No conversation found"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1311,6 +1347,13 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--model", "opus"]));
         assert!(!args.iter().any(|a| a == "--effort"));
         assert!(args.windows(2).any(|w| w == ["--resume", "s1"]));
+        assert!(lost_conversation(&json!({
+            "type": "result", "is_error": true, "subtype": "error_during_execution",
+            "errors": ["No conversation found with session ID: 5b3d6a33"],
+        })));
+        assert!(!lost_conversation(
+            &json!({"type": "result", "is_error": true, "errors": ["other"]})
+        ));
         let ask = Options {
             permission_mode: "ask".into(),
             ..Default::default()
