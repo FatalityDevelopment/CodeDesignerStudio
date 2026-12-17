@@ -39,6 +39,8 @@ mod map_views;
 mod memory;
 mod memory_diff;
 mod memory_dump;
+mod mod_menu;
+mod mod_menu_builder;
 mod run_info;
 mod scanner;
 mod setup;
@@ -990,6 +992,14 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_editor_type(cx, mod_menu_builder::MOD_MENU_BUILDER, |_, window, cx| {
+        let view = cx.new(|cx| mod_menu_builder::ModMenuBuilder::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, code_hunter::CODE_HUNTER, |_, window, cx| {
         let view = cx.new(|cx| code_hunter::CodeHunter::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1771,6 +1781,16 @@ pub fn activate(cx: &mut App) {
         ),
         (
             Command::new("console.codeHunter", "Code Hunter", code_hunter::show).category("Cheats"),
+            &[],
+            None,
+        ),
+        (
+            Command::new(
+                "console.modMenuBuilder",
+                "Mod-Menu Builder",
+                mod_menu_builder::show,
+            )
+            .category("Cheats"),
             &[],
             None,
         ),

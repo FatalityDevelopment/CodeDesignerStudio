@@ -655,10 +655,10 @@ pub(super) fn tool(
         .child(label)
 }
 
-pub(super) fn heading(text: &'static str) -> gpui_kit::Div {
+pub(super) fn heading(text: impl Into<SharedString>) -> gpui_kit::Div {
     div()
         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-        .child(text)
+        .child(text.into())
 }
 
 pub(super) fn note(text: impl Into<SharedString>, colour: Option<u32>) -> gpui_kit::Div {
