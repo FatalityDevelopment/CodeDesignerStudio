@@ -660,8 +660,24 @@ impl Transcript {
                 self.upsert(ChatItem::Result {
                     id,
                     is_error,
+                    // A failed turn says why in `errors` (error_during_execution, error_max_turns): shown with it.
                     text: is_error.then(|| {
+                        let errors: Vec<&str> = line
+                            .get("errors")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|e| !e.is_empty())
+                            .collect();
                         s(line, "result")
+                            .or_else(|| {
+                                (!errors.is_empty()).then(|| match s(line, "subtype") {
+                                    Some(kind) => format!("{kind}: {}", errors.join("\n")),
+                                    None => errors.join("\n"),
+                                })
+                            })
                             .or_else(|| s(line, "subtype"))
                             .unwrap_or_default()
                     }),
@@ -813,6 +829,20 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_failed_turn_shows_why() {
+        let mut t = Transcript::default();
+        feed(
+            &mut t,
+            &[
+                json!({"type":"result","is_error":true,"subtype":"error_during_execution","errors":["MCP server \"xbox\" failed"]}),
+            ],
+        );
+        assert!(
+            matches!(&t.items[0], ChatItem::Result { text: Some(x), .. } if x == "error_during_execution: MCP server \"xbox\" failed")
+        );
     }
 
     #[test]

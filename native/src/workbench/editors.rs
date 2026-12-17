@@ -319,7 +319,10 @@ fn remove(group: usize, ix: usize, window: &mut Window, cx: &mut App) {
         };
         // An emptied group goes away (while another remains), as VS Code's `closeEmptyGroups`.
         if g.editors.is_empty() && wb.groups.len() > 1 {
-            wb.groups.remove(group);
+            // Its width goes to the group beside it, so the others keep theirs.
+            let size = wb.groups.remove(group).size;
+            let neighbour = group.min(wb.groups.len() - 1);
+            wb.groups[neighbour].size += size;
             if wb.active_group >= group && wb.active_group > 0 {
                 wb.active_group -= 1;
             }

@@ -18,6 +18,11 @@ const CDP: [&str; 9] = [
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = "../server/proto";
+    // The UI runs on the main thread, which Windows gives 1 MiB of stack: a debug build's deep layouts (the colour
+    // picker's palette, a long Settings page) overflowed it. 8 MiB, as other GPUI apps use.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     println!("cargo:rerun-if-changed={root}/consoledbg");
     println!("cargo:rerun-if-changed={root}/ps2debug");
     let files = protox::compile(CDP, [root])?;

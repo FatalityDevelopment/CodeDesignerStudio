@@ -8,6 +8,7 @@ mod ai_code;
 mod ai_labels;
 mod ai_progress;
 mod ai_studio;
+mod bridge;
 pub mod cdp;
 mod cds_language;
 mod cheat_archive;
@@ -942,6 +943,7 @@ pub fn activate(cx: &mut App) {
     ai_progress::register(cx);
     ai_studio::register(cx);
     data_formats::register(cx);
+    bridge::start(cx);
     contributions::register_editor_type(cx, disassembly::DISASSEMBLY, |_, window, cx| {
         let view = cx.new(|cx| disassembly::Disassembly::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
