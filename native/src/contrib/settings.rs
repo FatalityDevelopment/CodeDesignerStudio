@@ -9,10 +9,12 @@ use std::{
 
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    ParentElement, PathPromptOptions, Render, Rgba, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window,
     component::{
         Sizable,
         button::Button,
+        color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -27,7 +29,7 @@ use crate::{
     platform::{
         code_colors,
         commands::{self, Command},
-        configuration::{self, Configuration, Kind, Section, Setting},
+        configuration::{self, Browse, Configuration, Kind, Section, Setting},
         contributions::{self, EditorInput, EditorInstance},
         keybindings,
         menus::{self, MenuEntry},
@@ -250,6 +252,8 @@ pub struct SettingsEditor {
     /// Table of contents entries folded to hide the sections under them.
     collapsed: HashSet<&'static str>,
     inputs: HashMap<&'static str, (Entity<InputState>, Subscription)>,
+    /// The colour picker of each colour setting, kept in step with settings.json as the inputs are.
+    pickers: HashMap<&'static str, (Entity<ColorPickerState>, Subscription)>,
     _search_subscription: Subscription,
 }
 
@@ -262,6 +266,7 @@ impl SettingsEditor {
             section: None,
             collapsed: HashSet::new(),
             inputs: HashMap::new(),
+            pickers: HashMap::new(),
             _search_subscription: sub,
         }
     }
@@ -312,6 +317,37 @@ impl SettingsEditor {
             configuration::update(cx, key, value);
         });
         self.inputs.insert(key, (state.clone(), sub));
+        state
+    }
+
+    /// The colour picker for a colour setting: the colour now (the default while the text is not one), and a pick
+    /// writes it as #rrggbb.
+    fn picker(
+        &mut self,
+        key: &'static str,
+        now: Rgba,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ColorPickerState> {
+        if let Some((state, _)) = self.pickers.get(key) {
+            let state = state.clone();
+            let shown = state.read(cx).value().map(|c| hex(c.into()));
+            if !state.read(cx).is_open() && shown.as_deref() != Some(hex(now).as_str()) {
+                state.update(cx, |s, cx| s.set_value(now, window, cx));
+            }
+            return state;
+        }
+        let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(now));
+        let sub = cx.subscribe(&state, move |_, _, event: &ColorPickerEvent, cx| {
+            let ColorPickerEvent::Change(Some(colour)) = event else {
+                return;
+            };
+            let text = hex((*colour).into());
+            if configuration::get(cx, key).as_str() != Some(text.as_str()) {
+                configuration::update(cx, key, json!(text));
+            }
+        });
+        self.pickers.insert(key, (state.clone(), sub));
         state
     }
 
@@ -416,16 +452,17 @@ impl SettingsEditor {
             }
             Kind::String | Kind::Number { .. } => {
                 let state = self.input(setting, window, cx);
-                // A colour (its default is one): a swatch of the colour now, outlined in red while the text is
-                // not a colour (the default is used meanwhile).
+                // A colour (its default is one): a swatch of the colour now that opens a picker (a palette,
+                // sliders and the hex), outlined in red while the text is not a colour (the default is used
+                // meanwhile).
                 let swatch = setting
                     .default
                     .as_str()
                     .and_then(code_colors::parse_colour)
                     .map(|default| {
                         let now = value.as_str().and_then(code_colors::parse_colour);
+                        let picker = self.picker(key, now.unwrap_or(default), window, cx);
                         div()
-                            .size(px(20.))
                             .flex_none()
                             .rounded(px(3.))
                             .border_1()
@@ -434,8 +471,21 @@ impl SettingsEditor {
                             } else {
                                 rgb(0xf48771)
                             })
-                            .bg(now.unwrap_or(default))
+                            .child(
+                                ColorPicker::new(&picker)
+                                    .small()
+                                    .featured_colors(palette(default)),
+                            )
                     });
+                // A path: Browse… picks it with the system's file dialog, as the web build's.
+                let browse = setting.browse.map(|what| {
+                    Button::new(SharedString::from(format!("browse-{key}")))
+                        .label("Browse…")
+                        .small()
+                        .outline()
+                        .rounded(px(2.))
+                        .on_click(move |_, window, cx| browse_for(key, what, window, cx))
+                });
                 div()
                     .flex()
                     .flex_col()
@@ -447,7 +497,8 @@ impl SettingsEditor {
                             .items_center()
                             .gap(px(8.))
                             .children(swatch)
-                            .child(div().w(px(320.)).child(Input::new(&state).small())),
+                            .child(div().w(px(320.)).child(Input::new(&state).small()))
+                            .children(browse),
                     )
                     .into_any_element()
             }
@@ -745,6 +796,53 @@ impl Render for SettingsEditor {
                     ),
             )
     }
+}
+
+/// A colour as settings.json keeps it: `#rrggbb`.
+fn hex(c: Rgba) -> String {
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
+/// The colour picker's palette row: the setting's default first, then the Dark Modern theme's syntax colours.
+fn palette(default: Rgba) -> Vec<gpui_kit::Hsla> {
+    std::iter::once(default)
+        .chain(
+            [
+                0x569cd6, 0x4ec9b0, 0xce9178, 0xdcdcaa, 0x9cdcfe, 0xc586c0, 0xb5cea8, 0x6a9955,
+                0xd16969, 0xd7ba7d, 0xcccccc,
+            ]
+            .into_iter()
+            .map(rgb),
+        )
+        .map(Into::into)
+        .collect()
+}
+
+/// Asks for a file or folder (the system's dialog opens where it was last; its button says Select) and writes it
+/// to the path setting `key`.
+fn browse_for(key: &'static str, what: Browse, window: &mut Window, cx: &mut App) {
+    let answer = crate::platform::dialogs::prompt_for_paths(
+        cx,
+        PathPromptOptions {
+            files: what == Browse::File,
+            directories: what == Browse::Folder,
+            multiple: false,
+            prompt: Some("Select".into()),
+        },
+    );
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(paths))) = answer.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = cx
+                .update(|_, cx| configuration::update(cx, key, json!(path.display().to_string())));
+        })
+        .detach();
 }
 
 fn rgb_error() -> gpui_kit::Rgba {

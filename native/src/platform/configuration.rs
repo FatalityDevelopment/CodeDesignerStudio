@@ -49,6 +49,15 @@ pub struct Setting {
     pub order: i32,
     /// Shown under Commonly Used.
     pub common: bool,
+    /// A path: the Settings editor puts a Browse button beside it.
+    pub browse: Option<Browse>,
+}
+
+/// What a path setting's Browse button picks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Browse {
+    File,
+    Folder,
 }
 
 impl Setting {
@@ -60,7 +69,14 @@ impl Setting {
             description,
             order: 0,
             common: false,
+            browse: None,
         }
+    }
+
+    /// A path to a file or folder (`"format": "file"` / `"folder"` in a pack's settings).
+    pub fn browse(mut self, browse: Browse) -> Self {
+        self.browse = Some(browse);
+        self
     }
 
     pub fn order(mut self, order: i32) -> Self {

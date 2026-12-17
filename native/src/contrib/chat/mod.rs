@@ -3558,6 +3558,7 @@ fn register_settings(cx: &mut App) {
                     json!(""),
                     "Path to the Claude Code executable (claude.exe). Empty finds it on PATH or where its installers put it.",
                 )
+                .browse(crate::platform::configuration::Browse::File)
                 .order(5),
                 s(
                     "chat.disabledMcpServers",
