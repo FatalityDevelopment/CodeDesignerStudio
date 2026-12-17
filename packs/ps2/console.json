@@ -134,6 +134,7 @@
         "ps2Emulator.path": {
           "type": "string",
           "default": "",
+          "path": "file",
           "order": 1,
           "common": true,
           "description": "Path to Ps2Emulator (ps2.exe)."
@@ -147,6 +148,7 @@
         "ps2Emulator.bios": {
           "type": "string",
           "default": "",
+          "path": "file",
           "order": 3,
           "common": true,
           "description": "The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer Studio: use your own dump."
@@ -154,12 +156,14 @@
         "ps2Emulator.nvram": {
           "type": "string",
           "default": "",
+          "path": "file",
           "order": 4,
           "description": "The NVRAM file beside the BIOS (scphNNNNN.nvm). Empty: Ps2Emulator uses its own."
         },
         "ps2Emulator.memoryCard1": {
           "type": "string",
           "default": "",
+          "path": "file",
           "order": 5,
           "common": true,
           "description": "The memory card in slot 1 when Studio starts Ps2Emulator (--memcard): a card image (.ps2) or a folder of saves. Created blank if missing; saved when the emulator stops. Empty: the slot starts empty."
@@ -167,6 +171,7 @@
         "ps2Emulator.memoryCard2": {
           "type": "string",
           "default": "",
+          "path": "file",
           "order": 6,
           "description": "The memory card in slot 2 (--memcard2): a card image or a folder of saves, as for slot 1."
         },
@@ -216,6 +221,7 @@
         "ps2Emulator.hdd": {
           "type": "string",
           "default": "",
+          "path": "file",
           "order": 12,
           "common": true,
           "description": "A hard disk image for the network adapter's hard disk (--hdd). Empty: no hard disk."

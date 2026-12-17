@@ -1099,7 +1099,12 @@ impl ChatView {
     /// A turn's changed files, each with Keep and Undo, as VS Code's chat edits; and the game state kept before
     /// the turn changed the game, to load again.
     fn render_edits(&self, value: &Value, cx: &mut Context<Self>) -> AnyElement {
-        let turn = value.get("turn").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let owner: SharedString = value
+            .get("userItemId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+            .into();
         let files: Vec<(String, String, bool)> = value
             .get("files")
             .and_then(Value::as_array)
@@ -1122,32 +1127,32 @@ impl ChatView {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let pending = files.iter().filter(|f| f.1 == "changed").count();
-        let live = self.session.read(cx).edits.turns.len() > turn;
+        let live = self.session.read(cx).edits_live(&owner);
         let session = self.session.clone();
-        let header =
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .py(px(5.))
-                .bg(rgba(0x00000030))
-                .child(div().flex_1().child(match files.len() {
-                    0 => "Claude changed the game".to_owned(),
-                    1 => "1 file changed".to_owned(),
-                    n => format!("{n} files changed"),
-                }))
-                .when(pending > 0 && live, |d| {
-                    let (a, b) = (session.clone(), session.clone());
-                    d.child(button(format!("keep-all-{turn}"), "Keep", true).on_click(
-                        move |_, _, cx| a.update(cx, |s, cx| s.keep_edit(turn, None, cx)),
-                    ))
-                    .child(
-                        button(format!("undo-all-{turn}"), "Undo", false).on_click(
-                            move |_, _, cx| b.update(cx, |s, cx| s.undo_edit(turn, None, cx)),
-                        ),
-                    )
-                });
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(5.))
+            .bg(rgba(0x00000030))
+            .child(div().flex_1().child(match files.len() {
+                0 => "Claude changed the game".to_owned(),
+                1 => "1 file changed".to_owned(),
+                n => format!("{n} files changed"),
+            }))
+            .when(pending > 0 && live, |d| {
+                let (a, b) = (session.clone(), session.clone());
+                let (o1, o2) = (owner.clone(), owner.clone());
+                d.child(
+                    button(format!("keep-all-{owner}"), "Keep", true)
+                        .on_click(move |_, _, cx| a.update(cx, |s, cx| s.keep_edit(&o1, None, cx))),
+                )
+                .child(
+                    button(format!("undo-all-{owner}"), "Undo", false)
+                        .on_click(move |_, _, cx| b.update(cx, |s, cx| s.undo_edit(&o2, None, cx))),
+                )
+            });
         let rows = files
             .into_iter()
             .enumerate()
@@ -1158,12 +1163,13 @@ impl ChatView {
                     .unwrap_or_else(|| path.clone());
                 let open = path.clone();
                 let (a, b) = (session.clone(), session.clone());
+                let (o1, o2) = (owner.clone(), owner.clone());
                 let (pa, pb) = (
                     std::path::PathBuf::from(&path),
                     std::path::PathBuf::from(&path),
                 );
                 div()
-                    .id(SharedString::from(format!("edit-{turn}-{i}")))
+                    .id(SharedString::from(format!("edit-{owner}-{i}")))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -1171,7 +1177,7 @@ impl ChatView {
                     .py(px(3.))
                     .child(
                         div()
-                            .id(SharedString::from(format!("edit-open-{turn}-{i}")))
+                            .id(SharedString::from(format!("edit-open-{owner}-{i}")))
                             .flex_1()
                             .cursor_pointer()
                             .text_color(theme::text_link())
@@ -1193,20 +1199,21 @@ impl ChatView {
                         },
                     ))
                     .when(status == "changed" && live, |d| {
-                        d.child(button(format!("keep-{turn}-{i}"), "Keep", false).on_click(
-                            move |_, _, cx| a.update(cx, |s, cx| s.keep_edit(turn, Some(&pa), cx)),
+                        d.child(button(format!("keep-{owner}-{i}"), "Keep", false).on_click(
+                            move |_, _, cx| a.update(cx, |s, cx| s.keep_edit(&o1, Some(&pa), cx)),
                         ))
                         .child(
-                            button(format!("undo-{turn}-{i}"), "Undo", false).on_click(
+                            button(format!("undo-{owner}-{i}"), "Undo", false).on_click(
                                 move |_, _, cx| {
-                                    b.update(cx, |s, cx| s.undo_edit(turn, Some(&pb), cx))
+                                    b.update(cx, |s, cx| s.undo_edit(&o2, Some(&pb), cx))
                                 },
                             ),
                         )
                     })
             });
-        let state_row = state.map(|_| {
+        let state_row = state.map(|p3| {
             let s = session.clone();
+            let o3 = owner.clone();
             div()
                 .flex()
                 .items_center()
@@ -1218,10 +1225,15 @@ impl ChatView {
                 } else {
                     "The game's state was saved before Claude changed it."
                 }))
-                .when(live, |d| {
+                .when(!loaded, |d| {
                     d.child(
-                        button(format!("load-state-{turn}"), "Load It", false)
-                            .on_click(move |_, _, cx| s.update(cx, |s, cx| s.load_state(turn, cx))),
+                        button(format!("load-state-{owner}"), "Load It", false).on_click(
+                            move |_, _, cx| {
+                                s.update(cx, |s, cx| {
+                                    s.load_state(&o3, std::path::PathBuf::from(&*p3), cx)
+                                })
+                            },
+                        ),
                     )
                 })
         });
@@ -3546,6 +3558,7 @@ fn register_settings(cx: &mut App) {
                     json!(""),
                     "Path to the Claude Code executable (claude.exe). Empty finds it on PATH or where its installers put it.",
                 )
+                .browse(crate::platform::configuration::Browse::File)
                 .order(5),
                 s(
                     "chat.disabledMcpServers",
