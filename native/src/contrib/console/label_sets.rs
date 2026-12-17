@@ -547,9 +547,16 @@ fn mutate(cx: &mut App, f: impl FnOnce(&mut Vec<LabelSetData>, &str)) {
 
 /// Adds an entry to a set (made when new), or replaces the one at its address.
 pub fn put_entry(cx: &mut App, set_name: &str, entry: LabelEntry) {
+    put_entry_in(cx, set_name, None, entry);
+}
+
+/// As `put_entry`; a set made new is for `space` (None: the EE's).
+pub fn put_entry_in(cx: &mut App, set_name: &str, space: Option<&str>, entry: LabelEntry) {
     mutate(cx, |sets, game| {
         if !sets.iter().any(|s| s.set_name == set_name) {
-            sets.push(LabelSetData::new(set_name, game));
+            let mut set = LabelSetData::new(set_name, game);
+            set.space = space.filter(|s| *s != EE_SPACE).map(str::to_owned);
+            sets.push(set);
         }
         if let Some(set) = sets.iter_mut().find(|s| s.set_name == set_name) {
             set.entries.retain(|e| e.address != entry.address);
@@ -581,11 +588,19 @@ pub fn choose_set(cx: &mut App, set_name: &str) {
 
 /// Makes a new, empty set and makes it the one labels go in.
 pub fn create_set(cx: &mut App, set_name: &str) -> Result<(), String> {
+    create_set_in(cx, set_name, None)
+}
+
+/// As `create_set`, for `space` (None: the EE's).
+pub fn create_set_in(cx: &mut App, set_name: &str, space: Option<&str>) -> Result<(), String> {
     if sets(cx).is_some_and(|s| s.sets.iter().any(|x| x.set_name == set_name)) {
         return Err(format!("There is already a set named {set_name}."));
     }
+    let space = space.filter(|s| *s != EE_SPACE).map(str::to_owned);
     mutate(cx, |sets, game| {
-        sets.push(LabelSetData::new(set_name, game))
+        let mut set = LabelSetData::new(set_name, game);
+        set.space = space;
+        sets.push(set)
     });
     choose_set(cx, set_name);
     Ok(())

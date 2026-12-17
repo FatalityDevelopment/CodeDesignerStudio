@@ -4,6 +4,7 @@
 //! the user is looking at and answers what happened. Nothing here touches the window itself.
 
 use std::{
+    cell::RefCell,
     io::{BufRead, BufReader, Write},
     net::TcpStream,
     time::Duration,
@@ -11,11 +12,15 @@ use std::{
 
 use serde_json::{Value, json};
 
-const INSTRUCTIONS: &str = "These tools operate Code Designer Studio, the workbench the user is looking at, as the user \
-would. Start with ui_state (what is open, the emulator's state); ui_screenshot shows the window, and ui_click, ui_type, \
-ui_key and ui_scroll act on it at the screenshot's pixel positions. Prefer ui_open and ui_run_command when they reach \
-the goal directly (ui_commands lists the commands). For what is connected to the emulator (save media, accessories) \
-use device_list, device_storage and device_expansion.";
+const INSTRUCTIONS: &str = "Code Designer Studio, the workbench the user is looking at, for whichever console it runs \
+(PS2, DS, Xbox and the rest). Its own data comes first: start with studio_status (the game, the emulator, the label \
+sets, the cheat lists, the progress kept from earlier chats). label_* reads and names addresses in the game's label \
+sets, cheat_* works with its cheat lists (search, add, convert, apply), code_* reads code with Studio's labels (listings, \
+callers and callees, strings), progress_* keeps notes for the next chat, and the tool_* ones run Studio's tools (test a \
+code, build a mod menu, check conflicts, port cheats, match function signatures). Search before reading whole lists. \
+The ui_* tools operate the window as the user would: ui_state, ui_screenshot, then ui_click, ui_type, ui_key and \
+ui_scroll at the screenshot's pixel positions; prefer ui_open and ui_run_command when they reach the goal directly. For \
+save media and accessories use device_list, device_storage and device_expansion.";
 
 fn str_prop(description: &str) -> Value {
     json!({ "type": "string", "description": description })
@@ -255,6 +260,34 @@ fn call(port: u16, token: &str, tool: &str, args: &Value) -> (Vec<Value>, bool) 
     )
 }
 
+thread_local! {
+    /// The tools the app's features registered, as it last listed them.
+    static FEATURE_TOOLS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The app's feature tools (labels, cheats, analysis...), asked for once per server and kept.
+fn feature_tools(port: u16, token: &str) -> Vec<Value> {
+    let known = FEATURE_TOOLS.with(|t| t.borrow().clone());
+    if !known.is_empty() || port == 0 {
+        return known;
+    }
+    let (content, error) = call(port, token, super::ui_control::TOOL_LIST, &json!({}));
+    let list: Vec<Value> = (!error)
+        .then(|| content.first()?.get("text")?.as_str().map(str::to_owned))
+        .flatten()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    FEATURE_TOOLS.with(|t| *t.borrow_mut() = list.clone());
+    list
+}
+
+/// Every tool: the UI's, then the features'.
+fn all_tools(port: u16, token: &str) -> Vec<Value> {
+    let mut list = tools().as_array().cloned().unwrap_or_default();
+    list.extend(feature_tools(port, token));
+    list
+}
+
 /// Answers one JSON-RPC message (None for notifications).
 pub fn handle(message: &Value, port: u16, token: &str) -> Option<Value> {
     let id = message.get("id").cloned();
@@ -272,15 +305,13 @@ pub fn handle(message: &Value, port: u16, token: &str) -> Option<Value> {
             "instructions": INSTRUCTIONS,
         })),
         "ping" => reply(json!({})),
-        "tools/list" => reply(json!({ "tools": tools() })),
+        "tools/list" => reply(json!({ "tools": all_tools(port, token) })),
         "tools/call" => {
             let name = params
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let known = tools()
-                .as_array()
-                .is_some_and(|t| t.iter().any(|x| x["name"] == name));
+            let known = all_tools(port, token).iter().any(|x| x["name"] == name);
             if !known {
                 return Some(
                     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("No tool {name}") } }),

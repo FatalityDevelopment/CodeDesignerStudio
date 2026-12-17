@@ -193,9 +193,33 @@ fn options(cx: &App) -> Options {
             .filter(|n| n != "studio")
             .map(|n| format!("mcp__{n}"))
             .collect(),
+        allowed: looking_tools(cx),
         auth: accounts::chat_auth(cx),
         account: configuration::get_string(cx, "chat.claude.account").to_string(),
     }
+}
+
+/// Studio's tools that only look (its features' read tools, and the UI's looking ones): Claude uses them without
+/// asking, as it reads files without asking.
+fn looking_tools(cx: &App) -> Vec<String> {
+    let ui = [
+        "ui_state",
+        "ui_screenshot",
+        "ui_read_output",
+        "ui_commands",
+        "ui_wait",
+        "device_list",
+    ];
+    ui.iter()
+        .map(|t| (*t).to_owned())
+        .chain(
+            crate::platform::ai_tools::tools(cx)
+                .into_iter()
+                .filter(|t| t.risk == crate::platform::ai_tools::Risk::Read)
+                .map(|t| t.name.to_owned()),
+        )
+        .map(|t| format!("mcp__studio__{t}"))
+        .collect()
 }
 
 fn disabled_servers(cx: &App) -> Vec<String> {
@@ -2934,6 +2958,13 @@ fn register_settings(cx: &mut App) {
                 )
                 .order(11),
                 s(
+                    "chat.studioContext",
+                    Kind::Boolean,
+                    json!(true),
+                    "Tell Claude with each message what Studio has: the game, where the emulator is paused (and the function), and the editor in front with what is selected.",
+                )
+                .order(20),
+                s(
                     "chat.view.tasks",
                     Kind::Boolean,
                     json!(true),
@@ -2989,6 +3020,7 @@ fn session_capabilities(cx: &App) -> Option<serde_json::Value> {
 
 pub fn activate(cx: &mut App) {
     code_actions::activate(cx);
+    crate::platform::ai_tools::register_context(cx, code_actions::editor_context);
     usage::activate(cx);
     contributions::register_editor_type(cx, customizations::CUSTOMIZATIONS, |_, window, cx| {
         let view = cx.new(|cx| customizations::CustomizationsEditor::new(window, cx));

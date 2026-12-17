@@ -650,11 +650,24 @@ impl Render for MemoryEditor {
                                 .map(|(c, _)| c.clone());
                             let (w, r) = (cpu.clone(), cpu.clone());
                             let (space_w, space_r) = (space_id.clone(), space_id.clone());
+                            let copied = text.clone();
                             menu.item(PopupMenuItem::new("Copy Address").on_click(
                                 move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
                                 },
                             ))
+                            .item(PopupMenuItem::new("Ask Claude About This Address").on_click({
+                                let (text, space) = (text.clone(), space_id.clone());
+                                move |_, window, cx| {
+                                    super::ai_studio::ask_claude(
+                                        format!(
+                                            "What is at {text} in {space}? Check its label with label_at and its value across snapshots with code_value_history, then find what reads and writes it with the emulator's watchpoints or trace. Tell me what it is, and label it with label_add once you are sure."
+                                        ),
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            }))
                             .item(
                                 PopupMenuItem::new("Show in Disassembly")
                                     .disabled(code.is_none())

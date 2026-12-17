@@ -53,7 +53,7 @@ pub fn folder() -> PathBuf {
         .join("signatures")
 }
 
-fn read_sets() -> Vec<(PathBuf, Result<SignatureSet, String>)> {
+pub(super) fn read_sets() -> Vec<(PathBuf, Result<SignatureSet, String>)> {
     let Ok(entries) = std::fs::read_dir(folder()) else {
         return Vec::new();
     };

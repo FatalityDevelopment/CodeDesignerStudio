@@ -551,6 +551,31 @@ struct Terminals {
 
 impl Global for Terminals {}
 
+/// The text on a terminal's screen (as scrolled), its lines' ends trimmed and blank lines at the end left out.
+fn screen_text(t: &TerminalInstance) -> String {
+    let term = t.term.lock();
+    let mut rows: Vec<String> = Vec::new();
+    let mut current = None;
+    for indexed in term.renderable_content().display_iter {
+        if current != Some(indexed.point.line) {
+            current = Some(indexed.point.line);
+            rows.push(String::new());
+        }
+        if indexed.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let c = indexed.cell.c;
+        rows.last_mut()
+            .expect("a row")
+            .push(if c == '\0' || c == '\t' { ' ' } else { c });
+    }
+    let mut lines: Vec<&str> = rows.iter().map(|r| r.trim_end()).collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
 fn active(cx: &App) -> Option<Entity<TerminalInstance>> {
     let t = cx.try_global::<Terminals>()?;
     t.active.and_then(|ix| t.list.get(ix).cloned())
@@ -823,6 +848,31 @@ pub fn activate(cx: &mut App) {
     );
     commands::register(
         cx,
+        Command::new(
+            "workbench.action.terminal.askClaude",
+            "Ask Claude About Terminal Output",
+            |window, cx| {
+                let Some(t) = active(cx) else { return };
+                let text = screen_text(t.read(cx));
+                if text.trim().is_empty() {
+                    return;
+                }
+                let prompt = format!(
+                    "Here is what my terminal shows. Explain what happened, and if something failed, why and how to fix it.\n\n```text\n{text}\n```"
+                );
+                commands::execute_with(
+                    "workbench.action.chat.open",
+                    Some(prompt.into()),
+                    window,
+                    cx,
+                );
+            },
+        )
+        .category("Terminal")
+        .enabled(has_terminal),
+    );
+    commands::register(
+        cx,
         Command::new("workbench.action.terminal.clear", "Clear", |_, cx| {
             if let Some(t) = active(cx) {
                 t.update(cx, |t, cx| {
@@ -877,6 +927,15 @@ pub fn activate(cx: &mut App) {
             "workbench.action.terminal.newWithProfile",
         )
         .title("New Terminal With Profile..."),
+    );
+    menus::register(
+        cx,
+        MenuEntry::new(
+            "terminal",
+            "4_ai",
+            1.,
+            "workbench.action.terminal.askClaude",
+        ),
     );
     menus::register(
         cx,

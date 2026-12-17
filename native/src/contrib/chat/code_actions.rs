@@ -145,6 +145,32 @@ fn active_code(cx: &App) -> Option<CodeContext> {
     })
 }
 
+/// The editor in front, for the context sent with each message: its title, and the open file with what is
+/// selected in it.
+pub(super) fn editor_context(cx: &App) -> Option<String> {
+    let title = crate::workbench::read(cx, |wb, _| {
+        wb.groups
+            .get(wb.active_group)
+            .and_then(|g| g.active_editor())
+            .map(|e| e.input.title.to_string())
+    })
+    .flatten()?;
+    let mut line = format!("Editor in front: {title}");
+    match active_code(cx) {
+        Some(CodeContext::Selection {
+            path,
+            first_line,
+            last_line,
+            ..
+        }) => line.push_str(&format!(
+            " ({path}, lines {first_line}-{last_line} selected)"
+        )),
+        Some(CodeContext::File { path }) => line.push_str(&format!(" ({path})")),
+        None => {}
+    }
+    Some(line)
+}
+
 /// Puts `text` at the end of the chat's input (the side bar's).
 pub(super) fn put_in_input(text: &str, window: &mut Window, cx: &mut App) {
     show(window, cx);

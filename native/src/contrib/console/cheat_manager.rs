@@ -994,6 +994,23 @@ impl Render for CheatManager {
                                         });
                                     })),
                             )
+                            .child(
+                                tool("cm-ask", icons::SPARKLE, Some("Ask Claude".into()), true, false)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let Some(entry) = Self::entry(cx) else { return };
+                                        let Some(c) = entry.list.cheats.get(this.selected).cloned() else {
+                                            return;
+                                        };
+                                        super::ai_studio::ask_claude(
+                                            format!(
+                                                "Explain the cheat \"{}\" from my list \"{}\": what each line does, which addresses it touches and what they are (label_at, code_listing). If it looks broken or could be done better, say so and suggest a fix (cheat_compile to check it).\n\n```\n{}\n```",
+                                                c.name, entry.list.title, c.source.trim()
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
                             .child(tool("cm-remove", icons::TRASH, None, true, false).on_click(
                                 cx.listener(|this, _, window, cx| this.remove_cheat(window, cx)),
                             )),

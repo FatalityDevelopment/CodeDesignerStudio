@@ -2683,6 +2683,19 @@ impl Disassembly {
                             }),
                     )
                     .item(
+                        PopupMenuItem::new("Ask Claude About This Function").on_click(
+                            move |_, window, cx| {
+                                super::ai_studio::ask_claude(
+                                    format!(
+                                        "What does the function at {address:08X} do? Read it with code_listing (function: true), see who calls it with code_callers and what it calls with code_callgraph, and check the labels there with label_at. Explain it, suggest names for it and the data it uses, and add the labels with label_add once you are sure."
+                                    ),
+                                    window,
+                                    cx,
+                                )
+                            },
+                        ),
+                    )
+                    .item(
                         PopupMenuItem::new("Find References").on_click(move |_, window, cx| {
                             let _ = weak_c
                                 .update(cx, |this, cx| this.find_references(address, window, cx));
