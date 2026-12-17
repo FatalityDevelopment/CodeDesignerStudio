@@ -531,10 +531,10 @@ impl HookWizard {
 }
 
 /// The site from three disassembled instructions starting 4 bytes before `at`.
-/// Runs of zeros in EE RAM of 1 KB or more, largest first (or why none came back).
-pub(super) fn free_space(
+/// EE RAM past the kernel (from `SEARCH_FROM`), read in chunks; `done` gets where it starts and the bytes.
+pub(super) fn read_ee_ram(
     cx: &mut App,
-    done: impl FnOnce(Result<Vec<FreeRun>, String>, &mut App) + 'static,
+    done: impl FnOnce(Result<(u32, Vec<u8>), String>, &mut App) + 'static,
 ) {
     let Some(conn) = target::connection(cx) else {
         done(Err("Start the game to search its memory.".into()), cx);
@@ -572,20 +572,43 @@ pub(super) fn free_space(
             }
             at += length;
         }
-        let runs = match failed {
+        let result = match failed {
             Some(e) => Err(e),
-            None => match cx
-                .background_executor()
-                .spawn(async move { hooks::free_runs(SEARCH_FROM, &data, MIN_RUN, 12) })
-                .await
-            {
-                runs if runs.is_empty() => Err("No free run of 1 KB or more was found.".into()),
-                runs => Ok(runs),
-            },
+            None => Ok((SEARCH_FROM, data)),
         };
-        cx.update(|cx| done(runs, cx));
+        cx.update(|cx| done(result, cx));
     })
     .detach();
+}
+
+/// Runs of zeros in EE RAM of 1 KB or more, largest first (or why none came back).
+pub(super) fn free_space(
+    cx: &mut App,
+    done: impl FnOnce(Result<Vec<FreeRun>, String>, &mut App) + 'static,
+) {
+    read_ee_ram(cx, move |read, cx| {
+        let (base, data) = match read {
+            Ok(r) => r,
+            Err(e) => return done(Err(e), cx),
+        };
+        let task = cx
+            .background_executor()
+            .spawn(async move { hooks::free_runs(base, &data, MIN_RUN, 12) });
+        cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+            let runs = task.await;
+            cx.update(|cx| {
+                done(
+                    if runs.is_empty() {
+                        Err("No free run of 1 KB or more was found.".into())
+                    } else {
+                        Ok(runs)
+                    },
+                    cx,
+                )
+            });
+        })
+        .detach();
+    });
 }
 
 fn site_of(at: u32, instructions: &[pb::Instruction]) -> Result<Site, String> {
