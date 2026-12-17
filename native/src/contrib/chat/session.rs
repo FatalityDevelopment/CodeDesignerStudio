@@ -873,13 +873,29 @@ impl ChatSession {
         cx.notify();
     }
 
+    /// The turn a message started, in this run's edits (none for a chat reopened since: its edits were not kept).
+    fn turn_of(&self, user_item_id: &str) -> Option<usize> {
+        self.edits
+            .turns
+            .iter()
+            .position(|t| t.user_item_id == user_item_id)
+    }
+
+    /// Whether a message's changed files can still be kept or undone (they were changed in this run).
+    pub fn edits_live(&self, user_item_id: &str) -> bool {
+        self.turn_of(user_item_id).is_some()
+    }
+
     /// Keeps a turn's change to a file (or all its changes).
     pub fn keep_edit(
         &mut self,
-        turn: usize,
+        user_item_id: &str,
         path: Option<&std::path::Path>,
         cx: &mut Context<Self>,
     ) {
+        let Some(turn) = self.turn_of(user_item_id) else {
+            return;
+        };
         self.edits.keep(turn, path);
         self.emit_edits(turn, cx);
     }
@@ -887,21 +903,28 @@ impl ChatSession {
     /// Puts a file (or every file) a turn changed back as it was.
     pub fn undo_edit(
         &mut self,
-        turn: usize,
+        user_item_id: &str,
         path: Option<&std::path::Path>,
         cx: &mut Context<Self>,
     ) {
+        let Some(turn) = self.turn_of(user_item_id) else {
+            return;
+        };
         self.edits.undo(turn, path);
         self.emit_edits(turn, cx);
         cx.refresh_windows();
     }
 
-    /// Loads the game state kept before a turn changed the game.
-    pub fn load_state(&mut self, turn: usize, cx: &mut Context<Self>) {
-        let Some(path) = self.edits.turns.get(turn).and_then(|t| t.state.clone()) else {
-            return;
-        };
+    /// Loads the game state kept before a message's turn changed the game (the card names the file, so this works
+    /// in a chat reopened later too).
+    pub fn load_state(
+        &mut self,
+        user_item_id: &str,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let weak = cx.entity().downgrade();
+        let id = user_item_id.to_owned();
         crate::platform::ai_tools::load_game(
             cx,
             path,
@@ -909,8 +932,18 @@ impl ChatSession {
                 let _ = weak.update(cx, |this, cx| {
                     match r {
                         Ok(text) => {
-                            if let Some(t) = this.edits.turns.get_mut(turn) {
-                                t.state_loaded = true;
+                            if let Some(turn) = this.turn_of(&id) {
+                                this.edits.turns[turn].state_loaded = true;
+                                this.put_card(turn);
+                            } else if let Some(ChatItem::Other { value, .. }) =
+                                this.transcript.get(&format!("edits:{id}")).cloned()
+                            {
+                                let mut value = value;
+                                value["stateLoaded"] = json!(true);
+                                this.transcript.upsert(ChatItem::Other {
+                                    id: format!("edits:{id}"),
+                                    value,
+                                });
                             }
                             this.notice(false, text, cx);
                         }
@@ -918,7 +951,9 @@ impl ChatSession {
                             this.notice(true, format!("The state could not be loaded: {e}"), cx)
                         }
                     }
-                    this.emit_edits(turn, cx);
+                    this.save();
+                    cx.emit(Changed);
+                    cx.notify();
                 });
             }),
         );
@@ -953,13 +988,14 @@ impl ChatSession {
             cx,
         );
         if let Some(path) = state {
-            let turn = self
+            let owner = self
                 .edits
                 .turns
                 .iter()
-                .position(|t| t.state.as_ref() == Some(&path))
-                .unwrap_or(0);
-            self.load_state(turn, cx);
+                .find(|t| t.state.as_ref() == Some(&path))
+                .map(|t| t.user_item_id.clone())
+                .unwrap_or_default();
+            self.load_state(&owner, path, cx);
         }
         self.save();
         cx.refresh_windows();
