@@ -48,7 +48,7 @@ const SEARCH_FROM: u32 = 0x0008_0000;
 const SEARCH_TO: u32 = 0x0200_0000;
 const CHUNK: u32 = 8 << 20;
 /// The top of EE RAM, where games keep their stack: zeros here are often only stack not used yet.
-const STACK_AREA: u32 = 0x01e0_0000;
+pub(super) const STACK_AREA: u32 = 0x01e0_0000;
 /// Runs smaller than this are not offered.
 const MIN_RUN: u32 = 0x400;
 /// How long Watch It traces the cave.
@@ -328,67 +328,26 @@ impl HookWizard {
 
     /// Looks for runs of zeros in EE RAM.
     fn find_free_space(&mut self, cx: &mut Context<Self>) {
-        let Some(conn) = target::connection(cx) else {
+        if !target::is_connected(cx) {
             self.search_error = Some("Start the game to search its memory.".into());
             cx.notify();
             return;
-        };
+        }
         self.searching = true;
         self.search_error = None;
         self.runs.clear();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let mut data = Vec::with_capacity((SEARCH_TO - SEARCH_FROM) as usize);
-            let mut at = SEARCH_FROM;
-            let mut failed = None;
-            while at < SEARCH_TO {
-                let length = CHUNK.min(SEARCH_TO - at);
-                let request = pb::ReadMemoryRequest {
-                    range: Some(pb::AddressRange {
-                        space: "ee-ram".into(),
-                        address: u64::from(at),
-                        length: u64::from(length),
-                    }),
-                    peek: true,
-                };
-                let c = conn.clone();
-                match cdp::run(async move { c.memory_client().read(request).await }).await {
-                    Ok(Ok(reply)) => {
-                        let mut bytes = reply.into_inner().data;
-                        bytes.resize(length as usize, 0xff);
-                        data.extend_from_slice(&bytes);
-                    }
-                    Ok(Err(s)) => {
-                        failed = Some(cdp::describe(&s));
-                        break;
-                    }
-                    Err(e) => {
-                        failed = Some(e);
-                        break;
-                    }
-                }
-                at += length;
-            }
-            let runs = match failed {
-                Some(e) => Err(e),
-                None => Ok(cx
-                    .background_executor()
-                    .spawn(async move { hooks::free_runs(SEARCH_FROM, &data, MIN_RUN, 12) })
-                    .await),
-            };
-            let _ = this.update(cx, |this, cx| {
+        let weak = cx.entity().downgrade();
+        free_space(cx, move |runs, cx| {
+            let _ = weak.update(cx, |this, cx| {
                 this.searching = false;
                 match runs {
-                    Ok(runs) if runs.is_empty() => {
-                        this.search_error = Some("No free run of 1 KB or more was found.".into())
-                    }
                     Ok(runs) => this.runs = runs,
                     Err(e) => this.search_error = Some(e),
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
     }
 
     fn use_run(&mut self, run: FreeRun, window: &mut Window, cx: &mut Context<Self>) {
@@ -572,6 +531,63 @@ impl HookWizard {
 }
 
 /// The site from three disassembled instructions starting 4 bytes before `at`.
+/// Runs of zeros in EE RAM of 1 KB or more, largest first (or why none came back).
+pub(super) fn free_space(
+    cx: &mut App,
+    done: impl FnOnce(Result<Vec<FreeRun>, String>, &mut App) + 'static,
+) {
+    let Some(conn) = target::connection(cx) else {
+        done(Err("Start the game to search its memory.".into()), cx);
+        return;
+    };
+    cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+        let mut data = Vec::with_capacity((SEARCH_TO - SEARCH_FROM) as usize);
+        let mut at = SEARCH_FROM;
+        let mut failed = None;
+        while at < SEARCH_TO {
+            let length = CHUNK.min(SEARCH_TO - at);
+            let request = pb::ReadMemoryRequest {
+                range: Some(pb::AddressRange {
+                    space: "ee-ram".into(),
+                    address: u64::from(at),
+                    length: u64::from(length),
+                }),
+                peek: true,
+            };
+            let c = conn.clone();
+            match cdp::run(async move { c.memory_client().read(request).await }).await {
+                Ok(Ok(reply)) => {
+                    let mut bytes = reply.into_inner().data;
+                    bytes.resize(length as usize, 0xff);
+                    data.extend_from_slice(&bytes);
+                }
+                Ok(Err(s)) => {
+                    failed = Some(cdp::describe(&s));
+                    break;
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+            at += length;
+        }
+        let runs = match failed {
+            Some(e) => Err(e),
+            None => match cx
+                .background_executor()
+                .spawn(async move { hooks::free_runs(SEARCH_FROM, &data, MIN_RUN, 12) })
+                .await
+            {
+                runs if runs.is_empty() => Err("No free run of 1 KB or more was found.".into()),
+                runs => Ok(runs),
+            },
+        };
+        cx.update(|cx| done(runs, cx));
+    })
+    .detach();
+}
+
 fn site_of(at: u32, instructions: &[pb::Instruction]) -> Result<Site, String> {
     let find = |address: u32| {
         instructions
@@ -593,7 +609,7 @@ fn site_of(at: u32, instructions: &[pb::Instruction]) -> Result<Site, String> {
     })
 }
 
-fn tool(
+pub(super) fn tool(
     id: &'static str,
     glyph: Glyph,
     label: &'static str,
@@ -616,13 +632,13 @@ fn tool(
         .child(label)
 }
 
-fn heading(text: &'static str) -> gpui_kit::Div {
+pub(super) fn heading(text: &'static str) -> gpui_kit::Div {
     div()
         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
         .child(text)
 }
 
-fn note(text: impl Into<SharedString>, colour: Option<u32>) -> gpui_kit::Div {
+pub(super) fn note(text: impl Into<SharedString>, colour: Option<u32>) -> gpui_kit::Div {
     div()
         .text_size(px(12.))
         .line_height(gpui_kit::relative(1.4))
@@ -658,7 +674,7 @@ fn toggle(
         .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
 }
 
-fn size_text(bytes: u32) -> String {
+pub(super) fn size_text(bytes: u32) -> String {
     if bytes >= 0x10_0000 {
         format!("{:.1} MB", f64::from(bytes) / f64::from(0x10_0000))
     } else if bytes >= 0x400 {

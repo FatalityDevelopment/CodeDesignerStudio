@@ -44,6 +44,8 @@ mod setup;
 mod snapshot_views;
 mod snapshots;
 pub mod target;
+mod test_run;
+mod test_runner;
 pub mod workspace;
 mod workspace_editor;
 
@@ -783,6 +785,10 @@ fn start_configuration(window: &mut Window, cx: &mut App) {
 /// stops the target (not a pause you asked for or a step), as VS Code opens the line a breakpoint stopped on.
 pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
     use pb::PauseReason as R;
+    // A code test run stops the game where its code ends: that is the test's, not a break to show.
+    if cx.try_global::<test_runner::Running>().is_some_and(|r| r.0) {
+        return;
+    }
     let reveal = matches!(
         R::try_from(pause.reason),
         Ok(R::Breakpoint | R::Watchpoint | R::Exception | R::RunTo)
@@ -973,6 +979,14 @@ pub fn activate(cx: &mut App) {
     });
     contributions::register_editor_type(cx, hook_wizard::HOOK_WIZARD, |_, window, cx| {
         let view = cx.new(|cx| hook_wizard::HookWizard::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
+    contributions::register_editor_type(cx, test_runner::TEST_RUNNER, |_, window, cx| {
+        let view = cx.new(|cx| test_runner::TestRunner::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
         instance.focus = Some(Rc::new(move |window, cx| {
             view.read(cx).focus_handle(cx).focus(window, cx)
@@ -1695,6 +1709,14 @@ pub fn activate(cx: &mut App) {
         (
             Command::new("console.hookWizard", "Hook Wizard", |window, cx| {
                 hook_wizard::show(None, window, cx)
+            })
+            .category("Cheats"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.testRun", "Code Test Run", |window, cx| {
+                test_runner::show(window, cx)
             })
             .category("Cheats"),
             &[],
