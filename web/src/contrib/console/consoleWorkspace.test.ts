@@ -40,8 +40,7 @@ describe('console workspaces', () => {
       // The memory card, network adapter and hard disk settings, filled in by launch().
       '--memcard', '${config:ps2Emulator.memoryCard1}', '--memcard2', '${config:ps2Emulator.memoryCard2}',
       '${configFlag:ps2Emulator.network:--network}',
-      '${onlineServer:ps2.ps2online:--online-server:ps2Emulator.online}', '${configFlag:ps2Emulator.online:--online}',
-      '--online-settings', '${settingsFile:ps2Online:ps2Emulator.online}', '--hdd', '${config:ps2Emulator.hdd}',
+      '${onlineServer:ps2.ps2online:--online-server:ps2Emulator.online}', '--hdd', '${config:ps2Emulator.hdd}',
       '${configFlag:ps2Emulator.fastBoot:--fast-boot}', '--disc', 'F:\\Games\\SOCOM II.iso',
       // The GS renderer (auto, gpu or cpu) and the GPU (dropped with its flag while empty: automatic).
       '--renderer', '${config:ps2Emulator.renderer}', '--gpu', '${config:ps2Emulator.gpu}', '--debug-server', '0', '--port-file', '${portFile}',

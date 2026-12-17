@@ -50,9 +50,6 @@
         "${config:ps2Emulator.memoryCard2}",
         "${configFlag:ps2Emulator.network:--network}",
         "${onlineServer:ps2.ps2online:--online-server:ps2Emulator.online}",
-        "${configFlag:ps2Emulator.online:--online}",
-        "--online-settings",
-        "${settingsFile:ps2Online:ps2Emulator.online}",
         "--hdd",
         "${config:ps2Emulator.hdd}",
         "${configFlag:ps2Emulator.fastBoot:--fast-boot}",
@@ -214,7 +211,7 @@
           "default": false,
           "order": 11,
           "common": true,
-          "description": "Run the private online servers inside Ps2Emulator when Studio starts it (--online). While Studio runs the PS2 online server (Online Servers), Ps2Emulator uses that one instead (--online-server). Takes effect at the next start."
+          "description": "Play online on the private servers when Studio starts Ps2Emulator: Studio runs the PS2 online server (ps2-online, Online Servers) and Ps2Emulator connects to it (--online-server). Takes effect at the next start."
         },
         "ps2Emulator.hdd": {
           "type": "string",
@@ -818,9 +815,6 @@
         "${config:ps2Emulator.memoryCard2}",
         "${configFlag:ps2Emulator.network:--network}",
         "${onlineServer:ps2.ps2online:--online-server:ps2Emulator.online}",
-        "${configFlag:ps2Emulator.online:--online}",
-        "--online-settings",
-        "${settingsFile:ps2Online:ps2Emulator.online}",
           "--hdd",
           "${config:ps2Emulator.hdd}",
           "${configFlag:ps2Emulator.fastBoot:--fast-boot}",
@@ -850,9 +844,6 @@
         "${config:ps2Emulator.memoryCard2}",
         "${configFlag:ps2Emulator.network:--network}",
         "${onlineServer:ps2.ps2online:--online-server:ps2Emulator.online}",
-        "${configFlag:ps2Emulator.online:--online}",
-        "--online-settings",
-        "${settingsFile:ps2Online:ps2Emulator.online}",
           "--hdd",
           "${config:ps2Emulator.hdd}",
           "--renderer",
