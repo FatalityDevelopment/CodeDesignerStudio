@@ -41,6 +41,8 @@ mod memory_dump;
 mod run_info;
 mod scanner;
 mod setup;
+mod signature_view;
+mod signatures;
 mod snapshot_views;
 mod snapshots;
 mod struct_finder;
@@ -987,6 +989,14 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_editor_type(cx, signature_view::SIGNATURES, |_, window, cx| {
+        let view = cx.new(|cx| signature_view::SignatureView::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, struct_finder::STRUCT_FINDER, |_, window, cx| {
         let view = cx.new(|cx| struct_finder::StructFinder::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1736,6 +1746,16 @@ pub fn activate(cx: &mut App) {
             Command::new("console.structFinder", "Struct Finder", |window, cx| {
                 struct_finder::show(window, cx)
             })
+            .category("Cheats"),
+            &[],
+            None,
+        ),
+        (
+            Command::new(
+                "console.functionSignatures",
+                "Function Signatures",
+                signature_view::show,
+            )
             .category("Cheats"),
             &[],
             None,
