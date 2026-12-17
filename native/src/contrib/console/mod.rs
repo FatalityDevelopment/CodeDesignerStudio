@@ -3,6 +3,11 @@
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
 mod access_trace;
+mod ai_cheats;
+mod ai_code;
+mod ai_labels;
+mod ai_progress;
+mod ai_studio;
 pub mod cdp;
 mod cds_language;
 mod cheat_archive;
@@ -930,6 +935,11 @@ fn open_editor(
 
 pub fn activate(cx: &mut App) {
     register_settings(cx);
+    ai_labels::register(cx);
+    ai_cheats::register(cx);
+    ai_code::register(cx);
+    ai_progress::register(cx);
+    ai_studio::register(cx);
     contributions::register_editor_type(cx, disassembly::DISASSEMBLY, |_, window, cx| {
         let view = cx.new(|cx| disassembly::Disassembly::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());

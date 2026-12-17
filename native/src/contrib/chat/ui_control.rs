@@ -23,11 +23,13 @@ use serde_json::{Value, json};
 
 use crate::{
     contrib::console,
-    platform::{commands, keybindings, output},
+    platform::{ai_tools, commands, keybindings, output},
     workbench,
 };
 
 const CHANNEL: &str = "Claude";
+/// The call studio.rs makes for the tools features registered (`platform::ai_tools`), as `tools/list` entries.
+pub const TOOL_LIST: &str = "studio_tools_list";
 
 /// Where the app listens, and the token a call must carry.
 pub struct Server {
@@ -156,10 +158,20 @@ pub fn start(cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(call) = rx.next().await {
             // A tool that acts (not one that only looks) shows as AI activity.
-            if !matches!(
-                call.tool.as_str(),
-                "ui_screenshot" | "ui_state" | "ui_read_output" | "ui_wait" | "ui_commands"
-            ) {
+            let feature = cx.update(|cx| ai_tools::find(cx, &call.tool).map(|t| t.risk));
+            let looks = match feature {
+                Some(risk) => risk == ai_tools::Risk::Read,
+                None => matches!(
+                    call.tool.as_str(),
+                    "ui_screenshot"
+                        | "ui_state"
+                        | "ui_read_output"
+                        | "ui_wait"
+                        | "ui_commands"
+                        | TOOL_LIST
+                ),
+            };
+            if !looks {
                 cx.update(crate::platform::activity::note_ai_action);
             }
             let reply = run(&call.tool, &call.args, cx).await;
@@ -196,7 +208,44 @@ async fn settle(cx: &mut AsyncApp) {
         .await;
 }
 
+/// A tool a feature registered: run on the UI thread, answered when it is done.
+async fn run_feature(tool: ai_tools::AiTool, args: Value, cx: &mut AsyncApp) -> Reply {
+    let (tx, rx) = oneshot::channel();
+    cx.update(|cx| {
+        (tool.run)(
+            args,
+            cx,
+            Box::new(move |result, _| {
+                let _ = tx.send(result);
+            }),
+        )
+    });
+    match rx.await {
+        Ok(Ok(text)) => {
+            if tool.risk == ai_tools::Risk::Write {
+                let first = text.lines().next().unwrap_or_default().to_owned();
+                log(cx, format!("Claude: {} — {first}", tool.name));
+            }
+            Reply::ok(text)
+        }
+        Ok(Err(e)) => Reply::err(e),
+        Err(_) => Reply::err(format!("{} gave no answer.", tool.name)),
+    }
+}
+
 async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
+    if tool == TOOL_LIST {
+        let list: Vec<Value> = cx.update(|cx| {
+            ai_tools::tools(cx)
+                .iter()
+                .map(ai_tools::AiTool::listing)
+                .collect()
+        });
+        return Reply::ok(Value::Array(list).to_string());
+    }
+    if let Some(feature) = cx.update(|cx| ai_tools::find(cx, tool)) {
+        return run_feature(feature, args.clone(), cx).await;
+    }
     let Some(handle) = window(cx) else {
         return Reply::err("Code Designer Studio has no window open.");
     };

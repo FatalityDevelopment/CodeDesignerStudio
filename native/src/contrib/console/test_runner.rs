@@ -66,7 +66,7 @@ pub fn show(window: &mut Window, cx: &mut App) {
 
 /// What a run found.
 #[derive(Clone, Debug)]
-struct Report {
+pub struct Report {
     outcomes: Vec<Outcome>,
     changed: Vec<(String, u32, u32)>,
     /// Whether the code reached its end; else where it was stopped.
@@ -209,57 +209,109 @@ impl TestRunner {
             Ok(c) => c,
             Err(e) => return self.fail(e, cx),
         };
-        let Some(conn) = target::connection(cx) else {
-            return self.fail("Start the game: the code runs on it.", cx);
-        };
         let body = self.body.read(cx).value().to_string();
-        if body.trim().is_empty() {
-            return self.fail("Write the code to test.", cx);
-        }
         self.running = true;
         self.report = None;
         cx.notify();
         let weak = cx.entity().downgrade();
-        cheats::compile(cx, test_run::script(at, &body), move |result, cx| {
-            if let Some(d) = result.first_error() {
-                let text = format!("Line {}: {}", d.line.saturating_sub(1).max(1), d.message);
-                let _ = weak.update(cx, |this, cx| this.fail(text, cx));
-                return;
-            }
-            let pairs: Vec<(u32, u32)> = result
-                .codes
-                .iter()
-                .map(|(c, _)| (c.code, c.value))
-                .collect();
-            let other = pairs.iter().filter(|(c, _)| c >> 28 != 2).count();
-            let Some(end) = test_run::end_of(&pairs).filter(|_| other == 0) else {
-                let _ = weak.update(cx, |this, cx| {
-                    this.fail("Only instructions can be tested: the script made codes that are not plain writes.", cx)
-                });
-                return;
-            };
-            let (writes, _) = cheats::once_writes(&result.code_list(), 0x01ff_ffff);
-            cx.set_global(Running(true));
-            let task = cdp::run(run_test(conn, at, end, writes, setup, checks));
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                let report = match task.await {
-                    Ok(r) => r,
-                    Err(e) => Err(e),
-                };
-                cx.update(|cx| {
-                    cx.set_global(Running(false));
-                    target::refresh_status(cx);
-                    target::refresh_registers(cx);
-                    let _ = weak.update(cx, |this, cx| {
-                        this.running = false;
-                        this.report = Some(report);
-                        cx.notify();
-                    });
-                });
-            })
-            .detach();
+        test(cx, at, body, setup, checks, move |report, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.running = false;
+                this.report = Some(report);
+                cx.notify();
+            });
         });
     }
+}
+
+/// Runs `body` at `at` on the game with the registers and memory of `setup`, judges `checks`, and puts everything
+/// back (the Code Test Run's run, which Claude's tool_test_run makes too).
+pub fn test(
+    cx: &mut App,
+    at: u32,
+    body: String,
+    setup: Vec<Setting>,
+    checks: Vec<Check>,
+    done: impl FnOnce(Result<Report, String>, &mut App) + 'static,
+) {
+    let Some(conn) = target::connection(cx) else {
+        return done(Err("Start the game: the code runs on it.".into()), cx);
+    };
+    if body.trim().is_empty() {
+        return done(Err("Write the code to test.".into()), cx);
+    }
+    if cx.try_global::<Running>().is_some_and(|r| r.0) {
+        return done(Err("A test is running already.".into()), cx);
+    }
+    cheats::compile(cx, test_run::script(at, &body), move |result, cx| {
+        if let Some(d) = result.first_error() {
+            let text = format!("Line {}: {}", d.line.saturating_sub(1).max(1), d.message);
+            return done(Err(text), cx);
+        }
+        let pairs: Vec<(u32, u32)> = result
+            .codes
+            .iter()
+            .map(|(c, _)| (c.code, c.value))
+            .collect();
+        let other = pairs.iter().filter(|(c, _)| c >> 28 != 2).count();
+        let Some(end) = test_run::end_of(&pairs).filter(|_| other == 0) else {
+            return done(
+                Err("Only instructions can be tested: the script made codes that are not plain writes.".into()),
+                cx,
+            );
+        };
+        let (writes, _) = cheats::once_writes(&result.code_list(), 0x01ff_ffff);
+        cx.set_global(Running(true));
+        let task = cdp::run(run_test(conn, at, end, writes, setup, checks));
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let report = match task.await {
+                Ok(r) => r,
+                Err(e) => Err(e),
+            };
+            cx.update(|cx| {
+                cx.set_global(Running(false));
+                target::refresh_status(cx);
+                target::refresh_registers(cx);
+                done(report, cx);
+            });
+        })
+        .detach();
+    });
+}
+
+/// A report as text: each check, what changed, whether it ended.
+pub fn report_text(r: &Report) -> String {
+    let passed = r.outcomes.iter().filter(|o| o.passed).count();
+    let mut out = format!("{passed} of {} checks passed.\n", r.outcomes.len());
+    for o in &r.outcomes {
+        out.push_str(&format!(
+            "{} {} (found {:08X})\n",
+            if o.passed { "PASS" } else { "FAIL" },
+            o.check.text,
+            o.found
+        ));
+    }
+    if r.finished {
+        out.push_str("The code reached its end.\n");
+    } else {
+        out.push_str(&format!(
+            "The code did not reach its end in time: stopped at {:08X}.\n",
+            r.stopped_at
+        ));
+    }
+    if !r.changed.is_empty() {
+        out.push_str("Registers it changed:\n");
+        for (name, before, after) in &r.changed {
+            out.push_str(&format!("  {name}: {before:08X} -> {after:08X}\n"));
+        }
+    }
+    out.push_str("Memory and registers were put back");
+    out.push_str(if r.resumed {
+        "; the game runs on."
+    } else {
+        "."
+    });
+    out
 }
 
 fn status(s: tonic::Status) -> String {

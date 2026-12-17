@@ -17,7 +17,7 @@ use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
 };
-use gpui_kit::{AsyncApp, Context, EventEmitter, Task, WeakEntity};
+use gpui_kit::{App, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use serde_json::{Value, json};
 
 use super::transcript::{Answer, ChatItem, ToolStatus, Transcript};
@@ -36,6 +36,8 @@ pub struct Options {
     pub mcp_config: Option<String>,
     /// Tools Claude may not use (servers switched off: mcp__<name>).
     pub disallowed: Vec<String>,
+    /// Tools Claude may use without asking (Studio's tools that only look).
+    pub allowed: Vec<String>,
     /// How Claude Code signs in (Accounts): an error says why it cannot.
     pub auth: Result<super::accounts::Auth, String>,
     /// The account the conversation belongs to (chat.claude.account), saved with the chat.
@@ -52,6 +54,7 @@ impl Default for Options {
             claude_path: None,
             mcp_config: None,
             disallowed: Vec::new(),
+            allowed: Vec::new(),
             auth: Ok(super::accounts::Auth::Subscription(None)),
             account: "subscription".into(),
         }
@@ -88,6 +91,10 @@ pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
     if !options.disallowed.is_empty() {
         args.push("--disallowedTools".into());
         args.extend(options.disallowed.iter().cloned());
+    }
+    if !options.allowed.is_empty() {
+        args.push("--allowedTools".into());
+        args.extend(options.allowed.iter().cloned());
     }
     if let Some(config) = &options.mcp_config {
         args.extend(["--mcp-config".into(), config.clone()]);
@@ -985,6 +992,13 @@ impl ChatSession {
             .flatten()
             .filter_map(|p| super::images::block(std::path::Path::new(p)))
             .collect();
+        // What Studio has now goes with the message, for Claude only (the chat shows what was typed).
+        let text = match studio_context(cx) {
+            Some(c) if !text.trim().is_empty() => {
+                format!("{text}\n\n<studio-context>\n{c}\n</studio-context>")
+            }
+            _ => text,
+        };
         let content = if pictures.is_empty() {
             Value::String(text)
         } else {
@@ -1018,6 +1032,14 @@ pub enum Decision {
     Allow,
     Always,
     Deny,
+}
+
+/// What Studio has now (`platform::ai_tools::context`), when chat.studioContext is on.
+fn studio_context(cx: &App) -> Option<String> {
+    if !crate::platform::configuration::get_bool(cx, "chat.studioContext") {
+        return None;
+    }
+    crate::platform::ai_tools::context(cx)
 }
 
 #[cfg(test)]

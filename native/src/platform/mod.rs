@@ -2,6 +2,7 @@
 //! it owns no feature.
 
 pub mod activity;
+pub mod ai_tools;
 pub mod cheats;
 pub mod code_colors;
 pub mod commands;
