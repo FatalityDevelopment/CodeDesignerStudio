@@ -35,6 +35,8 @@ pub enum Sash {
     Sidebar,
     Panel,
     AuxiliaryBar,
+    /// Between editor group `n` and the one to its right.
+    EditorGroup(usize),
 }
 
 pub struct Workbench {
@@ -59,6 +61,8 @@ pub struct Workbench {
     pub dragging: Option<Sash>,
     /// Where the title bar's command center was drawn last frame: the quick input opens over it, as VS Code's.
     pub command_center: Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    /// Where the editor area was drawn last frame: the sashes between its groups measure from it.
+    pub editor_area: Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     pub menu_bar: Entity<title_bar::MenuBar>,
     /// Views features render, each in its own entity (see [`Host`]), by key.
     hosts: HashMap<String, AnyView>,
@@ -131,6 +135,7 @@ impl Workbench {
             active_group: 0,
             quick_input: None,
             dragging: None,
+            editor_area: Rc::default(),
             menu_bar,
             hosts: HashMap::new(),
             command_center: Rc::new(std::cell::Cell::new(None)),
@@ -193,6 +198,27 @@ impl Workbench {
             .unwrap_or(view.collapsed)
     }
 
+    /// Moves the sash right of group `i` to `x`: the two groups beside it share their width anew, the others keep
+    /// theirs; neither gets narrower than 120px (VS Code's editor minimum is about that).
+    fn resize_groups(&mut self, i: usize, x: f32) {
+        let Some(area) = self.editor_area.get() else {
+            return;
+        };
+        if i + 1 >= self.groups.len() {
+            return;
+        }
+        let sizes: Vec<f32> = self.groups.iter().map(|g| g.size).collect();
+        let (left, right) = split_at(
+            &sizes,
+            i,
+            f32::from(area.origin.x),
+            f32::from(area.size.width),
+            x,
+        );
+        self.groups[i].size = left;
+        self.groups[i + 1].size = right;
+    }
+
     fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -221,6 +247,7 @@ impl Workbench {
                 self.panel_height = h.clamp(77., height - 200.);
                 self.panel_maximized = false;
             }
+            Sash::EditorGroup(i) => self.resize_groups(i, f32::from(event.position.x)),
         }
         cx.notify();
     }
@@ -281,7 +308,10 @@ impl Render for Workbench {
                 }),
             )
             .when(
-                matches!(dragging, Some(Sash::Sidebar | Sash::AuxiliaryBar)),
+                matches!(
+                    dragging,
+                    Some(Sash::Sidebar | Sash::AuxiliaryBar | Sash::EditorGroup(_))
+                ),
                 |d| d.cursor_col_resize(),
             )
             .when(dragging == Some(Sash::Panel), |d| d.cursor_row_resize())
@@ -353,4 +383,35 @@ pub fn open_window(cx: &mut App, on_ready: impl FnOnce(&mut Window, &mut App) + 
         },
     )
     .detach_and_log_err(cx);
+}
+
+/// The new sizes of groups `i` and `i + 1` (of `sizes`, laid out across `width` px from `left`) with the sash
+/// between them at `x`, each at least 120px wide (half their width, when they have less).
+fn split_at(sizes: &[f32], i: usize, left: f32, width: f32, x: f32) -> (f32, f32) {
+    let total: f32 = sizes.iter().sum();
+    let start = left + sizes[..i].iter().sum::<f32>() / total * width;
+    let pair = sizes[i] + sizes[i + 1];
+    let pair_px = pair / total * width;
+    let min = 120f32.min(pair_px / 2.);
+    let at = (x - start).clamp(min, pair_px - min);
+    let l = pair * at / pair_px;
+    (l, pair - l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_at;
+
+    #[test]
+    fn the_sash_between_groups_shares_their_width_and_keeps_a_minimum() {
+        // Two equal groups across 1000px from x=100: the sash dragged to x=800 gives 700px and 300px.
+        let (l, r) = split_at(&[1., 1.], 0, 100., 1000., 800.);
+        assert!((l - 1.4).abs() < 1e-5 && (r - 0.6).abs() < 1e-5);
+        // Past the edge, the right group keeps 120px.
+        let (l, r) = split_at(&[1., 1.], 0, 100., 1000., 2000.);
+        assert!((r * 500. - 120.).abs() < 1e-3 && (l + r - 2.).abs() < 1e-5);
+        // The middle sash of three leaves the first group alone.
+        let (l, r) = split_at(&[1., 1., 1.], 1, 0., 900., 450.);
+        assert!((l - 0.5).abs() < 1e-5 && (r - 1.5).abs() < 1e-5);
+    }
 }
