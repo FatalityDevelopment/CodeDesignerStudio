@@ -24,6 +24,8 @@ mod disassembly;
 mod game;
 mod game_art;
 mod hardware_map;
+mod hook_wizard;
+mod hooks;
 mod input_map;
 mod input_mix;
 mod joker;
@@ -968,6 +970,14 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_editor_type(cx, hook_wizard::HOOK_WIZARD, |_, window, cx| {
+        let view = cx.new(|cx| hook_wizard::HookWizard::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, code_porter::CODE_PORTER, |_, window, cx| {
         let view = cx.new(|cx| code_porter::CodePorter::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1678,6 +1688,14 @@ pub fn activate(cx: &mut App) {
         ),
         (
             Command::new("console.codePorter", "Code Porter", code_porter::show).category("Cheats"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.hookWizard", "Hook Wizard", |window, cx| {
+                hook_wizard::show(None, window, cx)
+            })
+            .category("Cheats"),
             &[],
             None,
         ),

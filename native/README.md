@@ -45,6 +45,12 @@ The same split as `web/src`:
 - Disassembly: a CPU's code with the PC and breakpoints in the margin, operands coloured by register role, the
   emulator's hints; Go to, Back, Follow PC, F9 toggles a breakpoint, Ctrl+F10 runs to the line, a branch
   target goes there; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
+- Hook Wizard (Disassembly's Hook Here, or Cheats: Hook Wizard): makes the game run your assembly. The instruction
+  decides the hook: a `jal` goes to your code and then on to its function, a `jr ra` returns through it, and two
+  ordinary instructions move into your code, which jumps back past them. Find Free Space lists runs of zeros in EE
+  RAM; Watch It traces the place for 10 seconds of play to show whether anything reads or writes it. The wizard
+  writes the script (your code saved between the registers it uses and restored, the moved instructions, the way
+  back), compiles it with the emulator's compiler as you type, and adds it to the cheat list or applies it now.
 - Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
   bytes highlighted; Live refreshes while running. The region under the cursor, its value as u8/u16/u32, the
   device register there with its fields decoded, and a right-click menu (Copy Address, Show in Disassembly,

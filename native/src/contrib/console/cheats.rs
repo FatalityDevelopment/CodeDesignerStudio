@@ -874,8 +874,11 @@ fn remember(cx: &mut App, key: String, result: CdsResult) {
     cache.insert(key, result);
 }
 
-/// Compiles a cheat's source (off the UI thread for scripts); `done` gets the result on the UI thread.
+/// Compiles a cheat's source (off the UI thread for scripts); `done` gets the result on the UI thread, always after
+/// the caller's update ends: a result known at once (one compiled before, plain codes) would otherwise reach a
+/// caller still updating the view its `done` updates again.
 pub fn compile(cx: &mut App, source: String, done: impl FnOnce(CdsResult, &mut App) + 'static) {
+    let done = move |result: CdsResult, cx: &mut App| cx.defer(move |cx| done(result, cx));
     if source.trim().is_empty() {
         done(CdsResult::default(), cx);
         return;
@@ -1136,6 +1139,21 @@ pub fn engine_holds(cx: &mut App, name: String, done: impl FnOnce(bool, &mut App
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn answers_a_compile_after_the_callers_update(cx: &mut gpui_kit::TestAppContext) {
+        let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = answered.clone();
+        cx.update(|cx| {
+            // A result compiled before is known at once, yet still comes after this update.
+            let key = compile_key(cx, "20123456 00000001");
+            remember(cx, key, CdsResult::default());
+            compile(cx, "20123456 00000001".into(), move |_, _| seen.set(true));
+            assert!(!answered.get());
+        });
+        cx.run_until_parked();
+        assert!(answered.get());
+    }
 
     #[test]
     fn reads_and_writes_lists_as_the_web_build() {
