@@ -40,12 +40,13 @@ fn cpu_of(cx: &App, args: &Value) -> Result<(String, String), String> {
     Ok((cpu.id.clone(), cpu.code_space.clone()))
 }
 
-/// What an address is called ("sceCdRead+0x14"), when anything names it.
+/// What an address is called ("sceCdRead+0x14"), when a label at most 4 KB below names it (as Disassembly names
+/// branch targets).
 fn name_at(cx: &App, space: &str, address: u64) -> Option<String> {
     let mapped = target::description(cx)
         .map(|d| labels::label_address(d, space, address))
         .unwrap_or(address);
-    let (l, offset) = labels::labels(cx)?.near(space, mapped, 0x10000)?;
+    let (l, offset) = labels::labels(cx)?.near(space, mapped, 0x1000)?;
     Some(labels::label_text(l, offset))
 }
 
@@ -292,7 +293,13 @@ pub fn register(cx: &mut App) {
                     } else {
                         disassemble(cx, cpu, space.clone(), at, n).await?
                     };
-                    Ok(cx.update(|cx| listing(cx, &space, &code)))
+                    Ok(cx.update(|cx| {
+                        let big_endian = target::description(cx)
+                            .and_then(|d| d.cpus.iter().find(|c| c.code_space == space))
+                            .is_some_and(|c| c.big_endian);
+                        let code = super::data_formats::apply(cx, &space, big_endian, code);
+                        listing(cx, &space, &code)
+                    }))
                 });
             },
         ),
@@ -390,7 +397,7 @@ pub fn register(cx: &mut App) {
                         .unwrap_or_else(|| format!("{at:08X}"));
                     if reply.addresses.is_empty() {
                         return Ok(format!(
-                            "Nothing calls {name} in {start:08X}–{:08X}.",
+                            "Nothing calls {name} in {start:08X}-{:08X}.",
                             start + length - 1
                         ));
                     }
@@ -403,8 +410,11 @@ pub fn register(cx: &mut App) {
                             .first()
                             .map(|i| format!("{} {}", i.mnemonic, i.operands))
                             .unwrap_or_default();
-                        let within = cx.update(|cx| name_at(cx, &space, *a)).unwrap_or_default();
-                        let _ = writeln!(out, "  {a:08X}  {:<32} in {within}", text.trim());
+                        let within = cx
+                            .update(|cx| name_at(cx, &space, *a))
+                            .map(|n| format!(" in {n}"))
+                            .unwrap_or_default();
+                        let _ = writeln!(out, "  {a:08X}  {:<32}{within}", text.trim());
                     }
                     if reply.truncated {
                         out.push_str("(more: raise limit)\n");

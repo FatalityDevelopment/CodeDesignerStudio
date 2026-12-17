@@ -123,7 +123,26 @@ fn label_props() -> Value {
     })
 }
 
+/// Labels after @: "@FNC_PlayerUpdate" goes in as its name and address.
+fn mentions(cx: &App, query: &str) -> Vec<ai_tools::Mention> {
+    let Some(s) = label_sets::sets(cx) else {
+        return Vec::new();
+    };
+    s.sets
+        .iter()
+        .flat_map(|set| set.entries.iter().map(move |e| (set, e)))
+        .filter(|(_, e)| e.parent_address.is_none() && e.name.to_lowercase().contains(query))
+        .take(6)
+        .map(|(set, e)| ai_tools::Mention {
+            label: e.name.clone(),
+            detail: format!("label {} ({})", e.address, set.set_name),
+            insert: format!("{} ({})", e.name, e.address),
+        })
+        .collect()
+}
+
 pub fn register(cx: &mut App) {
+    ai_tools::register_mentions(cx, mentions);
     ai_tools::register(
         cx,
         AiTool::sync(

@@ -16,6 +16,7 @@ mod manager;
 mod mcp;
 mod session;
 pub mod studio;
+mod suggest;
 mod tab;
 mod transcript;
 pub mod ui_control;
@@ -286,6 +287,12 @@ pub struct ChatView {
     /// In a tab: the conversation in a column of reading width, and no pinned task list (the tab's widgets list
     /// the tasks).
     wide: bool,
+    /// Find in Chat (Ctrl+F): the query's field, while open.
+    find: Option<Entity<gpui_kit::component::input::InputState>>,
+    /// The open folder's files, for @ (read when @ is typed, again after a while).
+    files: Option<(Instant, Vec<String>)>,
+    /// Busy at the last draw, to tell when a turn ends.
+    was_busy: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -302,7 +309,11 @@ impl ChatView {
         });
         let enter = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
-                this.send(window, cx);
+                // Enter puts in the first suggestion while there are some (after / or @), else sends.
+                match this.suggestions(cx).first().map(|m| m.insert.clone()) {
+                    Some(insert) => this.take_suggestion(&insert, window, cx),
+                    None => this.send(window, cx),
+                }
             }
         });
         let session = session(cx);
@@ -321,6 +332,9 @@ impl ChatView {
             tasks_closed: None,
             preview: None,
             wide,
+            find: None,
+            files: None,
+            was_busy: false,
             _subscriptions: vec![enter],
         };
         view.attach(session, cx);
@@ -339,6 +353,86 @@ impl ChatView {
         self.thinking.clear();
         self.tasks_closed = None;
         self.preview = None;
+        cx.notify();
+    }
+
+    /// What the input suggests now (after / or @), at most 8.
+    fn suggestions(&mut self, cx: &mut Context<Self>) -> Vec<crate::platform::ai_tools::Mention> {
+        let text = self.input.read(cx).value().to_string();
+        match suggest::typing(&text) {
+            Some(suggest::Typing::Slash(q)) => {
+                let caps = session_capabilities(cx).or_else(|| capabilities(cx));
+                suggest::commands(caps.as_ref(), &q)
+            }
+            Some(suggest::Typing::Mention(q)) => {
+                let stale = self
+                    .files
+                    .as_ref()
+                    .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30));
+                if stale {
+                    let files = crate::contrib::files::folder(cx)
+                        .map(|f| suggest::folder_files(&f, 5000))
+                        .unwrap_or_default();
+                    self.files = Some((Instant::now(), files));
+                }
+                let mut out = crate::platform::ai_tools::mentions(cx, &q);
+                if let Some((_, files)) = &self.files {
+                    out.extend(suggest::file_mentions(files, &q));
+                }
+                out.truncate(8);
+                out
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Puts a suggestion in place of what was typed for it.
+    fn take_suggestion(&mut self, insert: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let next = suggest::apply(&text, insert);
+        self.input.update(cx, |s, cx| {
+            s.set_value(next, window, cx);
+            s.focus(window, cx);
+        });
+    }
+
+    /// The last message the user sent.
+    fn last_sent(&self, cx: &App) -> Option<String> {
+        self.session
+            .read(cx)
+            .transcript
+            .items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                ChatItem::User {
+                    text,
+                    queued: false,
+                    ..
+                } if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            })
+    }
+
+    /// Sends a message as if typed (Retry, Compact).
+    fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let options = options(cx);
+        self.session
+            .update(cx, |s, cx| s.send(text, Vec::new(), options, cx));
+        self.agent = None;
+        self.scroll.scroll_to_bottom();
+    }
+
+    fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_none() {
+            let field = cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx).placeholder("Find in chat")
+            });
+            field.update(cx, |s, cx| s.focus(window, cx));
+            let changed = cx.subscribe(&field, |_, _, _: &InputEvent, cx| cx.notify());
+            self._subscriptions.push(changed);
+            self.find = Some(field);
+        }
         cx.notify();
     }
 
@@ -473,6 +567,60 @@ fn mono_block(text: String) -> gpui_kit::Div {
         .font_family(theme::MONO_FONT)
         .text_size(px(12.))
         .child(text)
+}
+
+/// A tool's result as mono text, its addresses links that open Disassembly there (the console's first CPU).
+fn result_block(text: String) -> gpui_kit::Div {
+    // Long results stay plain text: links are for the lines one reads.
+    if text.len() > 20_000 || suggest::addresses(&text).is_empty() && !text.contains('\n') {
+        return mono_block(text);
+    }
+    let mut n = 0usize;
+    let lines = text.lines().map(|line| {
+        let found = suggest::addresses(line);
+        if found.is_empty() {
+            return div()
+                .min_h(px(16.))
+                .child(line.to_owned())
+                .into_any_element();
+        }
+        let mut row = div().flex().flex_wrap().min_h(px(16.));
+        let mut at = 0;
+        for (a, b) in found {
+            if a > at {
+                row = row.child(line[at..a].replace(' ', "\u{a0}"));
+            }
+            let token = line[a..b].to_owned();
+            let address = crate::platform::ai_tools::parse_hex(&token).unwrap_or(0);
+            n += 1;
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("addr-{n}-{token}")))
+                    .cursor_pointer()
+                    .text_color(theme::text_link())
+                    .hover(|s| s.underline())
+                    .child(token)
+                    .on_click(move |_, window, cx| {
+                        if let Some(cpu) = crate::contrib::console::default_cpu(cx) {
+                            crate::contrib::console::show_disassembly(&cpu, address, window, cx);
+                        }
+                    }),
+            );
+            at = b;
+        }
+        if at < line.len() {
+            row = row.child(line[at..].replace(' ', "\u{a0}"));
+        }
+        row.into_any_element()
+    });
+    div()
+        .px(px(8.))
+        .py(px(6.))
+        .rounded(px(4.))
+        .bg(theme::editor_bg())
+        .font_family(theme::MONO_FONT)
+        .text_size(px(12.))
+        .children(lines.collect::<Vec<_>>())
 }
 
 fn button(
@@ -831,7 +979,7 @@ impl ChatView {
                                             .id(SharedString::from(format!("result-{id}")))
                                             .max_h(px(260.))
                                             .overflow_y_scroll()
-                                            .child(mono_block(if r.is_empty() {
+                                            .child(result_block(if r.is_empty() {
                                                 "(no output)".into()
                                             } else {
                                                 r
@@ -1369,7 +1517,7 @@ impl ChatView {
                                     .id(SharedString::from(format!("result-{id}")))
                                     .max_h(px(260.))
                                     .overflow_y_scroll()
-                                    .child(mono_block(if r.is_empty() {
+                                    .child(result_block(if r.is_empty() {
                                         "(no output)".into()
                                     } else {
                                         r
@@ -2426,77 +2574,156 @@ impl ChatView {
             })
             .unwrap_or_default();
         let attachments = self.render_attachments(cx);
-        div().flex_none().px(px(10.)).pt(px(6.)).pb(px(10.)).child(
+        let suggestions = self.suggestions(cx);
+        let first = suggestions.first().map(|m| m.insert.clone());
+        let list = (!suggestions.is_empty()).then(|| {
             div()
+                .mb(px(4.))
+                .py(px(2.))
                 .border_1()
                 .border_color(theme::input_border())
-                .rounded(px(6.))
-                .bg(theme::input_bg())
-                .children(attachments)
-                .child(Textarea::new(&self.input).appearance(false))
+                .rounded(px(4.))
+                .bg(theme::editor_bg())
+                .text_size(px(12.))
+                .children(suggestions.into_iter().enumerate().map(|(i, m)| {
+                    let insert = m.insert.clone();
+                    div()
+                        .id(SharedString::from(format!("chat-suggest-{i}")))
+                        .flex()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .cursor_pointer()
+                        .when(i == 0, |d| d.bg(rgba(0xffffff10)))
+                        .hover(|d| d.bg(rgba(0xffffff18)))
+                        .child(div().font_family(theme::MONO_FONT).child(m.label))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(muted())
+                                .child(m.detail),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.take_suggestion(&insert, window, cx)
+                        }))
+                }))
                 .child(
                     div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(2.))
-                        .px(px(6.))
-                        .pb(px(6.))
-                        .child(picker(
-                            "chat-model",
-                            "chat.claude.model",
-                            model_choices,
-                            model_tip,
-                            cx,
-                        ))
-                        .when(!effort_choices.is_empty(), |d| {
-                            d.child(picker(
-                                "chat-effort",
-                                "chat.claude.effort",
-                                effort_choices,
-                                "How hard Claude thinks before answering".into(),
+                        .px(px(8.))
+                        .text_size(px(10.5))
+                        .text_color(muted())
+                        .child("Enter puts in the first"),
+                )
+        });
+        div()
+            .flex_none()
+            .px(px(10.))
+            .pt(px(6.))
+            .pb(px(10.))
+            .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                match e.keystroke.key.as_str() {
+                    "tab" if !e.keystroke.modifiers.modified() => {
+                        if let Some(insert) = &first {
+                            this.take_suggestion(insert, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
+            // Up in an empty input brings back the last message, to change and send again (the input takes Up as
+            // its MoveUp action, so it is caught on its way there).
+            .capture_action(cx.listener(
+                |this, _: &gpui_kit::component::input::MoveUp, window, cx| {
+                    if this.input.read(cx).value().is_empty()
+                        && let Some(text) = this.last_sent(cx)
+                    {
+                        this.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                        cx.stop_propagation();
+                    }
+                },
+            ))
+            .children(list)
+            .child(
+                div()
+                    .border_1()
+                    .border_color(theme::input_border())
+                    .rounded(px(6.))
+                    .bg(theme::input_bg())
+                    .children(attachments)
+                    .child(Textarea::new(&self.input).appearance(false))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(2.))
+                            .px(px(6.))
+                            .pb(px(6.))
+                            .child(picker(
+                                "chat-model",
+                                "chat.claude.model",
+                                model_choices,
+                                model_tip,
                                 cx,
                             ))
-                        })
-                        .child(picker(
-                            "chat-mode",
-                            "chat.claude.permissionMode",
-                            MODES
-                                .iter()
-                                .map(|(v, t)| (v.to_string(), t.to_string()))
-                                .collect(),
-                            "What Claude may do without asking".into(),
-                            cx,
-                        ))
-                        .child(div().flex_1())
-                        .child(
-                            crate::workbench::parts::action_button(
-                                "chat-attach",
-                                icons::DEVICE_CAMERA,
-                            )
-                            .tooltip(|w, cx| {
-                                Tooltip::new("Attach pictures (or paste or drop them here)")
-                                    .build(w, cx)
+                            .when(!effort_choices.is_empty(), |d| {
+                                d.child(picker(
+                                    "chat-effort",
+                                    "chat.claude.effort",
+                                    effort_choices,
+                                    "How hard Claude thinks before answering".into(),
+                                    cx,
+                                ))
                             })
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.pick_pictures(cx)),
-                            ),
-                        )
-                        .child(if busy {
-                            crate::workbench::parts::action_button("chat-stop", icons::DEBUG_STOP)
+                            .child(picker(
+                                "chat-mode",
+                                "chat.claude.permissionMode",
+                                MODES
+                                    .iter()
+                                    .map(|(v, t)| (v.to_string(), t.to_string()))
+                                    .collect(),
+                                "What Claude may do without asking".into(),
+                                cx,
+                            ))
+                            .child(div().flex_1())
+                            .child(
+                                crate::workbench::parts::action_button(
+                                    "chat-attach",
+                                    icons::DEVICE_CAMERA,
+                                )
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("Attach pictures (or paste or drop them here)")
+                                        .build(w, cx)
+                                })
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.pick_pictures(cx)
+                                    }),
+                                ),
+                            )
+                            .child(if busy {
+                                crate::workbench::parts::action_button(
+                                    "chat-stop",
+                                    icons::DEBUG_STOP,
+                                )
                                 .tooltip(|w, cx| Tooltip::new("Stop").build(w, cx))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.session.update(cx, |s, _| s.interrupt())
-                                }))
-                        } else {
-                            crate::workbench::parts::action_button("chat-send", icons::SEND)
-                                .tooltip(|w, cx| Tooltip::new("Send (Enter)").build(w, cx))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.send(window, cx)
-                                }))
-                        }),
-                ),
-        )
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        this.session.update(cx, |s, _| s.interrupt())
+                                    },
+                                ))
+                            } else {
+                                crate::workbench::parts::action_button("chat-send", icons::SEND)
+                                    .tooltip(|w, cx| Tooltip::new("Send (Enter)").build(w, cx))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.send(window, cx)
+                                    }))
+                            }),
+                    ),
+            )
     }
 }
 
@@ -2628,6 +2855,24 @@ impl Render for ChatView {
                 .collect(),
             None => all_items.clone(),
         };
+        // Find in Chat: only what holds the query.
+        let query = self
+            .find
+            .as_ref()
+            .map(|f| f.read(cx).value().trim().to_lowercase())
+            .filter(|q| !q.is_empty());
+        let items: Vec<ChatItem> = match &query {
+            Some(q) => items
+                .into_iter()
+                .filter(|i| item_text(i).to_lowercase().contains(q))
+                .collect(),
+            None => items,
+        };
+        // A turn that ends while Studio is in the background flashes its taskbar button.
+        if self.was_busy && !busy && !window.is_window_active() {
+            flash(window);
+        }
+        self.was_busy = busy;
         // New items follow the end of the chat, unless the user scrolled up.
         if items.len() != self.seen {
             let near_end = {
@@ -2708,6 +2953,69 @@ impl Render for ChatView {
                 })
                 .child(div().flex_1())
                 .children(meter)
+                .child(
+                    div()
+                        .id("chat-compact")
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme::foreground()))
+                        .child("Compact")
+                        .tooltip(|w, cx| {
+                            Tooltip::new(
+                                "Summarise the conversation so far, to free the context (/compact)",
+                            )
+                            .build(w, cx)
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if !this.session.read(cx).busy {
+                                this.send_text("/compact".into(), cx);
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("chat-find")
+                        .cursor_pointer()
+                        .child(icon(icons::SEARCH, px(13.)).text_color(muted()))
+                        .tooltip(|w, cx| Tooltip::new("Find in Chat (Ctrl+F)").build(w, cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.toggle_find(window, cx)
+                        })),
+                )
+        });
+        let find_bar = self.find.clone().map(|field| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(4.))
+                .border_b_1()
+                .border_color(theme::input_border())
+                .child(
+                    div()
+                        .flex_1()
+                        .child(gpui_kit::component::input::Input::new(&field)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(muted())
+                        .child(match &query {
+                            Some(_) => format!("{} found", items.len()),
+                            None => String::new(),
+                        }),
+                )
+                .child(
+                    div()
+                        .id("chat-find-close")
+                        .cursor_pointer()
+                        .child(icon(icons::CLOSE, px(13.)).text_color(muted()))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.find = None;
+                            cx.notify();
+                        })),
+                )
         });
         // In a subagent: the way back, what it is, and what it was asked.
         let agent_bar = agent.as_ref().map(|(_, input, status, _)| {
@@ -2820,6 +3128,36 @@ impl Render for ChatView {
             }
             i += 1;
         }
+        // After a turn: Retry sends the last message again.
+        let ended = matches!(
+            items.last(),
+            Some(ChatItem::Result { .. } | ChatItem::Notice { error: true, .. })
+        );
+        if agent.is_none()
+            && query.is_none()
+            && !busy
+            && ended
+            && let Some(text) = self.last_sent(cx)
+        {
+            list.push(
+                div()
+                    .flex()
+                    .justify_end()
+                    .text_size(px(11.))
+                    .text_color(muted())
+                    .child(
+                        div()
+                            .id("chat-retry")
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme::foreground()))
+                            .child("Retry")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.send_text(text.clone(), cx)
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         // A finished subagent's answer to the chat.
         if let Some((_, _, status, Some(result))) = &agent
             && *status != ToolStatus::Running
@@ -2902,8 +3240,14 @@ impl Render for ChatView {
             .flex_col()
             .min_h_0()
             .text_size(px(13.))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 let ks = &e.keystroke;
+                if ks.key == "f" && ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.shift
+                {
+                    this.toggle_find(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if ks.key == "v"
                     && ks.modifiers.control
                     && !ks.modifiers.alt
@@ -2914,7 +3258,7 @@ impl Render for ChatView {
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
-                    if this.preview.take().is_some() {
+                    if this.preview.take().is_some() || this.find.take().is_some() {
                         cx.notify();
                     } else if this.session.read(cx).busy {
                         this.session.update(cx, |s, _| s.interrupt());
@@ -2925,6 +3269,7 @@ impl Render for ChatView {
                 this.attach_pictures(paths.paths(), cx);
             }))
             .children(header)
+            .children(find_bar)
             .children(agent_bar)
             .child(
                 div()
@@ -3050,6 +3395,68 @@ fn repeats_next_error(item: &ChatItem, next: Option<&ChatItem>) -> bool {
             if text.trim() == error.trim()
     )
 }
+
+/// An item's words, for Find in Chat.
+fn item_text(item: &ChatItem) -> String {
+    match item {
+        ChatItem::User { text, .. }
+        | ChatItem::Text { text, .. }
+        | ChatItem::Thinking { text, .. }
+        | ChatItem::Notice { text, .. } => text.clone(),
+        ChatItem::Tool {
+            name,
+            input,
+            result,
+            ..
+        } => {
+            format!("{name} {input} {}", result.as_deref().unwrap_or_default())
+        }
+        ChatItem::Permission {
+            tool_name, input, ..
+        } => format!("{tool_name} {input}"),
+        ChatItem::Result { text, .. } => text.clone().unwrap_or_default(),
+        ChatItem::Hook { name, output, .. } => {
+            format!("{name} {}", output.as_deref().unwrap_or_default())
+        }
+        ChatItem::Other { value, .. } => value.to_string(),
+    }
+}
+
+/// Flashes the window's taskbar button until it is brought forward (Claude finished while you were elsewhere).
+#[cfg(windows)]
+fn flash(window: &Window) {
+    #[repr(C)]
+    struct FlashInfo {
+        size: u32,
+        hwnd: isize,
+        flags: u32,
+        count: u32,
+        timeout: u32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FlashWindowEx(info: *const FlashInfo) -> i32;
+    }
+    const FLASHW_TRAY: u32 = 2;
+    const FLASHW_TIMERNOFG: u32 = 12;
+    let Some(hwnd) = crate::workbench::title_bar::hwnd(window) else {
+        return;
+    };
+    let info = FlashInfo {
+        size: std::mem::size_of::<FlashInfo>() as u32,
+        hwnd,
+        flags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+        count: 0,
+        timeout: 0,
+    };
+    // SAFETY: a FLASHWINFO for this process's own window, read during the call.
+    unsafe {
+        FlashWindowEx(&info);
+    }
+}
+
+#[cfg(not(windows))]
+fn flash(_: &Window) {}
 
 fn welcome() -> AnyElement {
     div()
