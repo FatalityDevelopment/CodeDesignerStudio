@@ -43,6 +43,8 @@ mod scanner;
 mod setup;
 mod snapshot_views;
 mod snapshots;
+mod struct_finder;
+mod structs;
 pub mod target;
 mod test_run;
 mod test_runner;
@@ -985,6 +987,14 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
+    contributions::register_editor_type(cx, struct_finder::STRUCT_FINDER, |_, window, cx| {
+        let view = cx.new(|cx| struct_finder::StructFinder::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
     contributions::register_editor_type(cx, test_runner::TEST_RUNNER, |_, window, cx| {
         let view = cx.new(|cx| test_runner::TestRunner::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1717,6 +1727,14 @@ pub fn activate(cx: &mut App) {
         (
             Command::new("console.testRun", "Code Test Run", |window, cx| {
                 test_runner::show(window, cx)
+            })
+            .category("Cheats"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.structFinder", "Struct Finder", |window, cx| {
+                struct_finder::show(window, cx)
             })
             .category("Cheats"),
             &[],
