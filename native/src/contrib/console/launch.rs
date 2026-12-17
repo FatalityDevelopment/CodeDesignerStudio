@@ -43,7 +43,7 @@ fn parse(list: &Value) -> Vec<LaunchConfig> {
 }
 
 /// The emulators' MCP servers (the pack's `mcp`): name, command, arguments and what it is for, for each emulator
-/// whose path is set. It attaches to the emulator Studio is connected to, else to the address its setting names.
+/// whose path is set (its path setting, or Console: Emulator Paths). It attaches to the emulator Studio is connected to, else to the address its setting names.
 pub fn emulator_mcp_servers(cx: &App) -> Vec<(String, String, Vec<String>, String)> {
     let connected = super::target::console(cx)
         .filter(|c| c.state == super::target::State::Connected)
@@ -57,12 +57,19 @@ pub fn emulator_mcp_servers(cx: &App) -> Vec<(String, String, Vec<String>, Strin
             .unwrap_or_default()
     }) {
         let e = &e;
-        let (Some(id), Some(mcp), Some(setting)) =
-            (e["id"].as_str(), e.get("mcp"), e["pathSetting"].as_str())
-        else {
+        let (Some(id), Some(mcp)) = (e["id"].as_str(), e.get("mcp")) else {
             continue;
         };
-        let command = setting_text(cx, setting);
+        // Its own path setting (the PS2's), else its entry in Console: Emulator Paths (the DS's and the Xbox's).
+        let command = match e["pathSetting"].as_str() {
+            Some(setting) => setting_text(cx, setting),
+            None => configuration::get(cx, crate::contrib::packs::EMULATOR_PATHS)
+                .get(id)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+        };
         if command.is_empty() {
             continue;
         }
