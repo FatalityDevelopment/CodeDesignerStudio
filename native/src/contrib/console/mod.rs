@@ -15,6 +15,7 @@ mod cheats;
 mod cheats_view;
 mod code_porter;
 mod compatibility;
+mod conflicts;
 mod consoles;
 mod controller;
 mod debug_toolbar;
