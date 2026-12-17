@@ -512,6 +512,7 @@ fn save(editor: Entity<TextFileEditor>, save_as: bool, window: &mut Window, cx: 
             if editor.update(cx, |e, cx| e.write(&path, cx)) {
                 output::log(cx, format!("Saved {}", path.display()));
                 super::settings::file_saved(&path, cx);
+                tell_language(&editor, &path, cx);
             }
             editors::update_title(window, cx);
         }
@@ -548,6 +549,7 @@ fn save(editor: Entity<TextFileEditor>, save_as: bool, window: &mut Window, cx: 
                         });
                         if ok {
                             output::log(cx, format!("Saved {}", path.display()));
+                            tell_language(&editor, &path, cx);
                             let input = file_input(&path, cx);
                             editors::retarget(&old, input, cx);
                             super::explorer::refresh(cx);
@@ -558,6 +560,15 @@ fn save(editor: Entity<TextFileEditor>, save_as: bool, window: &mut Window, cx: 
                 .detach();
         }
     }
+}
+
+/// Tells the file's language it was saved (a .cds file is applied to the running game when Live Patch is on).
+fn tell_language(editor: &Entity<TextFileEditor>, path: &Path, cx: &mut App) {
+    let Some(saved) = contributions::text_language(cx, path).and_then(|l| l.saved.clone()) else {
+        return;
+    };
+    let text = editor.read(cx).state.read(cx).value().to_string();
+    saved(text, path.to_path_buf(), cx);
 }
 
 fn create_text_editor(input: &EditorInput, window: &mut Window, cx: &mut App) -> EditorInstance {

@@ -222,6 +222,9 @@ pub type TextCheck = Rc<
     ),
 >;
 
+/// Told a file of the language was saved: its text and where.
+pub type TextSaved = Rc<dyn Fn(String, std::path::PathBuf, &mut App)>;
+
 /// A language for files with an extension: its highlighter, and a checker run a moment after typing stops.
 pub struct TextLanguage {
     pub extension: &'static str,
@@ -230,6 +233,8 @@ pub struct TextLanguage {
     pub name: &'static str,
     pub highlighter: gpui_kit::component::input::InputHighlighterFactory,
     pub check: Option<TextCheck>,
+    /// Run after a file of the language is saved.
+    pub saved: Option<TextSaved>,
 }
 
 #[derive(Default)]
