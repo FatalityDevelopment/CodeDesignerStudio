@@ -2,7 +2,7 @@
 //! highlighted as Code Designer colours CDS, checked by the emulator's own compiler a moment after typing stops
 //! (errors and warnings under the text), and compiled (CDS: Compile, the codes to the CDS output) or applied to the
 //! running game (CDS: Apply: the codes as one cheat in the engine, the script's breakpoints and watchpoints set,
-//! its asserts checked first).
+//! its asserts checked first). With Live Patch on, saving a .cds file applies it.
 
 use std::{ops::Range, path::PathBuf, rc::Rc};
 
@@ -23,6 +23,7 @@ use super::{
 use crate::platform::{
     code_colors::{self, Role, Token},
     commands::{self, Command},
+    configuration,
     contributions::{self, TextLanguage, TextProblem},
     output,
 };
@@ -415,6 +416,36 @@ fn apply_command(cx: &mut App) {
         output::append(cx, CHANNEL, "Open a .cds file to apply it.");
         return;
     };
+    apply_script(cx, source, path, false);
+}
+
+/// Whether saving a .cds file applies it to the running game.
+pub const LIVE_PATCH: &str = "cds.livePatchOnSave";
+
+fn toggle_live_patch(cx: &mut App) {
+    let on = !configuration::get_bool(cx, LIVE_PATCH);
+    configuration::update(cx, LIVE_PATCH, serde_json::Value::Bool(on));
+    output::append(
+        cx,
+        CHANNEL,
+        if on {
+            "Live Patch is on: saving a .cds file applies it to the running game."
+        } else {
+            "Live Patch is off."
+        },
+    );
+}
+
+/// A saved .cds file, applied when Live Patch is on and a game runs. Breakpoints and watchpoints are left to Apply,
+/// so saving again does not set them twice; the output comes forward only when something went wrong.
+fn saved(source: String, path: PathBuf, cx: &mut App) {
+    if configuration::get_bool(cx, LIVE_PATCH) && target::is_connected(cx) {
+        apply_script(cx, source, Some(path), true);
+    }
+}
+
+/// Applies a script (see `apply_command`); `live` is a save under Live Patch.
+fn apply_script(cx: &mut App, source: String, path: Option<PathBuf>, live: bool) {
     if !target::is_connected(cx) {
         output::append(
             cx,
@@ -548,7 +579,7 @@ fn apply_command(cx: &mut App) {
             let result = task.await;
             cx.update(|cx| {
                 let applied = matches!(&result, Ok(Ok(r)) if !r.get_ref().iter().any(|l| l.contains("assert failed")));
-                if applied {
+                if applied && !live {
                     for (address, _) in &plan_marks.breakpoints {
                         target::add_breakpoint(mark_cpu.clone(), *address, cx);
                     }
@@ -562,6 +593,15 @@ fn apply_command(cx: &mut App) {
                     }
                 }
                 let lines = match result {
+                    Ok(Ok(r)) if live => {
+                        let mut lines: Vec<String> = r
+                            .into_inner()
+                            .into_iter()
+                            .filter(|l| !l.starts_with("line ") || l.contains("assert failed"))
+                            .collect();
+                        lines.insert(0, format!("Live Patch: saved {name}."));
+                        lines
+                    }
                     Ok(Ok(r)) => r.into_inner(),
                     Ok(Err(s)) => vec![format!("{name}: {}", cdp::describe(&s))],
                     Err(e) => vec![format!("{name}: {e}")],
@@ -569,7 +609,9 @@ fn apply_command(cx: &mut App) {
                 for l in lines {
                     output::append(cx, CHANNEL, l);
                 }
-                show_output(cx);
+                if !live || !applied {
+                    show_output(cx);
+                }
             });
         })
         .detach();
@@ -687,6 +729,7 @@ pub fn activate(cx: &mut App) {
                     }
                 });
             })),
+            saved: Some(Rc::new(saved)),
         },
     );
     for command in [
@@ -695,9 +738,43 @@ pub fn activate(cx: &mut App) {
             apply_command(cx)
         })
         .category("CDS"),
+        Command::new(
+            "cds.toggleLivePatch",
+            "CDS: Toggle Live Patch on Save",
+            |_, cx| toggle_live_patch(cx),
+        )
+        .category("CDS"),
     ] {
         commands::register(cx, command);
     }
+    configuration::register(
+        cx,
+        configuration::Section {
+            id: "cds",
+            title: "Code Designer Script",
+            order: 5,
+            parent: Some(crate::contrib::packs::EMULATORS_SECTION),
+            settings: vec![configuration::Setting::new(
+                LIVE_PATCH,
+                configuration::Kind::Boolean,
+                serde_json::json!(false),
+                "Live Patch: each time you save a .cds file while a game runs, apply it (its asserts checked, its codes sent to the cheat engine), as CDS: Apply to the Running Game does. Its breakpoints and watchpoints are set only by Apply.",
+            )],
+        },
+    );
+    contributions::register_status_item(
+        cx,
+        contributions::StatusItem {
+            id: "cds.livePatch",
+            alignment: contributions::Alignment::Right,
+            priority: 40,
+            text: Rc::new(|cx| {
+                configuration::get_bool(cx, LIVE_PATCH).then(|| "Live Patch".into())
+            }),
+            command: Some("cds.toggleLivePatch"),
+            tooltip: Some("Saving a .cds file applies it to the running game. Click to turn off."),
+        },
+    );
 }
 
 #[cfg(test)]
