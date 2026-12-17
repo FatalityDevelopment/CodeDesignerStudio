@@ -120,6 +120,34 @@ pub fn context(cx: &App) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+// ── @ mentions in the chat's input ──────────────────────────────────────────
+
+/// Something a feature offers after @ in the chat's input: what the list shows, and what goes in the message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mention {
+    pub label: String,
+    pub detail: String,
+    pub insert: String,
+}
+
+/// A feature's mentions for what follows the @ (lower-case; empty for its first few).
+pub type MentionFn = fn(&App, &str) -> Vec<Mention>;
+
+#[derive(Default)]
+struct Mentions(Vec<MentionFn>);
+impl Global for Mentions {}
+
+pub fn register_mentions(cx: &mut App, f: MentionFn) {
+    cx.default_global::<Mentions>().0.push(f);
+}
+
+pub fn mentions(cx: &App, query: &str) -> Vec<Mention> {
+    let q = query.to_lowercase();
+    cx.try_global::<Mentions>()
+        .map(|m| m.0.iter().flat_map(|f| f(cx, &q)).collect())
+        .unwrap_or_default()
+}
+
 // ── The game's state, kept before Claude changes it ─────────────────────────
 
 /// What a save answers: the file, or None when there is no game or it cannot.

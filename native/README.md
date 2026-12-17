@@ -98,6 +98,23 @@ The same split as `web/src`:
   ui_read_output, ui_dialog_answer (Windows' own file and question dialogs, answered ahead), and device_list /
   device_storage / device_expansion. What Claude does is written to the Output's Claude channel.
   `STUDIO_TOOLS_INFO=<file>` writes the port and token there, for trying the tools without Claude Code.
+  Features add tools of their own to it (`platform/ai_tools.rs`), working on every console through the debug
+  protocol, as the old Code Designer bridge's did: studio_status (start here), label_* (search, read and name
+  addresses and struct fields in the game's label sets), cheat_* (the cheat lists a section at a time, search, add,
+  edit, compile, convert between the console's formats, apply through the cheat engine or once, stop), code_*
+  (listings with Studio's labels, code as a CDS script, callers, call graph, strings, a value across snapshots),
+  data_format_* (stretches Disassembly shows as words, floats or text), progress_* (Markdown notes per game in
+  `%APPDATA%\CodeDesignerStudio\progress`, for the next chat) and tool_* (test run, free space, mod menu,
+  conflicts, cheat porter, function signatures, Struct Finder). Tools that only look run without asking.
+  Each message carries what Studio has now (the game, where it is paused and in which function, the editor in
+  front with its selection), behind chat.studioContext. A PreToolUse hook saves each file before Claude edits it
+  and the game's state before Claude first changes the game in a turn: the turn's card has Keep and Undo per file
+  and Load It for the state, and a message can restore the files to before it. Messages have Copy and Edit; Retry
+  sends the last one again; / suggests Claude Code's skills and /compact, @ suggests labels, cheats and files
+  (Enter puts in the first); Up in an empty input brings back the last message; Ctrl+F finds in the chat; Compact
+  frees the context; addresses in tool results open Disassembly; a turn that ends while Studio is in the background
+  flashes its taskbar button. Ask Claude is in the Disassembly's and Memory's context menus, the Cheat Manager and
+  Terminal: Ask Claude About Terminal Output.
 - Accounts (the account button, or the chat's title bar): Claude Code's install and each account's sign-in, Sign In
   (Claude Code's sign-in in its own window) and Sign Out, added Claude accounts (each in a configuration folder of
   its own), which one the chat uses (chat.claude.account), an Anthropic API key and a GitHub token, shown masked.

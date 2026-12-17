@@ -268,13 +268,13 @@ pub fn register(cx: &mut App) {
         AiTool::new(
             "tool_test_run",
             Risk::Write,
-            "Runs a few MIPS instructions on the running PS2 game and checks what they did (the Code Test Run): pauses it, keeps its memory and registers, writes the code at at (free memory), sets setup, runs to the end, judges checks, puts everything back and resumes. setup and checks are lines: \"a0 = 5\", \"[000A0000] = 1\"; checks also take !=, <, >.",
+            "Runs a few MIPS instructions on the running PS2 game and checks what they did (the Code Test Run): pauses it, keeps its memory and registers, writes the code at at (free memory), sets setup, runs to the end, judges checks, puts everything back and resumes. setup is lines such as \"a0 = 5\" or \"[000A0000] = 1\"; checks are lines such as \"v0 == 42\" or \"[000A0000] != 0\" (==, !=, <, >).",
             object(
                 json!({
                     "code": string("The instructions, CDS syntax, one a line (no address line)."),
                     "at": string("Where to put them, hex: free memory (tool_free_space finds some), a multiple of 4."),
                     "setup": string("Registers and memory before, a line each: a0 = 5, [000A0000] = 1."),
-                    "checks": string("What should hold after, a line each: v0 = 42, [000A0000] != 0."),
+                    "checks": string("What should hold after, a line each: v0 == 42, [000A0000] != 0."),
                 }),
                 &["code", "at"],
             ),
@@ -631,7 +631,7 @@ pub fn register(cx: &mut App) {
                     let result = struct_finder::trace_fields(cx, conn, base, size, seconds, |_| {}).await;
                     let text = result.map(|(records, fields)| {
                         if fields.is_empty() {
-                            return format!("Nothing touched {base:08X}–{:08X} in {seconds} s ({records} accesses): play the part of the game that uses it, or check the address.", base + size - 1);
+                            return format!("Nothing touched {base:08X}-{:08X} in {seconds} s ({records} accesses): play the part of the game that uses it, or check the address.", base + size - 1);
                         }
                         let mut out = format!("{} fields from {records} accesses:\n", fields.len());
                         for f in &fields {

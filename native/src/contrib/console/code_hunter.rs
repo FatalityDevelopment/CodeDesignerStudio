@@ -65,6 +65,97 @@ pub struct Hunt {
     pub cheat: String,
     pub press_buttons: bool,
     pub game: String,
+    /// The console's id ("ps2", "nds", "xbox"); empty is the PS2.
+    pub console: String,
+}
+
+/// The emulator's debugger tools a hunt uses, by console (each emulator's MCP server names its own).
+struct Tools {
+    scan: String,
+    results: String,
+    end: Option<String>,
+    write: String,
+    screenshot: String,
+    pointers: String,
+    check: Option<String>,
+    watch: String,
+    buttons: String,
+    status: String,
+    frame: String,
+    memory: &'static str,
+    codes: &'static str,
+}
+
+fn tools(console: &str) -> Tools {
+    let p = match console {
+        "" | "ps2" => "ps2",
+        "nds" => "nds",
+        "xbox" => "xbox",
+        other => other,
+    };
+    let t = |name: &str| format!("{p}_{name}");
+    match p {
+        "ps2" => Tools {
+            scan: t("scan"),
+            results: t("scan_results"),
+            end: Some(t("end_scan")),
+            write: t("write_memory"),
+            screenshot: t("screenshot"),
+            pointers: t("find_pointers"),
+            check: Some(t("check_pointers")),
+            watch: t("set_watchpoint"),
+            buttons: "ps2_press, ps2_hold, ps2_release".into(),
+            status: t("status"),
+            frame: t("frame_advance"),
+            memory: "EE RAM",
+            codes: "PS2 raw codes (2aaaaaaa vvvvvvvv for a word, 1aaaaaaa 0000vvvv for a half, 0aaaaaaa 000000vv for a byte)",
+        },
+        "nds" => Tools {
+            scan: "nds_search_start, then nds_search_next".into(),
+            results: t("search_results"),
+            end: None,
+            write: t("write_memory"),
+            screenshot: t("screenshot"),
+            pointers: t("find_pointers"),
+            check: None,
+            watch: t("set_watchpoint"),
+            buttons: "nds_press, nds_touch".into(),
+            status: t("status"),
+            frame: t("frame_advance"),
+            memory: "main RAM",
+            codes: "Action Replay DS codes (0aaaaaaa vvvvvvvv for a word, 1aaaaaaa 0000vvvv for a half, 2aaaaaaa 000000vv for a byte)",
+        },
+        "xbox" => Tools {
+            scan: "xbox_search_start, then xbox_search_next".into(),
+            results: t("search_results"),
+            end: None,
+            write: t("write_memory"),
+            screenshot: t("screenshot"),
+            pointers: t("find_pointers"),
+            check: None,
+            watch: t("set_watchpoint"),
+            buttons: t("press"),
+            status: t("status"),
+            frame: t("frame_advance"),
+            memory: "RAM",
+            codes: "Xbox raw codes on linear addresses (2aaaaaaa vvvvvvvv for a word, 1aaaaaaa 0000vvvv for a half, 0aaaaaaa 000000vv for a byte)",
+        },
+        _ => Tools {
+            scan: format!("{p}_search_start, then {p}_search_next"),
+            results: t("search_results"),
+            end: None,
+            write: t("write_memory"),
+            screenshot: t("screenshot"),
+            pointers: t("find_pointers"),
+            check: None,
+            watch: t("set_watchpoint"),
+            buttons: t("press"),
+            status: t("status"),
+            frame: t("frame_advance"),
+            memory: "RAM",
+            codes: "the console's raw codes (Studio's cheat_formats lists its formats)",
+        },
+    }
 }
 
 /// The message that starts Claude's hunt.
@@ -83,16 +174,30 @@ pub fn prompt(h: &Hunt) -> String {
     if !h.how_to_change.trim().is_empty() {
         known.push(format!("- It changes when I {}.", h.how_to_change.trim()));
     }
+    let t = tools(&h.console);
     let changing = if h.press_buttons {
-        "change it yourself by pressing the controller's buttons (ps2_press, ps2_hold, ps2_release), or ask me to when you can't"
+        format!(
+            "change it yourself with the controller ({}), or ask me to when you can't",
+            t.buttons
+        )
     } else {
-        "ask me to change it in the game and wait for me to say it's done (don't press buttons yourself)"
+        "ask me to change it in the game and wait for me to say it's done (don't press buttons yourself)".to_owned()
     };
     let cheat = if h.cheat.trim().is_empty() {
         "keeps it at a good value".to_owned()
     } else {
         h.cheat.trim().to_owned()
     };
+    let check = t
+        .check
+        .as_ref()
+        .map(|c| format!(" and check it with {c}"))
+        .unwrap_or_default();
+    let end = t
+        .end
+        .as_ref()
+        .map(|e| format!("\n7. When you are done, end the scan with {e}."))
+        .unwrap_or_default();
     format!(
         "Find where the game keeps my {what} in memory, and make a cheat that {cheat}.\n\
          \n\
@@ -100,21 +205,31 @@ pub fn prompt(h: &Hunt) -> String {
          What I know:\n\
          {known}\n\
          \n\
-         Use the emulator's debugger tools (the ps2_ ones):\n\
-         1. ps2_status and ps2_screenshot to see where the game is.\n\
-         2. Start a scan with ps2_scan in EE RAM (an exact value when I gave one; 32-bit first, then 16-bit, 8-bit or float if nothing fits). Then {changing}, and scan again for the new value (or increased, decreased, changed, unchanged) until only a few addresses are left. Let the game run between scans; ps2_frame_advance is fine for small changes.\n\
-         3. Check each candidate: write a different value with ps2_write_memory, then ps2_screenshot to see whether the game shows it. Put back any value that was wrong.\n\
-         4. If the address moves (a new level, a respawn), find a pointer to it with ps2_find_pointers and check it with ps2_check_pointers.\n\
-         5. If a constant write fights the game (it keeps resetting it), find the instruction that writes it (ps2_set_watchpoint with write access) and say what a code change there would do.\n\
-         6. When you are done, end the scan with ps2_end_scan.\n\
+         Use the emulator's debugger tools, and Code Designer Studio's (studio_status, label_*, cheat_*, progress_*):\n\
+         1. progress_list, in case this was hunted before; then {status} and {screenshot} to see where the game is.\n\
+         2. Scan {memory} with {scan} (an exact value when I gave one; 32-bit first, then 16-bit, 8-bit or float if nothing fits). Then {changing}, and scan again for the new value (or increased, decreased, changed, unchanged) until only a few addresses are left ({results} lists them). Let the game run between scans; {frame} is fine for small changes.\n\
+         3. Check each candidate: write a different value with {write}, then {screenshot} to see whether the game shows it. Put back any value that was wrong.\n\
+         4. If the address moves (a new level, a respawn), find a pointer to it with {pointers}{check}.\n\
+         5. If a constant write fights the game (it keeps resetting it), find the instruction that writes it ({watch} with write access) and say what a code change there would do (code_listing shows it with Studio's labels).\n\
+         6. Name the address with label_add, check the cheat compiles with cheat_compile and keep it with cheat_add, and save what you found with progress_save.{end}\n\
          \n\
-         Answer with: the address and its type, how you proved it, and the cheat as PS2 raw codes in a code block (2aaaaaaa vvvvvvvv for a word, 1aaaaaaa 0000vvvv for a half, 0aaaaaaa 000000vv for a byte), ready to paste into the Cheat Manager. The emulator's cheat engine has no pointer codes, so when the address moves, give the pointer path as well. Check the codes compile with ps2_cds_compile first.",
+         Answer with: the address and its type, how you proved it, and the cheat as {codes} in a code block, ready to paste into the Cheat Manager. The emulator's cheat engine has no pointer codes, so when the address moves, give the pointer path as well.",
         game = if h.game.is_empty() {
             "the game that is running"
         } else {
             h.game.as_str()
         },
         known = known.join("\n"),
+        status = t.status,
+        screenshot = t.screenshot,
+        memory = t.memory,
+        scan = t.scan,
+        results = t.results,
+        frame = t.frame,
+        write = t.write,
+        pointers = t.pointers,
+        watch = t.watch,
+        codes = t.codes,
     )
 }
 
@@ -201,6 +316,7 @@ impl CodeHunter {
             },
             press_buttons: self.press_buttons,
             game,
+            console: super::cheats::console_id(cx),
         }
     }
 
@@ -391,6 +507,7 @@ mod tests {
             cheat: "keeps it full".into(),
             press_buttons: false,
             game: "SOCOM II (SCUS-97275)".into(),
+            console: "ps2".into(),
         });
         assert!(p.starts_with("Find where the game keeps my health (the red bar) in memory, and make a cheat that keeps it full."));
         assert!(p.contains("The game running in the emulator: SOCOM II (SCUS-97275)."));
@@ -405,5 +522,22 @@ mod tests {
         assert!(q.contains("unknown-value scan"));
         assert!(q.contains("ps2_press"));
         assert!(q.contains("the game that is running"));
+        let ds = prompt(&Hunt {
+            target: "Lives".into(),
+            press_buttons: true,
+            console: "nds".into(),
+            ..Default::default()
+        });
+        assert!(
+            ds.contains("nds_search_start")
+                && ds.contains("nds_press")
+                && ds.contains("Action Replay DS")
+        );
+        assert!(!ds.contains("ps2_"));
+        let xbox = prompt(&Hunt {
+            console: "xbox".into(),
+            ..Default::default()
+        });
+        assert!(xbox.contains("xbox_find_pointers") && !xbox.contains("check_pointers"));
     }
 }

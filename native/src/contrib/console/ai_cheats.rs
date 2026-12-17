@@ -126,7 +126,23 @@ fn change_list(
     Ok(text)
 }
 
+/// Cheats after @: one goes in by name, with its list.
+fn mentions(cx: &App, query: &str) -> Vec<ai_tools::Mention> {
+    cheats::lists(cx)
+        .iter()
+        .flat_map(|l| l.list.cheats.iter().map(move |c| (l, c)))
+        .filter(|(_, c)| c.name.to_lowercase().contains(query))
+        .take(4)
+        .map(|(l, c)| ai_tools::Mention {
+            label: c.name.clone(),
+            detail: format!("cheat in {}", l.list.title),
+            insert: format!("the cheat \"{}\" (list {})", c.name, l.list.title),
+        })
+        .collect()
+}
+
 pub fn register(cx: &mut App) {
+    ai_tools::register_mentions(cx, mentions);
     ai_tools::register(
         cx,
         AiTool::sync(

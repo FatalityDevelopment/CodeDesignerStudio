@@ -210,7 +210,7 @@ pub fn register(cx: &mut App) {
                 let space = arg(args, "space").unwrap_or_else(|| code_space(cx));
                 set(cx, &space, start, length, &format)?;
                 Ok(format!(
-                    "{start:08X}–{:08X} shows as {format}.",
+                    "{start:08X}-{:08X} shows as {format}.",
                     start + length - 1
                 ))
             },
@@ -235,7 +235,7 @@ pub fn register(cx: &mut App) {
                 for r in all.iter().take(count(args, "limit", 200) as usize) {
                     let _ = writeln!(
                         out,
-                        "{} {:08X}–{:08X} {}",
+                        "{} {:08X}-{:08X} {}",
                         r.space,
                         r.start,
                         r.start + r.length - 1,
