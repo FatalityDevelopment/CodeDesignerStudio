@@ -1,0 +1,162 @@
+# Code Designer Studio, native
+
+The workbench drawn natively with [GPUI](https://gpui.rs) (Zed's UI framework) and
+[gpui-component](https://github.com/longbridge/gpui-kit): one process, no browser window, no Node server.
+It looks like the web build (`web/`): the same `--vscode-*` colours (`src/theme.rs`), sizes, codicons and
+VS Code command ids and keys.
+
+## Layout
+
+The same split as `web/src`:
+
+- `src/base`: no workbench knowledge (icons, per-user UI storage in `%APPDATA%\CodeDesignerStudio\native-state.json`).
+- `src/platform`: the registries: commands, keybindings, menus, view containers and views, editor types,
+  status bar items, output channels.
+- `src/workbench`: renders what is registered (title bar and menus, activity bar, side bar, editor tabs,
+  panel, status bar, quick input). It owns no feature.
+- `src/contrib`: every feature, each registering itself in `contrib/mod.rs` and using only `platform`
+  (and the workbench's editor service).
+
+## What works
+
+- Menus (File, Edit, Selection, View, Go, Terminal, Help) with keybindings and check marks, the command
+  palette (F1, Ctrl+Shift+P) over the command center, and Quick Open (Ctrl+P).
+- Open File / Open Folder (Windows' own dialogs), the Explorer tree, Open Editors, New File / New Folder.
+- A code editor per file (Tree-sitter highlighting, find, undo), preview tabs, dirty dots, Save / Save As /
+  Save All / Revert, asking before closing unsaved changes; binary files in a hex view.
+- Editor groups: Split Editor (Ctrl+\), Ctrl+1/2/3, Close All Editors in Group.
+- Settings (Ctrl+,) and Keyboard Shortcuts (Ctrl+K Ctrl+S) editors. Settings live in the same
+  `%APPDATA%\CodeDesignerStudio\settings.json` as the web build's, edited in place so comments survive.
+- Output panel with channels; integrated terminals (ConPTY through `alacritty_terminal`) with PowerShell,
+  Command Prompt or Git Bash.
+- Layout toggles (Ctrl+B, Ctrl+J, maximise panel, status bar), resizable side bar and panel, all remembered.
+
+- Run and Debug for Ps2Emulator over the Console Debug Protocol (gRPC, generated from `server/proto` with
+  protox): Start Emulator… from a launch configuration (yours, else the PS2 pack's), Attach…, Stop; Pause,
+  Continue, Step Over / Into / Out (F5, F6, F10, F11, Shift+F11); where the CPU stopped; every CPU's registers;
+  breakpoints (add, enable, remove); the emulator's output in the Emulator channel. The Emulator view shows the
+  loaded game (its box cover, title and region from the pack's game list, serial, hash), the memory regions as
+  buttons (code opens in Disassembly, data in Memory), the CPUs with where each is paused, and the devices.
+- Covers: your artwork folders first (`console.artworkFolders`), then PX86's game database, then the pack's cover
+  source (the ps2-covers repository), fetched off the UI thread over Windows' own TLS and kept in the web build's
+  cache (`%APPDATA%\CodeDesignerStudio\art`), so covers either build has seen show offline.
+- Memory Map: each memory space, its regions and their I/O registers as a tree; a click shows the place in Memory.
+  Modules: the loaded modules (Modules.List, read again as modules load); a click shows a module's code.
+- Disassembly: a CPU's code with the PC and breakpoints in the margin, operands coloured by register role, the
+  emulator's hints; Go to, Back, Follow PC, F9 toggles a breakpoint, Ctrl+F10 runs to the line, a branch
+  target goes there; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
+- Hook Wizard (Disassembly's Hook Here, or Cheats: Hook Wizard): makes the game run your assembly. The instruction
+  decides the hook: a `jal` goes to your code and then on to its function, a `jr ra` returns through it, and two
+  ordinary instructions move into your code, which jumps back past them. Find Free Space lists runs of zeros in EE
+  RAM; Watch It traces the place for 10 seconds of play to show whether anything reads or writes it. The wizard
+  writes the script (your code saved between the registers it uses and restored, the moved instructions, the way
+  back), compiles it with the emulator's compiler as you type, and adds it to the cheat list or applies it now.
+- Live Patch (CDS: Toggle Live Patch on Save, or `cds.livePatchOnSave`): while it is on (the status bar says so),
+  saving a `.cds` file applies it to the running game as CDS: Apply does, its asserts checked first.
+- Check Conflicts in the Cheat Manager: compiles each ticked cheat and says which of them write the same memory
+  (the 0/1/2 writes, increments, serial writes, copies and bit operations; pointer writes are counted apart).
+- Code Test Run (Cheats: Code Test Run): runs a piece of assembly on the game once. The registers and words you
+  set are set, the EE runs from the code's first instruction to its end (or a `jr ra`), and what you expect
+  (`v0 == 42`, `[000A0000] != 0`) is checked against what it left, with the registers it changed; then the memory
+  and registers are put back and the game goes on. Code that never ends is stopped after 2 seconds.
+- Struct Finder (Cheats: Struct Finder): traces every access to an object while the game plays and lists the
+  fields its code touched: offset, size, a type guess (float when the FPU loads it, pointer, flag), reads and
+  writes, the values seen and the instructions (a click opens Disassembly); Copy as C Struct.
+- Function Signatures (Cheats: Function Signatures): makes a set of signatures from a game's named functions
+  (jump targets, `lui` halves with their offsets and `gp` offsets masked), kept in Studio's `signatures` folder,
+  and finds them in another game; Add Labels names each one found in exactly one place.
+- Code Hunter (Cheats: Code Hunter): say what to find (health, ammo, money…) and what you know about it; Start
+  Hunting opens a chat where Claude scans, narrows and proves the address with the emulator's debugger tools, then
+  answers with the cheat's codes.
+- Mod-Menu Builder (Cheats: Mod-Menu Builder): puts ticked cheats on controller buttons in one cheat of plain raw
+  codes: the modifier (L1 + R1) with a cheat's button turns it on, with Select added turns it off; each cheat has a
+  flag in free memory and its codes run only while it is set. The pad word comes from the Controller's Joker panel.
+- Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
+  bytes highlighted; Live refreshes while running. The region under the cursor, its value as u8/u16/u32, the
+  device register there with its fields decoded, and a right-click menu (Copy Address, Show in Disassembly,
+  Break on Write / Read).
+- Labels: the emulator's symbols and your label sets name addresses in Disassembly (higher layers win: yours
+  over the game's over the OS's), branch targets and hint addresses by name, a function's signature beside it;
+  N (or right-click) adds or renames your label. The Label Manager (the Labels tool) lists the game's sets as
+  Code Designer keeps them (members under their pointers and structs, live values, Live to poll), with the form
+  to add and edit labels, New Set, Rename, Delete, and Import / Export of Code Designer's label-set JSON. With no
+  console workspace yet, sets are kept in the state file.
+- Console Setup (Run > Console Setup, or the Game view's gear): Controllers (a port's device, the controller's
+  picture from the pack, each control's key and gamepad input bound by clicking then pressing, with a live test;
+  kept in `console.controllers`, which the Game view plays with), Memory Cards & Storage (New, Insert, Eject and
+  Save Now per slot, card files and folder cards) and Accessories (each expansion slot's option).
+- Chat: Claude in the secondary side bar (Ctrl+Alt+I; Ctrl+Alt+B shows the bar), running the Claude Code CLI
+  directly in stream-json mode with your own sign-in, in the open folder. Replies stream in as Markdown; tool
+  calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,
+  Always Allow, Deny), with cards for Claude's questions and plans; a turn ends with its time, tokens and cost.
+  Model, effort and permission mode pickers; messages sent while Claude works wait in a queue; Stop interrupts.
+  Chats are saved where the web build saves them and continue with --resume (Show Chats..., New Chat).
+  Every chat gets Code Designer's own MCP server, studio, built into this executable (`--mcp-studio`, which
+  Claude Code starts; it reaches the app over loopback with a per-run token): ui_state, ui_screenshot (the window
+  as a picture), ui_click (with Shift, Ctrl or Alt) / ui_type / ui_key / ui_scroll at the screenshot's positions, ui_commands and
+  ui_run_command, ui_open (files, Disassembly or Memory at an address), ui_close, ui_wait, ui_hover, ui_drag, ui_window,
+  ui_read_output, ui_dialog_answer (Windows' own file and question dialogs, answered ahead), and device_list /
+  device_storage / device_expansion. What Claude does is written to the Output's Claude channel.
+  `STUDIO_TOOLS_INFO=<file>` writes the port and token there, for trying the tools without Claude Code.
+  Features add tools of their own to it (`platform/ai_tools.rs`), working on every console through the debug
+  protocol, as the old Code Designer bridge's did: studio_status (start here), label_* (search, read and name
+  addresses and struct fields in the game's label sets), cheat_* (the cheat lists a section at a time, search, add,
+  edit, compile, convert between the console's formats, apply through the cheat engine or once, stop), code_*
+  (listings with Studio's labels, code as a CDS script, callers, call graph, strings, a value across snapshots),
+  data_format_* (stretches Disassembly shows as words, floats or text), progress_* (Markdown notes per game in
+  `%APPDATA%\CodeDesignerStudio\progress`, for the next chat) and tool_* (test run, free space, mod menu,
+  conflicts, cheat porter, function signatures, Struct Finder). Tools that only look run without asking.
+  Each message carries what Studio has now (the game, where it is paused and in which function, the editor in
+  front with its selection), behind chat.studioContext. A PreToolUse hook saves each file before Claude edits it
+  and the game's state before Claude first changes the game in a turn: the turn's card has Keep and Undo per file
+  and Load It for the state, and a message can restore the files to before it. Messages have Copy and Edit; Retry
+  sends the last one again; / suggests Claude Code's skills and /compact, @ suggests labels, cheats and files
+  (Enter puts in the first); Up in an empty input brings back the last message; Ctrl+F finds in the chat; Compact
+  frees the context; addresses in tool results open Disassembly; a turn that ends while Studio is in the background
+  flashes its taskbar button. Ask Claude is in the Disassembly's and Memory's context menus, the Cheat Manager and
+  Terminal: Ask Claude About Terminal Output.
+- Accounts (the account button, or the chat's title bar): Claude Code's install and each account's sign-in, Sign In
+  (Claude Code's sign-in in its own window) and Sign Out, added Claude accounts (each in a configuration folder of
+  its own), which one the chat uses (chat.claude.account), an Anthropic API key and a GitHub token, shown masked.
+  Kept in the same files as the web build's.
+- MCP Servers: Code Designer's own servers (studio, and the emulator's debugger once its path is set), then Claude
+  Code's (User, and the open folder's), each checked by connecting to it, with its tools, an In chat switch, and a
+  form to add a local command or a URL (through `claude mcp add-json`) or remove one.
+- Controller (Run > Controller, or the Emulator view's controller button): the pack's controller picture, live.
+  Click to press a button (Shift-click holds it), drag the sticks, and the keys bound in Console Setup work while it
+  has the focus; what is sent lights up, and what the game reads is outlined once its pad word is known. The Joker
+  builder beside it: a combination (clicked in Build Joker, or Capture), the pad word found live (Snapshots before
+  and while the combination is held), and the activator code around the codes to gate, to copy. Its input is sent
+  together with the Game view's (keyboard and gamepads), its own controls winning.
+- Game: the emulator's screens streamed (Media.Frames), opened when an emulator connects; played with the
+  keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
+  bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
+  frame.
+
+- Every console with a CDS dialect (the PS2's MIPS, the DS's ARM/Thumb, the Xbox's x86) is handled alike
+  (`console/consoles.rs`): a script's dialect comes from its own lines (`thumb`, `cpu arm7`; `eax`, `ptr`; `$v0`),
+  else the connected console. Its words are coloured, it is compiled by that console's pack emulator (`<emulator>
+  cds compile - --json`) and applied in its format to its CPU (ps2-raw on the EE, nds-ar on the ARM9, xbox-raw on
+  the x86); the Cheat Scanner and Memory Diff copy codes in the console's format; Access Trace traces the CPUs'
+  buses the emulator describes. Controller pictures may be SVG (the DS pack's), drawn with resvg.
+  Controls bind by default on every pad (the Xbox's triggers, White/Black, Back and sticks included); the DS's
+  touch screen is the mouse on it in the Game view; Joker codes are built for the DS too (Action Replay tests on
+  KEYINPUT and the X/Y copy at 027FFFA8), each console keeping its own combination.
+
+Live members in the listing, data formats, disassembly search, file checkpoints and attachments, packs' scripts
+and the rest of `web/src/contrib` have not moved over yet.
+
+For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for
+the first one's argument (a path for `workbench.action.files.openPath`, an address for `console.attach`), `id=argument` for any
+one's, and `STUDIO_RUN_DELAY_MS` between them.
+
+## Build
+
+GPUI needs Rust 1.100 (`rust-toolchain.toml` pins it for this folder). The build output is large; on this
+machine it goes to F:
+
+```powershell
+$env:CARGO_TARGET_DIR = 'F:\studio-native-target'; cargo build --release
+```
+
+The program is `F:\studio-native-target\release\CodeDesignerStudioNative.exe`.

@@ -1,0 +1,43 @@
+//! Every feature registers itself here, in order (`web/src/contrib/index.ts`). A feature moved over from the web
+//! build becomes one more `activate` call.
+
+pub mod chat;
+pub mod console;
+pub mod debug_commands;
+mod editor_commands;
+pub mod explorer;
+pub mod files;
+pub mod hex;
+mod markdown;
+pub mod online;
+pub mod output;
+pub mod packs;
+pub mod settings;
+pub mod terminal;
+pub mod welcome;
+mod welcome_banner;
+pub mod workbench_actions;
+
+use gpui_kit::App;
+
+pub fn activate_contributions(cx: &mut App) {
+    settings::activate(cx);
+    // Once settings.json is read: the colours every view draws code in.
+    crate::platform::code_colors::activate(cx);
+    workbench_actions::activate(cx);
+    explorer::activate(cx);
+    files::activate(cx);
+    editor_commands::activate(cx);
+    markdown::activate(cx);
+    output::activate(cx);
+    terminal::activate(cx);
+    packs::activate(cx);
+    console::activate(cx);
+    debug_commands::activate(cx);
+    online::activate(cx);
+    welcome::activate(cx);
+    chat::activate(cx);
+    // After every container is registered.
+    workbench_actions::activate_container_commands(cx);
+    crate::platform::output::log(cx, "Code Designer Studio started");
+}

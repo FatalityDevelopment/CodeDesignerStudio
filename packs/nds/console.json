@@ -53,6 +53,11 @@
     }
   ],
   "contributes": {
+    "hardwareMaps": [
+      {
+        "file": "knowledge/hardware.json"
+      }
+    ],
     "cheatFormats": [
       { "id": "nds.raw", "name": "Raw" },
       { "id": "nds.ar", "name": "Action Replay DS / GameShark" },
@@ -94,6 +99,20 @@
         }
       }
     ],
+    "configuration": {
+      "title": "Nintendo DS",
+      "properties": {
+        "ndsEmulator.firmware": {
+          "type": "string",
+          "default": "",
+          "path": "file",
+          "order": 1,
+          "title": "Firmware",
+          "common": true,
+          "description": "A DS firmware dump (firmware.bin, 256 KiB), for the launch configuration that boots with it: your user settings (name, language). Without one the emulator makes its own firmware."
+        }
+      }
+    },
     "launchConfigurations": [
       {
         "name": "NdsEmulator: game cartridge",
@@ -101,6 +120,20 @@
         "args": [
           "run",
           "${pickFile:Choose a DS game (.nds)}",
+          "--debug-server",
+          "0",
+          "--port-file",
+          "${portFile}"
+        ]
+      },
+      {
+        "name": "NdsEmulator: game cartridge with the firmware from Settings",
+        "program": "${emulator:ndsemulator}",
+        "args": [
+          "run",
+          "${pickFile:Choose a DS game (.nds)}",
+          "--firmware",
+          "${config:ndsEmulator.firmware}",
           "--debug-server",
           "0",
           "--port-file",

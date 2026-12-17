@@ -1,0 +1,2731 @@
+{
+  "protocol": "medius",
+  "about": "SCEA's Medius online network (SCE-RT records): the lobby (MUIS, MAS, MLS), NAT and the DME game servers, and Sony's DNAS authentication.",
+  "ports": [
+    {
+      "port": 10071,
+      "name": "MUIS",
+      "scert": true
+    },
+    {
+      "port": 10078,
+      "name": "MAS",
+      "scert": true
+    },
+    {
+      "port": 10075,
+      "name": "MLS",
+      "scert": true
+    },
+    {
+      "port": 10070,
+      "name": "DME",
+      "scert": true
+    },
+    {
+      "port": 10069,
+      "name": "NAT",
+      "scert": true
+    },
+    {
+      "port": 443,
+      "name": "DNAS",
+      "scert": false
+    },
+    {
+      "port": 53,
+      "name": "DNS",
+      "scert": false
+    }
+  ],
+  "phases": [
+    {
+      "id": "DHCP",
+      "name": "Address (DHCP)",
+      "about": "The network adapter asks for an IP address, the router (gateway) and the DNS server to use."
+    },
+    {
+      "id": "DNS",
+      "name": "Name lookup (DNS)",
+      "about": "The game looks up the servers it needs by name: the DNAS gateway (gate1.<region>.dnas.playstation.org) and the Medius servers its disc names."
+    },
+    {
+      "id": "DNAS",
+      "name": "DNAS authentication",
+      "about": "Sony's Dynamic Network Authentication System: over TLS on port 443 the game proves the console, the disc and the executable are genuine in three request/reply pairs (C1/S1, C2/S2, C3/S3). It ends with a signature the game later posts to the Medius authentication server (DnasSignaturePost). Without it, retail games stop here."
+    },
+    {
+      "id": "MUIS",
+      "name": "Universe information (MUIS)",
+      "about": "The Medius Universe Information Server: the first Medius stop. It lists the game's universes (sets of servers, e.g. per region) with the authentication and lobby servers' addresses, and the news and status."
+    },
+    {
+      "id": "MAS",
+      "name": "Authentication (MAS)",
+      "about": "The Medius Authentication Server: starts the session (SessionBegin), takes the DNAS signature, and logs the account in. It hands back a session key, an access key and the lobby server to go to."
+    },
+    {
+      "id": "MLS",
+      "name": "Lobby (MLS)",
+      "about": "The Medius Lobby Server: everything before and between games. Channels, chat, buddies, clans, stats and ladders, the game list, and creating or joining a game (which names the DME server to use)."
+    },
+    {
+      "id": "NAT",
+      "name": "NAT detection",
+      "about": "A UDP service the game uses to learn how its router translates addresses, so players can reach each other."
+    },
+    {
+      "id": "DME",
+      "name": "Game (DME)",
+      "about": "The Distributed Memory Engine server: the game itself. It relays each player's game data to the others (object updates for soldiers, grenades and so on, and the game's own messages)."
+    }
+  ],
+  "explain": {
+    "scertAbout": "SCE-RT (SCERT) is the record layer under every Medius server: [type][length:u16 LE][payload]. With the type's top bit set the payload is RC4-encrypted and a 4-byte hash follows the length. App records carry Medius or DME messages; the rest manage the connection (connect, keys, echoes, clock sync).",
+    "scert": {
+      "CLIENT_CONNECT_TCP": "The client opens its session on this server: the world it wants, its game's application id, its RSA public key, and (after authentication) the session and access keys it was given.",
+      "CLIENT_DISCONNECT": "The client leaves the server cleanly.",
+      "CLIENT_APP_BROADCAST": "Game data from one player for everyone else in the world; the server relays it.",
+      "CLIENT_APP_SINGLE": "Game data for one player (the u16 before it is that player's index; from the server, the sender's).",
+      "CLIENT_APP_LIST": "Game data for a list of players (a count and their indexes come first).",
+      "CLIENT_ECHO": "A keep-alive: the client checks the connection is still up.",
+      "SERVER_CONNECT_REJECT": "The server refused the connection (a bad key, a full world, a banned client...).",
+      "SERVER_CONNECT_ACCEPT_TCP": "The server accepted the connection and says which address it sees the client at.",
+      "SERVER_CONNECT_NOTIFY": "Another player connected to this world.",
+      "SERVER_DISCONNECT_NOTIFY": "A player left this world.",
+      "SERVER_APP": "A message from the server itself: a Medius reply or notice on the lobby servers, DME data in a game.",
+      "CLIENT_APP_TOSERVER": "A message for the server itself: Medius requests (login, game list, chat...) go in these.",
+      "UDP_APP": "Game data sent over the auxiliary UDP channel instead of TCP.",
+      "CLIENT_SET_RECV_FLAG": "Which notices the client wants from now on (players connecting and leaving...).",
+      "CLIENT_SET_AGG_TIME": "How long the server may hold messages for this client to send them together.",
+      "CLIENT_FLUSH_ALL": "Send everything held for aggregation now.",
+      "CLIENT_FLUSH_SINGLE": "Send what is held for one player now.",
+      "SERVER_FORCED_DISCONNECT": "The server is dropping the client (kicked, timed out, or the server is going down).",
+      "CLIENT_CRYPTKEY_PUBLIC": "The client's 512-bit RSA public key, so the server can send it an encryption key only it can read.",
+      "SERVER_CRYPTKEY_PEER": "The RC4 key for this connection, encrypted with the client's RSA key. Records with the encrypted bit set use it from here on.",
+      "SERVER_CRYPTKEY_GAME": "The RC4 key every player in this game world shares.",
+      "CLIENT_CONNECT_TCP_AUX_UDP": "Connect, asking for an auxiliary UDP channel as well (game servers).",
+      "CLIENT_CONNECT_AUX_UDP": "The first packet on the UDP channel, tying it to the TCP connection.",
+      "CLIENT_CONNECT_READY_AUX_UDP": "The client's UDP channel works.",
+      "SERVER_INFO_AUX_UDP": "Where the client should send its UDP traffic.",
+      "SERVER_CONNECT_ACCEPT_AUX_UDP": "The server accepted the UDP channel.",
+      "SERVER_CONNECT_COMPLETE": "The connection is set up: the client may send app messages now.",
+      "CLIENT_CRYPTKEY_PEER": "The client's own RC4 key for this connection.",
+      "SERVER_SYSTEM_MESSAGE": "A system notice from the server.",
+      "SERVER_CHEAT_QUERY": "Anti-cheat: the server asks the client to read or hash a range of its memory and send it back, to catch modified games.",
+      "SERVER_MEMORY_POKE": "The server writes into the client's memory (used for fixes and anti-cheat).",
+      "SERVER_ECHO": "A keep-alive from the server; the client answers it.",
+      "CLIENT_DISCONNECT_WITH_REASON": "The client leaves, saying why.",
+      "CLIENT_CONNECT_READY_TCP": "The client finished what the server required and is ready.",
+      "SERVER_CONNECT_REQUIRE": "Before accepting, the server says what it needs from the client (a key exchange first...).",
+      "CLIENT_CONNECT_READY_REQUIRE": "The client has met the server's requirements.",
+      "CLIENT_HELLO": "The client's first record on a connection: the protocol it speaks.",
+      "SERVER_HELLO": "The server's answer to the client's hello.",
+      "SERVER_STARTUP_INFO_NOTIFY": "Facts about the server the client needs at the start (its clock, its settings).",
+      "CLIENT_PEER_QUERY": "The client asks for another player's address, to reach them directly.",
+      "SERVER_PEER_QUERY_NOTIFY": "The answer to a peer query: that player's address.",
+      "CLIENT_PEER_QUERY_LIST": "The client asks for the addresses of several players.",
+      "SERVER_PEER_QUERY_LIST_NOTIFY": "The answer: those players' addresses.",
+      "CLIENT_WALLCLOCK_QUERY": "The client asks the server's wall-clock time.",
+      "SERVER_WALLCLOCK_QUERY_NOTIFY": "The server's wall-clock time.",
+      "CLIENT_TIMEBASE_QUERY": "The client asks the server's time base, to keep game time in step.",
+      "SERVER_TIMEBASE_QUERY_NOTIFY": "The server's time base.",
+      "CLIENT_TOKEN_MESSAGE": "Token traffic: a player claims, releases or asks about a token (a lock on a shared game object).",
+      "SERVER_TOKEN_MESSAGE": "The server's token news: who holds which token.",
+      "CLIENT_SYSTEM_MESSAGE": "A system message from the client.",
+      "CLIENT_APP_BROADCAST_QOS": "Game data for everyone, with a delivery guarantee (quality of service).",
+      "CLIENT_APP_SINGLE_QOS": "Game data for one player, with a delivery guarantee.",
+      "CLIENT_APP_LIST_QOS": "Game data for a list of players, with a delivery guarantee.",
+      "CLIENT_MAX_MSGLEN": "The longest record the client accepts.",
+      "SERVER_MAX_MSGLEN": "The longest record the server accepts.",
+      "CLIENT_MULTI_APP_TOSERVER": "Several app messages for the server in one record.",
+      "SERVER_MULTI_APP_TOCLIENT": "Several app messages from the server in one record."
+    },
+    "classAbout": {
+      "DME": "Class 0: on lobby connections, MGCL messages between game servers and the lobby; in a game, DME messages.",
+      "Lobby": "Class 1: the Medius lobby protocol (sessions, accounts, games, chat, clans, buddies, stats).",
+      "Application": "Class 2: the game's own messages.",
+      "LobbyReport": "Class 3: reports to the lobby (world and player reports).",
+      "LobbyExt": "Class 4: the extended lobby protocol (newer messages: DNAS signature, tickets, generic chat...).",
+      "LobbyAuth": "Class 5: authentication messages."
+    },
+    "medius": {
+      "SessionBegin": "Starts a Medius session on this server: the first request after connecting. The reply carries the session key every later request quotes.",
+      "ExtendedSessionBeginRequest": "Starts a Medius session, with more about the client than SessionBegin.",
+      "SessionEnd": "Ends the Medius session.",
+      "AccountLogin": "Logs an account in with its name and password (sent to the authentication server).",
+      "AccountLoginResponse": "Whether the login worked; on success, the account id, the access key and the lobby world.",
+      "AnonymousLogin": "Logs in without an account (a guest).",
+      "TicketLogin": "Logs in with a ticket (a token from an earlier authentication) instead of a password.",
+      "AccountRegistration": "Creates a new account.",
+      "AccountLogout": "Logs the account out.",
+      "AccountGetProfile": "Asks for the account's profile.",
+      "AccountUpdateProfile": "Changes the account's profile.",
+      "AccountUpdatePassword": "Changes the account's password.",
+      "AccountUpdateStats": "Saves the account's stats (a game-defined block of bytes).",
+      "AccountUpdateStats_OpenAccess": "Saves the account's stats, through the open-access path.",
+      "AccountGetID": "Looks up an account id by name.",
+      "AccountDelete": "Deletes the account.",
+      "DnasSignaturePost": "Posts the signature DNAS gave the game (console, title or disc id) to the authentication server, proving this client passed DNAS.",
+      "MachineSignaturePost": "Posts the console's machine signature (used to ban hardware).",
+      "GetMyIP": "Asks which public address the server sees the client at.",
+      "VersionServer": "Asks the server's version.",
+      "VersionServerResponse": "The server's version text.",
+      "UtilGetServerVersion": "Asks the server's version.",
+      "Policy": "Asks for the usage or privacy policy text, to show before logging in.",
+      "PolicyResponse": "The policy text, in pieces (End of Message marks the last).",
+      "SetLocalizationParams": "Tells the server the client's language and character encoding.",
+      "GetServerTimeRequest": "Asks the server's time.",
+      "GetLocations": "Asks for the locations (regional lobbies) the player can pick.",
+      "PickLocation": "Picks a location.",
+      "GetUniverse": "Asks the universe information server for this game's universes (sets of servers).",
+      "GetUniverseInformation": "Asks the universe information server for universes, news or status (by the Info Filter flags).",
+      "GetUniverse_ExtraInfo": "Asks for the universes, with extra information.",
+      "UniverseVariableInformationResponse": "One universe: its name, the servers' addresses, its description and status.",
+      "UniverseNewsResponse": "A news item for the universe.",
+      "UniverseStatusListResponse": "The status of a universe.",
+      "UniverseVariableSvoURLResponse": "The universe's SVO (web page) address.",
+      "CreateGame": "Creates a game: its players, level, rules and the game's own fields. The lobby picks a DME server for it.",
+      "CreateGameRequest": "Creates a game: its players, level, rules and the game's own fields.",
+      "CreateGameResponse": "Whether the game was made, and its world id.",
+      "CreateGameOnSelf": "Creates a game hosted by this console (peer to peer).",
+      "JoinGame": "Asks to join a game world.",
+      "JoinGameRequest": "Asks to join a game world (by its id, with its password if it has one).",
+      "JoinGameResponse": "Whether the player may join; on success, the DME server's address and world id to connect to.",
+      "GameList": "Asks for a page of the games in the lobby.",
+      "GameList_ExtraInfo": "Asks for a page of the games, with their details.",
+      "GameList_ExtraInfoResponse": "One game in the list: its name, players, level and settings.",
+      "GameInfo": "Asks about one game.",
+      "GameWorldPlayerList": "Asks who is in a game.",
+      "SetGameListFilter": "Sets a filter on the game list (by level, players, the game's fields).",
+      "ClearGameListFilter": "Removes game list filters.",
+      "GetGameListFilter": "Asks which game list filters are set.",
+      "GetTotalGames": "Asks how many games there are.",
+      "CreateChannel": "Creates a lobby channel.",
+      "CreateChannelRequest": "Creates a lobby channel.",
+      "JoinChannel": "Moves the player into a lobby channel (a chat room of the lobby).",
+      "JoinChannelFwd": "A channel join passed on to another lobby server.",
+      "ChannelList": "Asks for the lobby channels.",
+      "ChannelList_ExtraInfo": "Asks for the lobby channels, with their details.",
+      "ChannelInfo": "Asks about one channel.",
+      "GetTotalChannels": "Asks how many channels there are.",
+      "LobbyWorldPlayerList": "Asks who is in the lobby channel.",
+      "GetLobbyPlayerNames": "Asks the names of the players in the lobby channel.",
+      "GetTotalUsers": "Asks how many players are online.",
+      "FindWorldByName": "Looks a game or channel up by name.",
+      "FindPlayer": "Looks for a player: where they are online.",
+      "PlayerInfo": "Asks about a player.",
+      "UpdateUserState": "Tells the lobby what the player is doing now (in the lobby, joining a game, in a game, leaving).",
+      "WorldReport": "The host reports its game's state to the lobby (players, status, the game's fields).",
+      "PlayerReport": "A report on a player in a game.",
+      "EndGameReport": "The host reports the end of a game and its results.",
+      "ChatMessage": "A chat line from the player (to the channel, a clan, or one player).",
+      "ChatFwdMessage": "A chat line passed on to the players it is for.",
+      "GenericChatMessage": "A chat line from the player (the newer chat protocol).",
+      "GenericChatFwdMessage": "A chat line passed on to the players it is for.",
+      "GenericChatSetFilterRequest": "Which chat the player wants to see.",
+      "ChatToggle": "Turns chat on or off.",
+      "TextFilter": "Asks the server to check text against its word filter (names, chat).",
+      "MediusTextFilter": "Asks the server to check text against its word filter.",
+      "BinaryMessage": "Game-defined bytes for another player, through the lobby.",
+      "BinaryFwdMessage": "Game-defined bytes from another player, passed on by the lobby.",
+      "GetAnnouncements": "Asks for the server's announcements.",
+      "GetAllAnnouncements": "Asks for every announcement.",
+      "GetBuddyList": "Asks for the player's buddy list.",
+      "AddToBuddyList": "Adds a buddy.",
+      "RemoveFromBuddyList": "Removes a buddy.",
+      "GetIgnoreList": "Asks for the players this player ignores.",
+      "CreateClan": "Creates a clan.",
+      "GetClanByID": "Asks about a clan by id.",
+      "GetClanByName": "Asks about a clan by name.",
+      "GetMyClans": "Asks for the player's clans.",
+      "GetClanMemberList": "Asks for a clan's members.",
+      "LadderList": "Asks for a page of a stats ladder (the rankings).",
+      "LadderPosition": "Asks a player's place on a ladder.",
+      "GetLadderStatsWide": "Asks a player's or clan's wide stats.",
+      "UpdateLadderStatsWide": "Saves a player's or clan's wide stats.",
+      "GetTotalRankings": "Asks how many are ranked on a ladder.",
+      "ErrorMessage": "An error from the server."
+    },
+    "dme": {
+      "ServerVersion": "The game server says its version, right after the player connects.",
+      "Ping": "Measures the round trip between players; an echo comes back with the same time.",
+      "ObjectUpdate": "Changes to one shared game object (a soldier, a grenade...): only the fields that changed, by index.",
+      "ObjectCreate": "A new shared game object, with every field of its class.",
+      "ObjectDestroy": "A shared game object is gone.",
+      "EndOfBatch": "Ends a batch of object messages sent together."
+    },
+    "tlsAbout": "DNAS runs over SSL/TLS on port 443: an HTTP/1.0 exchange inside an encrypted connection. The handshake is visible; the DNAS messages themselves are in the encrypted Application Data records.",
+    "tlsContent": {
+      "20": {
+        "name": "Change Cipher Spec",
+        "about": "From here on, this side encrypts with the keys just agreed."
+      },
+      "21": {
+        "name": "Alert",
+        "about": "A warning or an error (a closed connection, a certificate the client refused...)."
+      },
+      "22": {
+        "name": "Handshake",
+        "about": "Setting up the encrypted connection."
+      },
+      "23": {
+        "name": "Application Data",
+        "about": "Encrypted HTTP carrying one DNAS message: from the PS2 a request (C1 identity and proofs, C2 the answer to the server's challenge, C3 the final request), from the server its reply (S1 challenge and signed ticket, S2, S3 the result). The game usually opens a new connection for each pair."
+      }
+    },
+    "tlsHandshake": {
+      "0": {
+        "name": "HelloRequest",
+        "about": "The server asks the client to start a new handshake."
+      },
+      "1": {
+        "name": "ClientHello",
+        "about": "The PS2 starts the handshake: the protocol versions and cipher suites it supports, and its random."
+      },
+      "2": {
+        "name": "ServerHello",
+        "about": "The DNAS server picks the version and cipher suite (TLS 1.0 / RSA / 3DES on retail DNAS) and sends its random."
+      },
+      "11": {
+        "name": "Certificate",
+        "about": "The server's certificate chain. The PS2 checks it against the roots built into its DNAS library."
+      },
+      "12": {
+        "name": "ServerKeyExchange",
+        "about": "Key exchange parameters from the server."
+      },
+      "13": {
+        "name": "CertificateRequest",
+        "about": "The server asks the client for a certificate."
+      },
+      "14": {
+        "name": "ServerHelloDone",
+        "about": "The server has sent everything for its half of the handshake."
+      },
+      "15": {
+        "name": "CertificateVerify",
+        "about": "The client proves it holds its certificate's key."
+      },
+      "16": {
+        "name": "ClientKeyExchange",
+        "about": "The PS2 sends the pre-master secret, encrypted with the server certificate's RSA key."
+      },
+      "20": {
+        "name": "Finished",
+        "about": "A check over the whole handshake, the first encrypted message from this side."
+      }
+    },
+    "ssl2HelloAbout": "An SSLv2-format ClientHello: retail PS2 DNAS clients start this way for compatibility, then use TLS 1.0 records.",
+    "dhcpTypes": {
+      "1": {
+        "name": "Discover",
+        "about": "The PS2 looks for a DHCP server."
+      },
+      "2": {
+        "name": "Offer",
+        "about": "A DHCP server offers an address."
+      },
+      "3": {
+        "name": "Request",
+        "about": "The PS2 asks for the offered address."
+      },
+      "4": {
+        "name": "Decline",
+        "about": "The PS2 refuses the address (it is in use)."
+      },
+      "5": {
+        "name": "ACK",
+        "about": "The address is the PS2's, with the gateway and DNS server to use."
+      },
+      "6": {
+        "name": "NAK",
+        "about": "The server refuses the request."
+      },
+      "7": {
+        "name": "Release",
+        "about": "The PS2 gives its address back."
+      },
+      "8": {
+        "name": "Inform",
+        "about": "The PS2 asks for settings only."
+      }
+    },
+    "hosts": [
+      {
+        "pattern": "\\.dnas\\.playstation\\.org$",
+        "about": "A DNAS server.",
+        "prefix": {
+          "gate": "The DNAS gateway: where the game authenticates before going online."
+        }
+      },
+      {
+        "pattern": "\\.(scea|scee|scei)\\.com$|\\.online\\.scea\\.com$",
+        "about": "A Sony online (Medius) server."
+      },
+      {
+        "pattern": "playstation\\.(org|com|net)$",
+        "about": "A Sony PlayStation server."
+      }
+    ]
+  },
+  "tables": {
+    "rtMsgType": {
+      "0": "RT_MSG_CLIENT_CONNECT_TCP",
+      "1": "RT_MSG_CLIENT_DISCONNECT",
+      "2": "RT_MSG_CLIENT_APP_BROADCAST",
+      "3": "RT_MSG_CLIENT_APP_SINGLE",
+      "4": "RT_MSG_CLIENT_APP_LIST",
+      "5": "RT_MSG_CLIENT_ECHO",
+      "6": "RT_MSG_SERVER_CONNECT_REJECT",
+      "7": "RT_MSG_SERVER_CONNECT_ACCEPT_TCP",
+      "8": "RT_MSG_SERVER_CONNECT_NOTIFY",
+      "9": "RT_MSG_SERVER_DISCONNECT_NOTIFY",
+      "10": "RT_MSG_SERVER_APP",
+      "11": "RT_MSG_CLIENT_APP_TOSERVER",
+      "12": "RT_MSG_UDP_APP",
+      "13": "RT_MSG_CLIENT_SET_RECV_FLAG",
+      "14": "RT_MSG_CLIENT_SET_AGG_TIME",
+      "15": "RT_MSG_CLIENT_FLUSH_ALL",
+      "16": "RT_MSG_CLIENT_FLUSH_SINGLE",
+      "17": "RT_MSG_SERVER_FORCED_DISCONNECT",
+      "18": "RT_MSG_CLIENT_CRYPTKEY_PUBLIC",
+      "19": "RT_MSG_SERVER_CRYPTKEY_PEER",
+      "20": "RT_MSG_SERVER_CRYPTKEY_GAME",
+      "21": "RT_MSG_CLIENT_CONNECT_TCP_AUX_UDP",
+      "22": "RT_MSG_CLIENT_CONNECT_AUX_UDP",
+      "23": "RT_MSG_CLIENT_CONNECT_READY_AUX_UDP",
+      "24": "RT_MSG_SERVER_INFO_AUX_UDP",
+      "25": "RT_MSG_SERVER_CONNECT_ACCEPT_AUX_UDP",
+      "26": "RT_MSG_SERVER_CONNECT_COMPLETE",
+      "27": "RT_MSG_CLIENT_CRYPTKEY_PEER",
+      "28": "RT_MSG_SERVER_SYSTEM_MESSAGE",
+      "29": "RT_MSG_SERVER_CHEAT_QUERY",
+      "30": "RT_MSG_SERVER_MEMORY_POKE",
+      "31": "RT_MSG_SERVER_ECHO",
+      "32": "RT_MSG_CLIENT_DISCONNECT_WITH_REASON",
+      "33": "RT_MSG_CLIENT_CONNECT_READY_TCP",
+      "34": "RT_MSG_SERVER_CONNECT_REQUIRE",
+      "35": "RT_MSG_CLIENT_CONNECT_READY_REQUIRE",
+      "36": "RT_MSG_CLIENT_HELLO",
+      "37": "RT_MSG_SERVER_HELLO",
+      "38": "RT_MSG_SERVER_STARTUP_INFO_NOTIFY",
+      "39": "RT_MSG_CLIENT_PEER_QUERY",
+      "40": "RT_MSG_SERVER_PEER_QUERY_NOTIFY",
+      "41": "RT_MSG_CLIENT_PEER_QUERY_LIST",
+      "42": "RT_MSG_SERVER_PEER_QUERY_LIST_NOTIFY",
+      "43": "RT_MSG_CLIENT_WALLCLOCK_QUERY",
+      "44": "RT_MSG_SERVER_WALLCLOCK_QUERY_NOTIFY",
+      "45": "RT_MSG_CLIENT_TIMEBASE_QUERY",
+      "46": "RT_MSG_SERVER_TIMEBASE_QUERY_NOTIFY",
+      "47": "RT_MSG_CLIENT_TOKEN_MESSAGE",
+      "48": "RT_MSG_SERVER_TOKEN_MESSAGE",
+      "49": "RT_MSG_CLIENT_SYSTEM_MESSAGE",
+      "50": "RT_MSG_CLIENT_APP_BROADCAST_QOS",
+      "51": "RT_MSG_CLIENT_APP_SINGLE_QOS",
+      "52": "RT_MSG_CLIENT_APP_LIST_QOS",
+      "53": "RT_MSG_CLIENT_MAX_MSGLEN",
+      "54": "RT_MSG_SERVER_MAX_MSGLEN",
+      "59": "RT_MSG_CLIENT_MULTI_APP_TOSERVER",
+      "60": "RT_MSG_SERVER_MULTI_APP_TOCLIENT"
+    },
+    "netMessageClass": {
+      "0": "MessageClassDME",
+      "1": "MessageClassLobby",
+      "2": "MessageClassApplication",
+      "3": "MessageClassLobbyReport",
+      "4": "MessageClassLobbyExt",
+      "5": "MessageClassLobbyAuth"
+    },
+    "lobby": {
+      "0": "WorldReport0",
+      "1": "PlayerReport",
+      "2": "EndGameReport",
+      "3": "SessionBegin",
+      "4": "SessionBeginResponse",
+      "5": "SessionEnd",
+      "6": "SessionEndResponse",
+      "7": "AccountLogin",
+      "8": "AccountLoginResponse",
+      "9": "AccountRegistration",
+      "10": "AccountRegistrationResponse",
+      "11": "AccountGetProfile",
+      "12": "AccountGetProfileResponse",
+      "13": "AccountUpdateProfile",
+      "14": "AccountUpdateProfileResponse",
+      "15": "AccountUpdatePassword",
+      "17": "AccountUpdateStats",
+      "18": "AccountUpdateStatsResponse",
+      "19": "AccountDelete",
+      "20": "AccountDeleteResponse",
+      "21": "AccountLogout",
+      "22": "AccountLogoutResponse",
+      "23": "AccountGetID",
+      "24": "AccountGetIDResponse",
+      "25": "AnonymousLogin",
+      "26": "AnonymousLoginResponse",
+      "27": "GetMyIP",
+      "28": "GetMyIPResponse",
+      "29": "CreateGameRequest0",
+      "30": "CreateGameResponse",
+      "31": "CreateGameOnSelf",
+      "32": "CreateGameOnSelfResponse",
+      "33": "CreateChannelRequest0",
+      "34": "CreateChannelResponse",
+      "35": "JoinGameRequest0",
+      "36": "JoinGameResponse",
+      "37": "JoinChannel",
+      "38": "JoinChannelResponse",
+      "39": "JoinChannelFwd",
+      "40": "JoinChannelFwdResponse",
+      "41": "GameList",
+      "42": "GameListResponse",
+      "43": "ChannelList",
+      "44": "ChannelListResponse",
+      "45": "LobbyWorldPlayerList",
+      "46": "LobbyWorldPlayerListResponse",
+      "47": "GameWorldPlayerList",
+      "48": "GameWorldPlayerListResponse",
+      "49": "PlayerInfo",
+      "50": "PlayerInfoResponse",
+      "51": "GameInfo0",
+      "52": "GameInfoResponse0",
+      "53": "ChannelInfo",
+      "54": "ChannelInfoResponse",
+      "55": "FindWorldByName",
+      "56": "FindWorldByNameResponse",
+      "57": "FindPlayer",
+      "58": "FindPlayerResponse",
+      "59": "ChatMessage",
+      "60": "ChatFwdMessage",
+      "61": "GetBuddyList",
+      "62": "GetBuddyListResponse",
+      "63": "AddToBuddyList",
+      "64": "AddToBuddyListResponse",
+      "65": "RemoveFromBuddyList",
+      "66": "RemoveFromBuddyListResponse",
+      "67": "AddToBuddyListConfirmationRequest0",
+      "68": "AddToBuddyListConfirmationResponse",
+      "69": "AddToBuddyListFwdConfirmationRequest0",
+      "70": "AddToBuddyListFwdConfirmationResponse0",
+      "71": "Policy",
+      "72": "PolicyResponse",
+      "73": "UpdateUserState",
+      "74": "ErrorMessage",
+      "75": "GetAnnouncements",
+      "76": "GetAllAnnouncements",
+      "77": "GetAnnouncementsResponse",
+      "78": "SetGameListFilter0",
+      "79": "SetGameListFilterResponse0",
+      "80": "ClearGameListFilter0",
+      "81": "ClearGameListFilterResponse",
+      "82": "GetGameListFilter",
+      "83": "GetGameListFilterResponse0",
+      "84": "CreateClan",
+      "85": "CreateClanResponse",
+      "86": "DisbandClan",
+      "87": "DisbandClanResponse",
+      "88": "GetClanByID",
+      "89": "GetClanByIDResponse",
+      "90": "GetClanByName",
+      "91": "GetClanByNameResponse",
+      "92": "TransferClanLeadership",
+      "93": "TransferClanLeadershipResponse",
+      "94": "AddPlayerToClan",
+      "95": "AddPlayerToClanResponse",
+      "96": "RemovePlayerFromClan",
+      "97": "RemovePlayerFromClanResponse",
+      "98": "TicketLogin",
+      "99": "TicketLoginResponse",
+      "100": "GetUniverse",
+      "101": "GetUniverseResponse",
+      "102": "RespondToClanInvitation",
+      "103": "RespondToClanInvitationResponse",
+      "104": "RevokeClanInvitation",
+      "105": "RevokeClanInvitationResponse",
+      "106": "RequestClanTeamChallenge",
+      "107": "RequestClanTeamChallengeResponse",
+      "108": "GetMyClanMessages",
+      "109": "GetMyClanMessagesResponse",
+      "110": "SendClanMessage",
+      "111": "SendClanMessageResponse",
+      "112": "ModifyClanMessage",
+      "113": "ModifyClanMessageResponse",
+      "114": "DeleteClanMessage",
+      "115": "DeleteClanMessageResponse",
+      "116": "RespondToClanTeamChallenge",
+      "117": "RespondToClanTeamChallengeResponse",
+      "118": "RevokeClanTeamChallenge",
+      "119": "RevokeClanTeamChallengeResponse",
+      "120": "GetClanTeamChallengeHistory",
+      "121": "GetClanTeamChallengeHistoryResponse",
+      "122": "GetClanInvitationsSent",
+      "123": "GetClanInvitationsSentResponse",
+      "124": "GetMyClans",
+      "125": "GetMyClansResponse",
+      "126": "GetAllClanMessages",
+      "127": "GetAllClanMessagesResponse",
+      "128": "ConfirmClanTeamChallenge",
+      "129": "ConfirmClanTeamChallengeResponse",
+      "130": "GetClanTeamChallenges",
+      "131": "GetClanTeamChallengesResponse",
+      "132": "UpdateClanStats",
+      "133": "UpdateClanStatsResponse",
+      "134": "VersionServer",
+      "135": "VersionServerResponse",
+      "136": "GetWorldSecurityLevel",
+      "137": "GetWorldSecurityLevelResponse",
+      "138": "BanPlayer",
+      "139": "BanPlayerResponse",
+      "140": "GetLocations",
+      "141": "GetLocationsResponse",
+      "142": "PickLocation",
+      "143": "PickLocationResponse",
+      "144": "GetClanMemberList",
+      "145": "GetClanMemberListResponse",
+      "146": "LadderPosition",
+      "147": "LadderPositionResponse",
+      "148": "LadderList",
+      "149": "LadderListResponse",
+      "150": "ChatToggle",
+      "151": "ChatToggleResponse",
+      "152": "TextFilter",
+      "153": "TextFilterResponse",
+      "154": "ServerReassignGameMediusWorldID",
+      "155": "GetTotalGames",
+      "156": "GetTotalGamesResponse",
+      "157": "GetTotalChannels",
+      "158": "GetTotalChannelsResponse",
+      "159": "GetLobbyPlayerNames",
+      "160": "GetLobbyPlayerNamesResponse",
+      "161": "GetTotalUsers",
+      "162": "GetTotalUsersResponse",
+      "163": "SetLocalizationParams",
+      "164": "SetLocalizationParamsResponse",
+      "165": "FileCreate",
+      "166": "FileCreateResponse",
+      "167": "FileUpload",
+      "168": "FileUploadResponse",
+      "169": "FileUploadServerReq",
+      "170": "FileClose",
+      "171": "FileCloseResponse",
+      "172": "FileDownload",
+      "173": "FileDownloadResponse",
+      "174": "FileDownloadStream",
+      "175": "FileDownloadStreamResponse",
+      "176": "FileDelete",
+      "177": "FileDeleteResponse",
+      "178": "FileListFiles",
+      "179": "FileListFilesResponse",
+      "180": "FileUpdateAttributes",
+      "181": "FileUpdateAttributesResponse",
+      "182": "FileGetAttributes",
+      "183": "FileGetAttributesResponse",
+      "184": "FileUpdateMetaData",
+      "185": "FileUpdateMetaDataResponse",
+      "186": "FileGetMetaData",
+      "187": "FileGetMetaDataResponse",
+      "188": "FileSearchByMetaData",
+      "189": "FileSearchByMetaDataResponse",
+      "190": "FileCancelOperation",
+      "191": "FileCancelOperationResponse",
+      "192": "GetIgnoreList",
+      "193": "GetIgnoreListResponse",
+      "194": "AddToIgnoreList",
+      "195": "AddToIgnoreListResponse",
+      "196": "RemoveFromIgnoreList",
+      "197": "RemoveFromIgnoreListResponse",
+      "198": "SetMessageAsRead",
+      "199": "SetMessageAsReadResponse",
+      "200": "GetUniverseInformation",
+      "201": "UniverseNewsResponse",
+      "202": "UniverseStatusListResponse",
+      "203": "MachineSignaturePost",
+      "204": "LadderPositionFast",
+      "205": "LadderPositionFastResponse",
+      "206": "UpdateLadderStats",
+      "207": "UpdateLadderStatsResponse",
+      "208": "GetLadderStats",
+      "209": "GetLadderStatsResponse",
+      "210": "ClanLadderList",
+      "211": "ClanLadderListResponse",
+      "212": "ClanLadderPosition",
+      "213": "ClanLadderPositionResponse",
+      "214": "GetBuddyList_ExtraInfo",
+      "215": "GetBuddyList_ExtraInfoResponse",
+      "216": "GetTotalRankings",
+      "217": "GetTotalRankingsResponse",
+      "218": "GetClanMemberList_ExtraInfo",
+      "219": "GetClanMemberList_ExtraInfoResponse",
+      "220": "GetLobbyPlayerNames_ExtraInfo",
+      "221": "GetLobbyPlayerNames_ExtraInfoResponse",
+      "222": "BillingLogin",
+      "223": "BillingLoginResponse",
+      "224": "BillingListRequest",
+      "225": "BillingListResponse",
+      "226": "BillingDetailRequest",
+      "227": "BillingDetailResponse",
+      "228": "PurchaseProductRequest",
+      "229": "PurchaseProductResponse",
+      "230": "BillingInfo",
+      "231": "BillingInfoResponse",
+      "232": "BillingTunnelRequest",
+      "233": "BillingTunnelResponse",
+      "234": "GameList_ExtraInfo0",
+      "235": "GameList_ExtraInfoResponse0",
+      "236": "ChannelList_ExtraInfo0",
+      "237": "ChannelList_ExtraInfoResponse",
+      "238": "InvitePlayerToClan_ByName",
+      "239": "LadderList_ExtraInfo0",
+      "240": "LadderList_ExtraInfoResponse",
+      "241": "LadderPosition_ExtraInfo",
+      "242": "LadderPosition_ExtraInfoResponse",
+      "243": "JoinGame",
+      "244": "CreateGame1",
+      "245": "UtilAddLobbyWorld",
+      "246": "UtilAddLobbyWorldResponse",
+      "247": "UtilAddGameWorld",
+      "248": "UtilAddGameWorldResponse",
+      "249": "UtilUpdateLobbyWorld",
+      "250": "UtilUpdateLobbyWorldResponse",
+      "251": "UtilUpdateGameWorld",
+      "252": "UtilUpdateGameWorldResponse"
+    },
+    "lobbyExt": {
+      "0": "CreateChannel1",
+      "1": "UtilGetServerVersion",
+      "2": "UtilGetServerVersionResponse",
+      "3": "GetUniverse_ExtraInfo",
+      "4": "UniverseStatusList_ExtraInfoResponse",
+      "5": "AddToBuddyListConfirmation",
+      "6": "AddToBuddyListFwdConfirmation",
+      "7": "AddToBuddyListFwdConfirmationResponse",
+      "8": "GetBuddyInvitations",
+      "9": "GetBuddyInvitationsResponse",
+      "10": "DnasSignaturePost",
+      "11": "UpdateLadderStatsWide",
+      "12": "UpdateLadderStatsWideResponse",
+      "13": "GetLadderStatsWide",
+      "14": "GetLadderStatsWideResponse",
+      "15": "LadderList_ExtraInfo",
+      "16": "UtilEventMsgHandler",
+      "17": "UniverseVariableInformationResponse",
+      "18": "SetLobbyWorldFilter",
+      "19": "SetLobbyWorldFilterResponse",
+      "20": "CreateChannel",
+      "21": "ChannelList_ExtraInfo1",
+      "22": "BinaryMessage",
+      "23": "BinaryFwdMessage",
+      "24": "PostDebugInfo",
+      "25": "PostDebugInfoResponse",
+      "26": "UpdateClanLadderStatsWide_Delta",
+      "27": "UpdateClanLadderStatsWide_DeltaResponse",
+      "28": "GetLadderStatsWide_wIDArray",
+      "29": "GetLadderStatsWide_wIDArray_Response",
+      "30": "UniverseVariableSvoURLResponse",
+      "31": "ChannelList_ExtraInfo",
+      "35": "GenericChatMessage",
+      "36": "GenericChatFwdMessage",
+      "37": "GenericChatSetFilterRequest",
+      "38": "GenericChatSetFilterResponse",
+      "39": "ExtendedSessionBeginRequest",
+      "40": "TokenRequest",
+      "42": "GetServerTimeRequest",
+      "43": "GetServerTimeResponse",
+      "44": "VoteToBanPlayerRequest",
+      "45": "SetAutoChatHistoryRequest",
+      "46": "SetAutoChatHistoryResponse",
+      "47": "CreateGame",
+      "48": "WorldReport",
+      "49": "ClearGameListFilter",
+      "50": "GetGameListFilterResponse",
+      "51": "SetGameListFilter",
+      "52": "SetGameListFilterResponse",
+      "53": "GameInfo",
+      "54": "GameInfoResponse",
+      "55": "GameList_ExtraInfo",
+      "56": "GameList_ExtraInfoResponse",
+      "57": "AccountUpdateStats_OpenAccess",
+      "58": "AccountUpdateStats_OpenAccessResponse",
+      "59": "AddPlayerToClan_ByClanOfficer",
+      "60": "AddPlayerToClan_ByClanOfficerResponse",
+      "88": "TicketLogin",
+      "89": "TicketLoginResponse",
+      "115": "GenericChatMessage1",
+      "116": "GenericChatFwdMessage1",
+      "117": "MediusTextFilter1",
+      "118": "MediusTextFilterResponse1",
+      "123": "SetLocalizationParams1",
+      "134": "SetLobbyWorldFilter1",
+      "135": "SetLobbyWorldFilterResponse1",
+      "139": "SessionBegin1"
+    },
+    "dme": {
+      "0": "ServerReport",
+      "1": "ServerAuthenticationRequest",
+      "2": "ServerAuthenticationResponse",
+      "3": "ServerSessionBeginRequest",
+      "4": "ServerSessionBeginResponse",
+      "5": "ServerSessionEndRequest",
+      "6": "ServerSessionEndResponse",
+      "7": "ServerCreateGameRequest",
+      "8": "ServerCreateGameResponse",
+      "9": "ServerJoinGameRequest",
+      "10": "ServerJoinGameResponse",
+      "11": "ServerEndGameRequest",
+      "12": "ServerEndGameResponse",
+      "13": "ServerWorldStatusRequest",
+      "14": "ServerWorldStatusResponse",
+      "16": "ServerCreateGameOnMeResponse",
+      "17": "ServerEndGameOnMeRequest",
+      "18": "ServerEndGameOnMeResponse",
+      "20": "ServerMoveGameWorldOnMeRequest",
+      "21": "ServerMoveGameWorldOnMeResponse",
+      "22": "ServerSetAttributesRequest",
+      "23": "ServerSetAttributesResponse",
+      "24": "ServerCreateGameWithAttributesRequest",
+      "25": "ServerCreateGameWithAttributesResponse",
+      "26": "ServerConnectGamesRequest",
+      "27": "ServerConnectGamesResponse",
+      "28": "ServerConnectNotification",
+      "30": "ServerDisconnectPlayerRequest",
+      "31": "ServerCreateGameOnMeRequest",
+      "32": "ServerWorldReportOnMe"
+    },
+    "dmeApp": {
+      "0": "ServerVersion",
+      "1": "Ping",
+      "3": "ObjectUpdate",
+      "4": "ObjectCreate",
+      "5": "EndOfBatch",
+      "10": "ObjectDestroy"
+    },
+    "enums": {
+      "ApplicationIds": {
+        "10411": "Syphon Filter: The Omega Strain",
+        "10683": "Ratchet and Clank 3 (PAL)",
+        "10684": "Ratchet and Clank: Up Your Arsenal",
+        "10782": "Gran Turismo 4 (Beta)",
+        "10994": "Jak X: Combat Racing (NTSC-U)",
+        "11184": "Ratchet: Deadlocked",
+        "11204": "Jak X: Combat Racing (PAL)",
+        "20032": "Socom US Navy Seals",
+        "20034": "Socom 2 US Navy Seals",
+        "20624": "Socom US Navy Seals Combined Assault"
+      },
+      "CheatQueryType": {
+        "0": "DME_SERVER_CHEAT_QUERY_RAW_MEMORY",
+        "1": "DME_SERVER_CHEAT_QUERY_SHA1_HASH",
+        "2": "DME_SERVER_CHEAT_QUERY_MD5_HASH",
+        "3": "DME_SERVER_CHEAT_QUERY_ACTIVE_THREAD_CNT",
+        "4": "DME_SERVER_CHEAT_QUERY_REMENANT_THREAD_CNT",
+        "5": "DME_SERVER_CHEAT_QUERY_SALTY_SHA1_HASH",
+        "6": "DME_SERVER_CHEAT_QUERY_SALTY_MD5_HASH",
+        "8": "DME_SERVER_CHEAT_QUERY_4BYTE_POKE_ADDRESS",
+        "9": "DME_SERVER_CHEAT_QUERY_NO_OP_FUNC_ADDRESS",
+        "10": "DME_SERVER_CHEAT_QUERY_INTERRUPT_CNT",
+        "11": "DME_SERVER_CHEAT_QUERY_THREAD_INFO",
+        "12": "DME_SERVER_CHEAT_QUERY_STRING_EXISTS",
+        "13": "DME_SERVER_CHEAT_QUERY_IOP_RAW_MEMORY",
+        "14": "DME_SERVER_CHEAT_QUERY_IOP_SHA1_HASH",
+        "15": "DME_SERVER_CHEAT_QUERY_IOP_MD5_HASH",
+        "16": "DME_SERVER_CHEAT_QUERY_IOP_SALTY_SHA1_HASH",
+        "17": "DME_SERVER_CHEAT_QUERY_IOP_SALTY_MD5_HASH",
+        "18": "DME_SERVER_CHEAT_QUERY_IOP_MOD_RAW",
+        "19": "DME_SERVER_CHEAT_QUERY_IOP_MOD_SHA1",
+        "20": "DME_SERVER_CHEAT_QUERY_IOP_MOD_MD5",
+        "21": "DME_SERVER_CHEAT_QUERY_IOP_MOD_SALTY_SHA1",
+        "22": "DME_SERVER_CHEAT_QUERY_IOP_MOD_SALTY_MD5",
+        "23": "DME_SERVER_CHEAT_QUERY_IOP_MOD_CNT",
+        "24": "DME_SERVER_CHEAT_QUERY_IOP_MOD_TEXT_ADDR",
+        "25": "DME_SERVER_CHEAT_QUERY_IOP_MOD_TEXT_SIZE",
+        "26": "DME_SERVER_CHEAT_QUERY_IOP_THREAD_CNT",
+        "27": "DME_SERVER_CHEAT_QUERY_IOP_MEM_FREE",
+        "28": "DME_SERVER_CHEAT_QUERY_IOP_MEM_USED"
+      },
+      "MGCL_ERROR_CODE": {
+        "0": "MGCL_SUCCESS",
+        "4294967277": "MGCL_NUM_GAME_WORLDS_PER_LOBBY_WORLD_EXCEEDED",
+        "4294967278": "MGCL_CALL_MGCL_CLOSE_BEFORE_REINITIALIZING",
+        "4294967279": "MGCL_DME_ERROR",
+        "4294967280": "MGCL_WORLDID_INUSE",
+        "4294967281": "MGCL_GAME_NAME_EXISTS",
+        "4294967282": "MGCL_NATRESOLVE_FAILED",
+        "4294967283": "MGCL_INVALID_ARG",
+        "4294967284": "MGCL_UNSUCCESSFUL",
+        "4294967285": "MGCL_SESSIONEND_FAILED",
+        "4294967286": "MGCL_SESSIONBEGIN_FAILED",
+        "4294967287": "MGCL_AUTHENTICATION_FAILED",
+        "4294967288": "MGCL_NETWORK_ERROR",
+        "4294967289": "MGCL_SHUTDOWN_ERROR",
+        "4294967290": "MGCL_INITIALIZATION_FAILED",
+        "4294967291": "MGCL_SEND_FAILED",
+        "4294967292": "MGCL_NOT_CONNECTED",
+        "4294967293": "MGCL_DISCONNECT_FAILED",
+        "4294967294": "MGCL_CONNECTION_FAILED",
+        "4294967295": "MGCL_CONNECTION_ERROR"
+      },
+      "MGCL_EVENT_TYPE": {
+        "0": "MGCL_EVENT_CLIENT_CONNECT",
+        "1": "MGCL_EVENT_CLIENT_DISCONNECT"
+      },
+      "MediusAccountType": {
+        "0": "MediusChildAccount",
+        "1": "MediusMasterAccount"
+      },
+      "MediusBinaryMessageType": {
+        "0": "BroadcastBinaryMsg",
+        "1": "TargetBinaryMsg",
+        "2": "BroadcastBinaryMsgAcrossEntireUniverse"
+      },
+      "MediusCallbackStatus": {
+        "0": "MediusSuccess",
+        "1": "MediusNoResult",
+        "2": "MediusRequestAccepted",
+        "3": "MediusWorldCreatedSizeReduced",
+        "4": "MediusPass",
+        "4294966296": "MediusBeginSessionFailed",
+        "4294966297": "MediusAccountAlreadyExists",
+        "4294966298": "MediusAccountNotFound",
+        "4294966299": "MediusAccountLoggedIn",
+        "4294966300": "MediusEndSessionFailed",
+        "4294966301": "MediusLoginFailed",
+        "4294966302": "MediusRegistrationFailed",
+        "4294966303": "MediusIncorrectLoginStep",
+        "4294966304": "MediusAlreadyLeaderOfClan",
+        "4294966305": "MediusWMError",
+        "4294966306": "MediusNotClanLeader",
+        "4294966307": "MediusPlayerNotPrivileged",
+        "4294966308": "MediusDBError",
+        "4294966309": "MediusDMEError",
+        "4294966310": "MediusExceedsMaxWorlds",
+        "4294966311": "MediusRequestDenied",
+        "4294966312": "MediusSetGameListFilterFailed",
+        "4294966313": "MediusClearGameListFilterFailed",
+        "4294966314": "MediusGetGameListFilterFailed",
+        "4294966315": "MediusNumFiltersAtMax",
+        "4294966316": "MediusFilterNotFound",
+        "4294966317": "MediusInvalidRequestMsg",
+        "4294966318": "MediusInvalidPassword",
+        "4294966319": "MediusGameNotFound",
+        "4294966320": "MediusChannelNotFound",
+        "4294966321": "MediusGameNameExists",
+        "4294966322": "MediusChannelNameExists",
+        "4294966323": "MediusGameNameNotFound",
+        "4294966324": "MediusPlayerBanned",
+        "4294966325": "MediusClanNotFound",
+        "4294966326": "MediusClanNameInUse",
+        "4294966327": "MediusSessionKeyInvalid",
+        "4294966328": "MediusTextStringInvalid",
+        "4294966329": "MediusFilterFailed",
+        "4294966330": "MediusFail",
+        "4294966331": "MediusFileInternalAccessError",
+        "4294966332": "MediusFileNoPermissions",
+        "4294966333": "MediusFileDoesNotExist",
+        "4294966334": "MediusFileAlreadyExists",
+        "4294966335": "MediusFileInvalidFilename",
+        "4294966336": "MediusFileQuotaExceeded",
+        "4294966337": "MediusCacheFailure",
+        "4294966338": "MediusDataAlreadyExists",
+        "4294966339": "MediusDataDoesNotExist",
+        "4294966340": "MediusMaxExceeded",
+        "4294966341": "MediusKeyError",
+        "4294966342": "MediusIncompatibleAppID",
+        "4294966343": "MediusAccountBanned",
+        "4294966344": "MediusMachineBanned",
+        "4294966345": "MediusLeaderCannotLeaveClan",
+        "4294966346": "MediusFeatureNotEnabled",
+        "4294966347": "MediusDNASSignatureLoggedIn",
+        "4294966348": "MediusWorldIsFull",
+        "4294966349": "MediusNotClanMember",
+        "4294966350": "MediusServerBusy",
+        "4294966351": "MediusNumGameWorldsPerLobbyWorldExceeded",
+        "4294966352": "MediusAccountNotUCCompliant",
+        "4294966353": "MediusPasswordNotUCCompliant",
+        "4294966354": "MediusGatewayError",
+        "4294966355": "MediusTransactionCanceled",
+        "4294966356": "MediusSessionFail",
+        "4294966357": "MediusTokenAlreadyTaken",
+        "4294966358": "MediusTokenDoesNotExist",
+        "4294966359": "MediusSubscriptionAborted",
+        "4294966360": "MediusSubscriptionInvalid",
+        "4294966361": "MediusNotAMember"
+      },
+      "MediusChatMessageType": {
+        "0": "Broadcast",
+        "1": "Whisper",
+        "2": "BroadcastAcrossEntireUniverse",
+        "3": "MediusClanChatType",
+        "4": "MediusBuddyChatType"
+      },
+      "MediusClanStatus": {
+        "0": "ClanActive",
+        "4294967295": "ClanDisbanded"
+      },
+      "MediusConnectionType": {
+        "0": "Modem",
+        "1": "Ethernet",
+        "2": "Wireless"
+      },
+      "MediusDnasCategory": {
+        "0": "DnasConsoleID",
+        "1": "DnasTitleID",
+        "2": "DnasDiskID"
+      },
+      "MediusGameHostType": {
+        "0": "MediusGameHostClientServer",
+        "1": "MediusGameHostIntegratedServer",
+        "2": "MediusGameHostPeerToPeer",
+        "3": "MediusGameHostLANPlay",
+        "4": "MediusGameHostClientServerAuxUDP"
+      },
+      "MediusGameListFilterField": {
+        "1": "MEDIUS_FILTER_PLAYER_COUNT",
+        "2": "MEDIUS_FILTER_MIN_PLAYERS",
+        "3": "MEDIUS_FILTER_MAX_PLAYERS",
+        "4": "MEDIUS_FILTER_GAME_LEVEL",
+        "5": "MEDIUS_FILTER_PLAYER_SKILL_LEVEL",
+        "6": "MEDIUS_FILTER_RULES_SET",
+        "7": "MEDIUS_FILTER_GENERIC_FIELD_1",
+        "8": "MEDIUS_FILTER_GENERIC_FIELD_2",
+        "9": "MEDIUS_FILTER_GENERIC_FIELD_3",
+        "10": "MEDIUS_FILTER_LOBBY_WORLDID",
+        "11": "MEDIUS_FILTER_GENERIC_FIELD_4",
+        "12": "MEDIUS_FILTER_GENERIC_FIELD_5",
+        "13": "MEDIUS_FILTER_GENERIC_FIELD_6",
+        "14": "MEDIUS_FILTER_GENERIC_FIELD_7",
+        "15": "MEDIUS_FILTER_GENERIC_FIELD_8"
+      },
+      "MediusJoinType": {
+        "0": "MediusJoinAsPlayer",
+        "1": "MediusJoinAsSpectator",
+        "2": "MediusJoinAsMassSpectator"
+      },
+      "MediusLanguageType": {
+        "0": "MediusLanguage_NoUpdate",
+        "1": "MediusLanguage_USEnglish",
+        "2": "MediusLanguage_UKEnglish",
+        "3": "MediusLanguage_Japanese",
+        "4": "MediusLanguage_Korean",
+        "5": "MediusLanguage_Italian",
+        "6": "MediusLanguage_Spanish",
+        "7": "MediusLanguage_German",
+        "8": "MediusLanguage_French",
+        "9": "MediusLanguage_Dutch",
+        "10": "MediusLanguage_Portuguese",
+        "11": "MediusLanguage_Chinese",
+        "12": "MediusLanguage_Taiwanese",
+        "13": "MediusLanguage_Finnish",
+        "14": "MediusLanguage_Norwegian"
+      },
+      "MediusPolicyType": {
+        "0": "Usage",
+        "1": "Privacy"
+      },
+      "MediusTimeZone": {
+        "0": "GMT",
+        "1": "UTC",
+        "2": "WET",
+        "100": "BST",
+        "101": "IRISHST",
+        "102": "WEST",
+        "103": "CET",
+        "200": "CEST",
+        "201": "SWEDISHST",
+        "202": "FST",
+        "203": "CAT",
+        "204": "SAST",
+        "205": "EET",
+        "206": "ISRAELST",
+        "300": "EEST",
+        "301": "BT",
+        "302": "MSK",
+        "350": "IRANST",
+        "400": "MSD",
+        "550": "INDIANST",
+        "750": "JT",
+        "800": "HKT",
+        "801": "CCT",
+        "802": "AWST",
+        "850": "MT",
+        "900": "KST",
+        "901": "JST",
+        "950": "ACST",
+        "1000": "AEST",
+        "1001": "GST",
+        "1050": "ACDT",
+        "1100": "AEDT",
+        "1101": "SST",
+        "1200": "NZST",
+        "1201": "IDLE",
+        "1300": "NZDT",
+        "4294966096": "IDLW",
+        "4294966296": "HST",
+        "4294966396": "AKST",
+        "4294966495": "PST",
+        "4294966496": "AKDT",
+        "4294966595": "MST",
+        "4294966596": "PDT",
+        "4294966695": "CST",
+        "4294966696": "MDT",
+        "4294966795": "EST",
+        "4294966796": "CDT",
+        "4294966895": "AST",
+        "4294966896": "EDT",
+        "4294966946": "NST",
+        "4294966996": "ADT",
+        "4294967046": "NDT",
+        "4294967196": "WAT"
+      },
+      "MediusTokenActionType": {
+        "0": "MediusInvalidTokenAction",
+        "1": "MediusAddToken",
+        "2": "MediusUpdateToken",
+        "3": "MediusRemoveToken"
+      },
+      "MediusTokenCategoryType": {
+        "0": "MediusInvalidToken",
+        "1": "MediusGenericToken1",
+        "2": "MediusGenericToken2",
+        "3": "MediusGenericToken3",
+        "4": "MediusAccountToken",
+        "5": "MediusClanToken"
+      },
+      "MediusUniverseVariableInformationInfoFilter": {
+        "1": "INFO_UNIVERSES",
+        "2": "INFO_NEWS",
+        "4": "INFO_ID",
+        "8": "INFO_NAME",
+        "16": "INFO_DNS",
+        "32": "INFO_DESCRIPTION",
+        "64": "INFO_STATUS",
+        "128": "INFO_BILLING",
+        "256": "INFO_EXTRAINFO",
+        "512": "INFO_SVO_URL"
+      },
+      "MediusUserAction": {
+        "0": "KeepAlive",
+        "1": "JoinedChatWorld",
+        "2": "LeftGameWorld"
+      },
+      "MediusWorldAttributesType": {
+        "0": "GAME_WORLD_NONE",
+        "1": "GAME_WORLD_ALLOW_REBROADCAST",
+        "2": "GAME_WORLD_ALLOW_SPECTATOR",
+        "4": "GAME_WORLD_INTERNAL"
+      },
+      "MediusWorldSecurityLevelType": {
+        "0": "WORLD_SECURITY_NONE",
+        "1": "WORLD_SECURITY_PLAYER_PASSWORD",
+        "2": "WORLD_SECURITY_MODERATOR"
+      },
+      "MediusWorldStatus": {
+        "0": "WorldInactive",
+        "1": "WorldStaging",
+        "2": "WorldActive",
+        "3": "WorldClosed",
+        "4": "WorldPendingCreation",
+        "5": "WorldPendingConnectToGame"
+      },
+      "RT_RECV_FLAG": {
+        "1": "RECV_SINGLE",
+        "2": "RECV_LIST",
+        "4": "RECV_BROADCAST",
+        "8": "RECV_NOTIFICATION"
+      }
+    },
+    "mediusSchemas": {
+      "768": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "App Id",
+          "type": "uint",
+          "length": 4,
+          "enum": "ApplicationIds"
+        },
+        {
+          "name": "Server Key",
+          "type": "bytes",
+          "length": 17,
+          "optional": true
+        }
+      ],
+      "769": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Connection Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusConnectionType"
+        }
+      ],
+      "1024": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Confirmation",
+          "type": "uint",
+          "length": 4,
+          "enum": "MGCL_ERROR_CODE"
+        }
+      ],
+      "1025": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Callback Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        }
+      ],
+      "1792": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Game World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "World Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusWorldStatus"
+        },
+        {
+          "name": "Max Clients",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "1793": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Account Name",
+          "type": "asciiz",
+          "length": 32
+        },
+        {
+          "name": "Password",
+          "type": "asciiz",
+          "length": 32
+        }
+      ],
+      "2048": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Confirmation",
+          "type": "uint",
+          "length": 4,
+          "enum": "MGCL_ERROR_CODE"
+        },
+        {
+          "name": "Game World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "World Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusWorldStatus"
+        }
+      ],
+      "2049": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Callback Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Account Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "2564": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "DNAS Category",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusDnasCategory"
+        },
+        {
+          "name": "DNAS Sig",
+          "type": "bytes",
+          "length": 32
+        }
+      ],
+      "2816": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Game World Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "3072": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Confirmation",
+          "type": "uint",
+          "length": 4,
+          "enum": "MGCL_ERROR_CODE"
+        }
+      ],
+      "3328": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Game World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "World Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusWorldStatus"
+        }
+      ],
+      "4353": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Account Stats",
+          "type": "bytes",
+          "length": 256
+        }
+      ],
+      "4609": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Callback Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        }
+      ],
+      "5636": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Target Account Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Message Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusBinaryMessageType"
+        },
+        {
+          "name": "Message Size",
+          "type": "uint",
+          "length": 2
+        },
+        {
+          "name": "Padding2",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Message",
+          "type": "bytes",
+          "length": 256,
+          "optional": true
+        }
+      ],
+      "5892": [
+        {
+          "name": "Origin Account Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Message Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusBinaryMessageType"
+        },
+        {
+          "name": "Message Size",
+          "type": "uint",
+          "length": 2
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Message",
+          "type": "bytes",
+          "length": 256,
+          "optional": true
+        }
+      ],
+      "6401": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Language Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusLanguageType"
+        }
+      ],
+      "6657": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Callback Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Account Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Account Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusAccountType"
+        },
+        {
+          "name": "World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Access Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        }
+      ],
+      "6913": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        }
+      ],
+      "7168": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Game World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Player Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Account Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Connect Event Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MGCL_EVENT_TYPE"
+        }
+      ],
+      "7169": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Callback Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "IP Address",
+          "type": "asciiz",
+          "length": 16
+        }
+      ],
+      "7425": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Application Id",
+          "type": "uint",
+          "length": 4,
+          "enum": "ApplicationIds"
+        },
+        {
+          "name": "Min Players",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Max Players",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Game Level",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Player Skill Lvl",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Rules Set",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Generic Field 1",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Generic Field 2",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Generic Field 3",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Game Host Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusGameHostType"
+        },
+        {
+          "name": "World Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusWorldStatus",
+          "optional": true
+        }
+      ],
+      "7681": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Status Code",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Media World Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "8449": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Lobby Channel Name",
+          "type": "asciiz",
+          "length": 32
+        },
+        {
+          "name": "Min Players",
+          "type": "uint",
+          "length": 4,
+          "optional": true
+        },
+        {
+          "name": "Max Players",
+          "type": "uint",
+          "length": 4,
+          "optional": true
+        },
+        {
+          "name": "Genfield Lvl",
+          "type": "uint",
+          "length": 4,
+          "optional": true
+        }
+      ],
+      "8705": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Status Code",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Media World Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "8961": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Media World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Game Password",
+          "type": "asciiz",
+          "length": 32,
+          "optional": true
+        },
+        {
+          "name": "Join Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusJoinType",
+          "optional": true
+        }
+      ],
+      "8964": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Message Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusChatMessageType"
+        },
+        {
+          "name": "Target Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Message",
+          "type": "asciiz",
+          "length": 512,
+          "optional": true
+        }
+      ],
+      "9217": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Status Code",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "DME World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "DME Server IP",
+          "type": "asciiz",
+          "length": 16
+        },
+        {
+          "name": "DME Server Port",
+          "type": "uint",
+          "length": 2
+        },
+        {
+          "name": "Padding2",
+          "type": "bytes",
+          "length": 2
+        }
+      ],
+      "9473": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Media World Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "9729": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Status Code",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Media World Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "9988": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Connection Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusConnectionType"
+        },
+        {
+          "name": "Client Version",
+          "type": "asciiz",
+          "length": 64,
+          "optional": true
+        },
+        {
+          "name": "Locale",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusLanguageType",
+          "optional": true
+        }
+      ],
+      "10244": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Token Action",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusTokenActionType"
+        },
+        {
+          "name": "Token Category",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusTokenCategoryType"
+        },
+        {
+          "name": "Token Value",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "10756": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Time Zone",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusTimeZone",
+          "optional": true
+        }
+      ],
+      "11012": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Status Code",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Time Zone",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusTimeZone"
+        },
+        {
+          "name": "Local Time",
+          "type": "bytes",
+          "length": 16,
+          "optional": true
+        }
+      ],
+      "12036": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Application Id",
+          "type": "uint",
+          "length": 4,
+          "enum": "ApplicationIds"
+        },
+        {
+          "name": "Min Players",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Max Players",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Game Level",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Player Skill Lvl",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Rules Set",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Generic Field 1",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Generic Field 2",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Generic Field 3",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Game Host Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusGameHostType"
+        },
+        {
+          "name": "Attributes",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusWorldAttributesType",
+          "optional": true
+        },
+        {
+          "name": "Security Level",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusWorldSecurityLevelType",
+          "optional": true
+        }
+      ],
+      "12292": [
+        {
+          "name": "Media World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "World Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusWorldStatus"
+        },
+        {
+          "name": "Total Players",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Game Level",
+          "type": "uint",
+          "length": 4,
+          "optional": true
+        }
+      ],
+      "13569": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Media World Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "13825": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Status Code",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Lobby Name",
+          "type": "asciiz",
+          "length": 32,
+          "optional": true
+        },
+        {
+          "name": "Active Players",
+          "type": "uint",
+          "length": 4,
+          "optional": true
+        },
+        {
+          "name": "Max Players",
+          "type": "uint",
+          "length": 4,
+          "optional": true
+        },
+        {
+          "name": "Game World Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusWorldStatus",
+          "optional": true
+        }
+      ],
+      "15105": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Target Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusChatMessageType"
+        },
+        {
+          "name": "Target Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Chat Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusChatMessageType"
+        },
+        {
+          "name": "Message",
+          "type": "asciiz",
+          "length": 512
+        }
+      ],
+      "18177": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Policy Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusPolicyType"
+        }
+      ],
+      "18433": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Callback Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Policy Message",
+          "type": "asciiz",
+          "length": 256
+        },
+        {
+          "name": "End of Message",
+          "type": "bool",
+          "length": 4
+        }
+      ],
+      "18689": [
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "User Action",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusUserAction"
+        }
+      ],
+      "19969": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Base/Comparison",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Filter Field",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusGameListFilterField"
+        },
+        {
+          "name": "Mask",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Comparison Op",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "20225": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Status Code",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Filter Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "22532": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Account Name",
+          "type": "asciiz",
+          "length": 32
+        },
+        {
+          "name": "Ticket Data",
+          "type": "bytes",
+          "length": 256
+        }
+      ],
+      "22788": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Callback Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Account Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Account Type",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusAccountType"
+        },
+        {
+          "name": "World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Access Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        }
+      ],
+      "31745": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Starting Page",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Page Size",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "32001": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 3
+        },
+        {
+          "name": "Callback Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusCallbackStatus"
+        },
+        {
+          "name": "Clan Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "App Id",
+          "type": "uint",
+          "length": 4,
+          "enum": "ApplicationIds"
+        },
+        {
+          "name": "Clan Name",
+          "type": "asciiz",
+          "length": 32
+        },
+        {
+          "name": "Leader Account Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Leader Account Name",
+          "type": "asciiz",
+          "length": 32
+        },
+        {
+          "name": "Clan Stats",
+          "type": "bytes",
+          "length": 256
+        },
+        {
+          "name": "Clan Status",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusClanStatus"
+        },
+        {
+          "name": "End of Message",
+          "type": "bool",
+          "length": 4
+        }
+      ],
+      "34305": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        }
+      ],
+      "34561": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Version",
+          "type": "asciiz",
+          "length": 56
+        }
+      ],
+      "35841": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        }
+      ],
+      "36353": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Location Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "51201": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Info Filter",
+          "type": "uint",
+          "length": 4,
+          "enum": "MediusUniverseVariableInformationInfoFilter"
+        }
+      ],
+      "51969": [
+        {
+          "name": "Message Id",
+          "type": "bytes",
+          "length": 21
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        },
+        {
+          "name": "Machine Sig",
+          "type": "bytes",
+          "length": 16
+        }
+      ]
+    },
+    "scertSchemas": {
+      "0": [
+        {
+          "name": "World Id",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "App Id",
+          "type": "uint",
+          "length": 4,
+          "enum": "ApplicationIds"
+        },
+        {
+          "name": "RSA Key",
+          "type": "bytes",
+          "length": 64
+        },
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17,
+          "optional": true
+        },
+        {
+          "name": "Access Key",
+          "type": "bytes",
+          "length": 17,
+          "optional": true
+        }
+      ],
+      "7": [
+        {
+          "name": "Client IP",
+          "type": "asciiz",
+          "length": 16
+        },
+        {
+          "name": "World Id",
+          "type": "uint",
+          "length": 4
+        }
+      ],
+      "13": [
+        {
+          "name": "Recv Flags",
+          "type": "uint",
+          "length": 4,
+          "enum": "RT_RECV_FLAG"
+        }
+      ],
+      "18": [
+        {
+          "name": "RSA Key",
+          "type": "bytes",
+          "length": 64
+        }
+      ],
+      "19": [
+        {
+          "name": "Session Key",
+          "type": "bytes",
+          "length": 17
+        }
+      ],
+      "29": [
+        {
+          "name": "Cheat Query Type",
+          "type": "uint",
+          "length": 1,
+          "enum": "CheatQueryType"
+        },
+        {
+          "name": "Sequence",
+          "type": "uint",
+          "length": 1
+        },
+        {
+          "name": "Padding",
+          "type": "bytes",
+          "length": 2
+        },
+        {
+          "name": "Address",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Length",
+          "type": "uint",
+          "length": 4
+        },
+        {
+          "name": "Salt / Extra",
+          "type": "bytes",
+          "length": 64,
+          "optional": true
+        }
+      ],
+      "32": [
+        {
+          "name": "Reason",
+          "type": "uint",
+          "length": 4
+        }
+      ]
+    }
+  }
+}

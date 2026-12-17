@@ -29,7 +29,7 @@ export interface LaunchConfig {
    * Placeholders: ${emulator:<id>}, ${config:<setting>}, ${configFlag:<setting>:<flag>} (a whole argument: the flag
    * when the setting is on), ${settingsFile:<section>[:<setting>]} (a whole argument: a file of that settings
    * section's values, as JSON; with a setting, only while it is on), ${pickFile:<title>}, ${workspaceFolder}, and
-   * ${portFile} (left for the server).
+   * ${portFile} (left for the server). ${onlineServer:...} is the native build's and gives nothing here.
    */
   program: string;
   args: string[];
@@ -392,6 +392,9 @@ export async function resolveConfig(config: LaunchConfig): Promise<LaunchConfig 
   const args: string[] = [];
   const files: Record<string, string> = {};
   for (const a of config.args) {
+    // ${onlineServer:<service>:<flag>[:<setting>]}: the native build's server that Studio runs; the web build runs
+    // none, so nothing (the emulator keeps its own, by the setting).
+    if (/^\$\{onlineServer:[^}]+\}$/.test(a)) { continue; }
     // ${configFlag:<setting>:<flag>}: the flag when the setting is on (a checkbox such as Ps2Emulator: Network), else nothing.
     const flag = /^\$\{configFlag:([\w.-]+):([^}]+)\}$/.exec(a);
     if (flag) { if (getSetting(flag[1])) { args.push(flag[2]); } continue; }
