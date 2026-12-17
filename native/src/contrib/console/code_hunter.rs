@@ -108,7 +108,7 @@ pub fn prompt(h: &Hunt) -> String {
          5. If a constant write fights the game (it keeps resetting it), find the instruction that writes it (ps2_set_watchpoint with write access) and say what a code change there would do.\n\
          6. When you are done, end the scan with ps2_end_scan.\n\
          \n\
-         Answer with: the address and its type, how you proved it, and the cheat as PS2 raw codes in a code block (2aaaaaaa vvvvvvvv for a word, 1aaaaaaa 0000vvvv for a half, 0aaaaaaa 000000vv for a byte; a pointer cheat as 6-type codes), ready to paste into the Cheat Manager. Check the codes compile with ps2_cds_compile first.",
+         Answer with: the address and its type, how you proved it, and the cheat as PS2 raw codes in a code block (2aaaaaaa vvvvvvvv for a word, 1aaaaaaa 0000vvvv for a half, 0aaaaaaa 000000vv for a byte), ready to paste into the Cheat Manager. The emulator's cheat engine has no pointer codes, so when the address moves, give the pointer path as well. Check the codes compile with ps2_cds_compile first.",
         game = if h.game.is_empty() {
             "the game that is running"
         } else {
@@ -213,6 +213,18 @@ impl CodeHunter {
             cx,
         );
     }
+}
+
+/// Whether chats have the emulator's debugger tools: a server for it, not switched off (MCP Servers' In chat).
+fn emulator_tools_in_chat(cx: &App) -> bool {
+    let off = crate::platform::configuration::get(cx, "chat.disabledMcpServers");
+    let off: Vec<&str> = off
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    super::launch::emulator_mcp_servers(cx)
+        .iter()
+        .any(|(name, ..)| !off.contains(&name.as_str()))
 }
 
 impl Focusable for CodeHunter {
@@ -345,6 +357,12 @@ impl Render for CodeHunter {
                                 None,
                             )),
                     )
+                    .when(!emulator_tools_in_chat(cx), |d| {
+                        d.child(note(
+                            "Chats don't have the emulator's debugger tools: set the emulator's path, and keep its server's In chat switch on in MCP Servers. Claude cannot search the game's memory without them.",
+                            Some(0xcca700),
+                        ))
+                    })
                     .child(heading("What Claude is asked"))
                     .child(
                         div()
