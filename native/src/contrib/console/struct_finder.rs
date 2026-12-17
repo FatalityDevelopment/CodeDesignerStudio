@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use super::{
-    cdp::{self, pb},
+    cdp::{self, Cdp, pb},
     hook_wizard::{heading, note, tool},
     hooks,
     structs::{self, Access, Field},
@@ -158,131 +158,24 @@ impl StructFinder {
         let mine = self.runs;
         self.found = Some(Found::Watching(seconds));
         cx.notify();
-        let range = pb::AddressRange {
-            space: "ee-ram".into(),
-            address: u64::from(base & hooks::EE_MASK),
-            length: u64::from(size),
-        };
         cx.spawn(async move |this, cx| {
-            let c = conn.clone();
-            let started = cdp::run(async move {
-                c.trace_client()
-                    .start(pb::StartTraceRequest {
-                        kind: pb::TraceKind::Access as i32,
-                        cpus: vec!["ee".into()],
-                        ranges: vec![range],
-                        limit: MAX_RECORDS,
-                    })
-                    .await
-            })
-            .await;
-            let id = match started {
-                Ok(Ok(r)) => r.into_inner().id,
-                Ok(Err(s)) => return finish(this, cx, mine, Found::Failed(cdp::describe(&s))),
-                Err(e) => return finish(this, cx, mine, Found::Failed(e)),
-            };
-            cx.background_executor()
-                .timer(Duration::from_secs(seconds))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.runs == mine {
-                    this.found = Some(Found::Reading);
-                    cx.notify();
-                }
-            });
-            let mask = hooks::EE_MASK;
-            let result = cdp::run(async move {
-                let mut trace = conn.trace_client();
-                let total = trace
-                    .stop(pb::StopTraceRequest { id: id.clone() })
-                    .await?
-                    .into_inner()
-                    .records;
-                let mut records = Vec::new();
-                if total > 0 {
-                    let mut stream = trace
-                        .records(pb::TraceRecordsRequest {
-                            id,
-                            offset: 0,
-                            limit: total.min(MAX_RECORDS),
-                        })
-                        .await?
-                        .into_inner();
-                    while let Some(r) = stream.next().await {
-                        records.push(r?);
+            let weak = this.clone();
+            let result = trace_fields(cx, conn, base, size, seconds, move |cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.runs == mine {
+                        this.found = Some(Found::Reading);
+                        cx.notify();
                     }
-                }
-                // The instructions that made the accesses, to tell FPU loads and stores.
-                let mut pcs: Vec<u32> = records.iter().map(|r| r.pc as u32).collect();
-                pcs.sort_unstable();
-                pcs.dedup();
-                let mut floats = std::collections::HashSet::new();
-                let mut memory = conn.memory_client();
-                for pc in pcs.iter().take(512) {
-                    let data = memory
-                        .read(pb::ReadMemoryRequest {
-                            range: Some(pb::AddressRange {
-                                space: "ee".into(),
-                                address: u64::from(*pc),
-                                length: 4,
-                            }),
-                            peek: true,
-                        })
-                        .await?
-                        .into_inner()
-                        .data;
-                    if data.len() == 4
-                        && structs::is_float_op(u32::from_le_bytes([
-                            data[0], data[1], data[2], data[3],
-                        ]))
-                    {
-                        floats.insert(*pc);
-                    }
-                }
-                let accesses: Vec<Access> = records
-                    .iter()
-                    .filter_map(|r| {
-                        let a = r.access.as_ref()?;
-                        let address = a.address.as_ref()?.address as u32 & mask;
-                        let value = a.value.as_ref().map(|v| {
-                            if v.bytes.is_empty() {
-                                v.u64.unwrap_or(0)
-                            } else {
-                                let mut b = [0u8; 8];
-                                let n = v.bytes.len().min(8);
-                                b[..n].copy_from_slice(&v.bytes[..n]);
-                                u64::from_le_bytes(b)
-                            }
-                        });
-                        Some(Access {
-                            offset: address.wrapping_sub(base & mask),
-                            length: a.length.max(1),
-                            write: a.write,
-                            pc: r.pc as u32,
-                            value: value.unwrap_or(0),
-                            float: floats.contains(&(r.pc as u32)),
-                        })
-                    })
-                    .filter(|a| a.offset < size)
-                    .collect();
-                Ok::<_, tonic::Status>(tonic::Response::new((total, accesses)))
+                });
             })
             .await;
             let found = match result {
-                Ok(Ok(r)) => {
-                    let (records, accesses) = r.into_inner();
-                    let fields = cx
-                        .background_executor()
-                        .spawn(async move { structs::fields(&accesses) })
-                        .await;
-                    Found::Fields {
-                        base,
-                        size,
-                        records,
-                        fields,
-                    }
-                }
-                Ok(Err(s)) => Found::Failed(cdp::describe(&s)),
+                Ok((records, fields)) => Found::Fields {
+                    base,
+                    size,
+                    records,
+                    fields,
+                },
                 Err(e) => Found::Failed(e),
             };
             finish(this, cx, mine, found);
@@ -301,6 +194,137 @@ impl StructFinder {
                     cx.notify();
                 }
             });
+        }
+    }
+}
+
+/// Watches EE RAM from `base` for `size` bytes for `seconds` while the game runs, and works out the fields its code
+/// reads and writes there: how many accesses were recorded, and the fields. `reading` hears when the watch ends and
+/// the records are read.
+pub async fn trace_fields(
+    cx: &mut gpui_kit::AsyncApp,
+    conn: Cdp,
+    base: u32,
+    size: u32,
+    seconds: u64,
+    reading: impl FnOnce(&mut gpui_kit::AsyncApp),
+) -> Result<(u64, Vec<structs::Field>), String> {
+    let range = pb::AddressRange {
+        space: "ee-ram".into(),
+        address: u64::from(base & hooks::EE_MASK),
+        length: u64::from(size),
+    };
+    {
+        let c = conn.clone();
+        let started = cdp::run(async move {
+            c.trace_client()
+                .start(pb::StartTraceRequest {
+                    kind: pb::TraceKind::Access as i32,
+                    cpus: vec!["ee".into()],
+                    ranges: vec![range],
+                    limit: MAX_RECORDS,
+                })
+                .await
+        })
+        .await;
+        let id = match started {
+            Ok(Ok(r)) => r.into_inner().id,
+            Ok(Err(s)) => return Err(cdp::describe(&s)),
+            Err(e) => return Err(e),
+        };
+        cx.background_executor()
+            .timer(Duration::from_secs(seconds))
+            .await;
+        reading(cx);
+        let mask = hooks::EE_MASK;
+        let result = cdp::run(async move {
+            let mut trace = conn.trace_client();
+            let total = trace
+                .stop(pb::StopTraceRequest { id: id.clone() })
+                .await?
+                .into_inner()
+                .records;
+            let mut records = Vec::new();
+            if total > 0 {
+                let mut stream = trace
+                    .records(pb::TraceRecordsRequest {
+                        id,
+                        offset: 0,
+                        limit: total.min(MAX_RECORDS),
+                    })
+                    .await?
+                    .into_inner();
+                while let Some(r) = stream.next().await {
+                    records.push(r?);
+                }
+            }
+            // The instructions that made the accesses, to tell FPU loads and stores.
+            let mut pcs: Vec<u32> = records.iter().map(|r| r.pc as u32).collect();
+            pcs.sort_unstable();
+            pcs.dedup();
+            let mut floats = std::collections::HashSet::new();
+            let mut memory = conn.memory_client();
+            for pc in pcs.iter().take(512) {
+                let data = memory
+                    .read(pb::ReadMemoryRequest {
+                        range: Some(pb::AddressRange {
+                            space: "ee".into(),
+                            address: u64::from(*pc),
+                            length: 4,
+                        }),
+                        peek: true,
+                    })
+                    .await?
+                    .into_inner()
+                    .data;
+                if data.len() == 4
+                    && structs::is_float_op(u32::from_le_bytes([
+                        data[0], data[1], data[2], data[3],
+                    ]))
+                {
+                    floats.insert(*pc);
+                }
+            }
+            let accesses: Vec<Access> = records
+                .iter()
+                .filter_map(|r| {
+                    let a = r.access.as_ref()?;
+                    let address = a.address.as_ref()?.address as u32 & mask;
+                    let value = a.value.as_ref().map(|v| {
+                        if v.bytes.is_empty() {
+                            v.u64.unwrap_or(0)
+                        } else {
+                            let mut b = [0u8; 8];
+                            let n = v.bytes.len().min(8);
+                            b[..n].copy_from_slice(&v.bytes[..n]);
+                            u64::from_le_bytes(b)
+                        }
+                    });
+                    Some(Access {
+                        offset: address.wrapping_sub(base & mask),
+                        length: a.length.max(1),
+                        write: a.write,
+                        pc: r.pc as u32,
+                        value: value.unwrap_or(0),
+                        float: floats.contains(&(r.pc as u32)),
+                    })
+                })
+                .filter(|a| a.offset < size)
+                .collect();
+            Ok::<_, tonic::Status>(tonic::Response::new((total, accesses)))
+        })
+        .await;
+        match result {
+            Ok(Ok(r)) => {
+                let (records, accesses) = r.into_inner();
+                let fields = cx
+                    .background_executor()
+                    .spawn(async move { structs::fields(&accesses) })
+                    .await;
+                Ok((records, fields))
+            }
+            Ok(Err(s)) => Err(cdp::describe(&s)),
+            Err(e) => Err(e),
         }
     }
 }

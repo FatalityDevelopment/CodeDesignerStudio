@@ -9,6 +9,7 @@ pub mod code;
 mod code_actions;
 mod customizations;
 mod display;
+mod edits;
 mod images;
 mod look;
 mod manager;
@@ -583,6 +584,7 @@ impl ChatView {
         Some(match item {
             ChatItem::User { id, text, queued } => {
                 let pictures = self.pictures(id, cx);
+                let item_id = id.clone();
                 let id = id.clone();
                 div()
                     .flex()
@@ -628,6 +630,63 @@ impl ChatView {
                                                         },
                                                     )),
                                             ),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(!*queued && !text.is_empty(), |d| {
+                        let id = item_id;
+                        let restorable = self.session.read(cx).can_restore(&id);
+                        let (copy, edit) = (text.clone(), text.clone());
+                        let restore_id = id.clone();
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .text_size(px(11.))
+                                .text_color(muted())
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("copy-{id}")))
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(theme::foreground()))
+                                        .child("Copy")
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui_kit::ClipboardItem::new_string(copy.clone()),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("edit-msg-{id}")))
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(theme::foreground()))
+                                        .child("Edit")
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                let text = edit.clone();
+                                                this.input.update(cx, |s, cx| {
+                                                    s.set_value(text, window, cx);
+                                                    s.focus(window, cx);
+                                                });
+                                            },
+                                        )),
+                                )
+                                .when(restorable, |d| {
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("restore-{id}")))
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(theme::foreground()))
+                                            .child("Restore Files to Before This")
+                                            .on_click(cx.listener(
+                                                move |this, _: &ClickEvent, _, cx| {
+                                                    let id = restore_id.clone();
+                                                    this.session
+                                                        .update(cx, |s, cx| s.restore_to(&id, cx));
+                                                },
+                                            )),
                                     )
                                 }),
                         )
@@ -880,8 +939,154 @@ impl ChatView {
                 })
                 .into_any_element(),
             ChatItem::Notice { error, text, .. } => notice(*error, text),
+            ChatItem::Other { value, .. }
+                if value.get("kind").and_then(Value::as_str) == Some("edits") =>
+            {
+                self.render_edits(value, cx)
+            }
             ChatItem::Other { .. } => return None,
         })
+    }
+
+    /// A turn's changed files, each with Keep and Undo, as VS Code's chat edits; and the game state kept before
+    /// the turn changed the game, to load again.
+    fn render_edits(&self, value: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let turn = value.get("turn").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let files: Vec<(String, String, bool)> = value
+            .get("files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                Some((
+                    f.get("path")?.as_str()?.to_owned(),
+                    f.get("status")?.as_str()?.to_owned(),
+                    f.get("created").and_then(Value::as_bool).unwrap_or(false),
+                ))
+            })
+            .collect();
+        let state = value
+            .get("state")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let loaded = value
+            .get("stateLoaded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let pending = files.iter().filter(|f| f.1 == "changed").count();
+        let live = self.session.read(cx).edits.turns.len() > turn;
+        let session = self.session.clone();
+        let header =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(5.))
+                .bg(rgba(0x00000030))
+                .child(div().flex_1().child(match files.len() {
+                    0 => "Claude changed the game".to_owned(),
+                    1 => "1 file changed".to_owned(),
+                    n => format!("{n} files changed"),
+                }))
+                .when(pending > 0 && live, |d| {
+                    let (a, b) = (session.clone(), session.clone());
+                    d.child(button(format!("keep-all-{turn}"), "Keep", true).on_click(
+                        move |_, _, cx| a.update(cx, |s, cx| s.keep_edit(turn, None, cx)),
+                    ))
+                    .child(
+                        button(format!("undo-all-{turn}"), "Undo", false).on_click(
+                            move |_, _, cx| b.update(cx, |s, cx| s.undo_edit(turn, None, cx)),
+                        ),
+                    )
+                });
+        let rows = files
+            .into_iter()
+            .enumerate()
+            .map(|(i, (path, status, created))| {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
+                let open = path.clone();
+                let (a, b) = (session.clone(), session.clone());
+                let (pa, pb) = (
+                    std::path::PathBuf::from(&path),
+                    std::path::PathBuf::from(&path),
+                );
+                div()
+                    .id(SharedString::from(format!("edit-{turn}-{i}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("edit-open-{turn}-{i}")))
+                            .flex_1()
+                            .cursor_pointer()
+                            .text_color(theme::text_link())
+                            .child(format!("{name}{}", if created { " (new)" } else { "" }))
+                            .on_click(move |_, window, cx| {
+                                crate::contrib::files::open_file(
+                                    std::path::Path::new(&open),
+                                    true,
+                                    window,
+                                    cx,
+                                )
+                            }),
+                    )
+                    .child(div().text_color(muted()).text_size(px(11.)).child(
+                        match status.as_str() {
+                            "kept" => "Kept",
+                            "undone" => "Undone",
+                            _ => "",
+                        },
+                    ))
+                    .when(status == "changed" && live, |d| {
+                        d.child(button(format!("keep-{turn}-{i}"), "Keep", false).on_click(
+                            move |_, _, cx| a.update(cx, |s, cx| s.keep_edit(turn, Some(&pa), cx)),
+                        ))
+                        .child(
+                            button(format!("undo-{turn}-{i}"), "Undo", false).on_click(
+                                move |_, _, cx| {
+                                    b.update(cx, |s, cx| s.undo_edit(turn, Some(&pb), cx))
+                                },
+                            ),
+                        )
+                    })
+            });
+        let state_row = state.map(|_| {
+            let s = session.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(3.))
+                .child(div().flex_1().text_color(muted()).child(if loaded {
+                    "The game was put back to before this turn."
+                } else {
+                    "The game's state was saved before Claude changed it."
+                }))
+                .when(live, |d| {
+                    d.child(
+                        button(format!("load-state-{turn}"), "Load It", false)
+                            .on_click(move |_, _, cx| s.update(cx, |s, cx| s.load_state(turn, cx))),
+                    )
+                })
+        });
+        div()
+            .border_1()
+            .border_color(theme::input_border())
+            .rounded(px(4.))
+            .overflow_hidden()
+            .text_size(px(12.))
+            .child(header)
+            .children(rows)
+            .children(state_row)
+            .into_any_element()
     }
 
     /// Pictures as a row of thumbnails (a click shows one large), or a note of how many when thumbnails are off.
