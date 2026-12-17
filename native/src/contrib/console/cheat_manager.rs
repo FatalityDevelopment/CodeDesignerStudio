@@ -1,7 +1,7 @@
 //! The Cheat Manager (`web/src/contrib/console/cheatManager.tsx`), as Code Designer's Cheat List window: the game's
 //! cheat lists; each cheat ticked on or off, with its name, section, source (raw codes and Code Designer Script,
 //! compiled as you type) and notes; Compile, Send (once, as memory writes, or to the emulator's cheat engine, where
-//! the ticked cheats hold every frame) and Save .bin.
+//! the ticked cheats hold every frame) and Save .bin. Check Conflicts says which ticked cheats write the same memory.
 
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use super::{
     cheats::{self, Cheat, CheatList},
-    target,
+    conflicts, target,
 };
 use crate::{
     base::{
@@ -39,6 +39,7 @@ enum Busy {
     Compile,
     Send,
     Save,
+    Check,
 }
 
 pub struct CheatManager {
@@ -354,6 +355,63 @@ impl CheatManager {
         self.say(format!("Added {}.", cheats::plural(n, "cheat")), false, cx);
     }
 
+    /// Compiles each ticked cheat on its own and says which of them write the same memory.
+    fn check_conflicts(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = Self::entry(cx) else { return };
+        if self.busy != Busy::None {
+            return;
+        }
+        self.busy = Busy::Check;
+        self.message = None;
+        cx.notify();
+        let cheats: Vec<Cheat> = entry
+            .list
+            .cheats
+            .into_iter()
+            .filter(|c| c.enabled && !c.source.trim().is_empty())
+            .collect();
+        type Found = Vec<(String, conflicts::Writes)>;
+        fn step(
+            cx: &mut App,
+            mut rest: std::vec::IntoIter<Cheat>,
+            mut found: Found,
+            weak: gpui_kit::WeakEntity<CheatManager>,
+        ) {
+            let Some(cheat) = rest.next() else {
+                let pointers = found.iter().filter(|(_, w)| w.pointers > 0).count();
+                let pairs = conflicts::find(&found);
+                let text = conflicts::summary(&pairs, pointers, found.len());
+                let clash = !pairs.is_empty();
+                let _ = weak.update(cx, |this, cx| {
+                    this.busy = Busy::None;
+                    this.say(text, clash, cx);
+                });
+                return;
+            };
+            cheats::compile(cx, cheat.source.clone(), move |r, cx| {
+                if r.errors {
+                    let line = r.first_error().map(|d| d.line).unwrap_or(1);
+                    let _ = weak.update(cx, |this, cx| {
+                        this.busy = Busy::None;
+                        this.say(
+                            format!(
+                                "\"{}\" did not compile (line {line}), so nothing was checked.",
+                                cheat.name
+                            ),
+                            true,
+                            cx,
+                        );
+                    });
+                    return;
+                }
+                found.push((cheat.name, conflicts::writes(&r.code_list(), 0x01ff_ffff)));
+                step(cx, rest, found, weak);
+            });
+        }
+        let weak = cx.entity().downgrade();
+        step(cx, cheats.into_iter(), Vec::new(), weak);
+    }
+
     fn run(&mut self, what: Busy, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = Self::entry(cx) else { return };
         if self.busy != Busy::None {
@@ -434,7 +492,7 @@ impl CheatManager {
                     })
                     .detach();
                 }
-                Busy::None => {}
+                Busy::None | Busy::Check => {}
             }
         });
     }
@@ -665,6 +723,26 @@ impl Render for CheatManager {
                 })),
             )
             .child(mode)
+            .child(
+                tool(
+                    "cm-conflicts",
+                    icons::WARNING,
+                    Some(if busy == Busy::Check {
+                        "Checking…".into()
+                    } else {
+                        "Check Conflicts".into()
+                    }),
+                    has_list && idle,
+                    false,
+                )
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(
+                        "Which ticked cheats write the same memory",
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.check_conflicts(cx))),
+            )
             .child(
                 tool(
                     "cm-save",
