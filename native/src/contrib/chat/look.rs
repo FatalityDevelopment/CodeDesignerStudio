@@ -70,7 +70,8 @@ pub mod colour {
 }
 
 /// Claude's spinner: a star that grows and shrinks.
-const SPINNER: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+// No ✳ (U+2733): Windows draws it as a green emoji. ✱ takes its place.
+const SPINNER: [&str; 10] = ["·", "✢", "✱", "✶", "✻", "✽", "✻", "✶", "✱", "✢"];
 
 pub fn spinner_frame(elapsed: Duration) -> &'static str {
     SPINNER[(elapsed.as_millis() / 120) as usize % SPINNER.len()]

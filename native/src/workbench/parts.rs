@@ -266,13 +266,16 @@ pub fn sidebar(
                 .items_center()
                 .pl(px(20.))
                 .pr(px(8.))
+                // A long title (a chat's first words) is cut short, so the actions stay in view.
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(11.))
                         .child(title.to_uppercase()),
                 )
-                .children(title_actions),
+                .children(title_actions.map(|a| div().flex_shrink_0().child(a))),
         )
         .child(content)
 }
