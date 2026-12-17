@@ -150,6 +150,10 @@ pub fn close_hover() -> Rgba {
 pub fn editor_group_border() -> Rgba {
     rgba(0xffffff17)
 }
+/// `editorGroup.dropBackground`: over a group or tab bar a dragged tab would drop on.
+pub fn editor_group_drop_bg() -> Rgba {
+    rgba(0x53595d80)
+}
 pub fn list_active_selection() -> Rgba {
     rgb(0x04395e)
 }

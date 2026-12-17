@@ -2,9 +2,9 @@
 //! and panel titles 35px, pane headers 22px, tabs 35px, status bar 22px.
 
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
-    component::tooltip::Tooltip, div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, ClickEvent, Context, Div, ElementId, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, canvas, component::tooltip::Tooltip, div, prelude::FluentBuilder, px,
 };
 
 use super::{ACTIVITY_BAR_WIDTH, STATUS_BAR_HEIGHT, Sash, Workbench, editors};
@@ -266,13 +266,16 @@ pub fn sidebar(
                 .items_center()
                 .pl(px(20.))
                 .pr(px(8.))
+                // A long title (a chat's first words) is cut short, so the actions stay in view.
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(11.))
                         .child(title.to_uppercase()),
                 )
-                .children(title_actions),
+                .children(title_actions.map(|a| div().flex_shrink_0().child(a))),
         )
         .child(content)
 }
@@ -284,9 +287,10 @@ pub fn sash(which: Sash, dragging: Option<Sash>, cx: &mut Context<Workbench>) ->
     let active = dragging == Some(which);
     let hit = div()
         .id(match which {
-            Sash::Sidebar => "sash-sidebar",
-            Sash::AuxiliaryBar => "sash-auxiliary-bar",
-            Sash::Panel => "sash-panel",
+            Sash::Sidebar => ElementId::from("sash-sidebar"),
+            Sash::AuxiliaryBar => "sash-auxiliary-bar".into(),
+            Sash::Panel => "sash-panel".into(),
+            Sash::EditorGroup(i) => ("sash-editor-group", i).into(),
         })
         .absolute()
         .when(active, |d| d.bg(theme::sash_hover()))
@@ -297,13 +301,37 @@ pub fn sash(which: Sash, dragging: Option<Sash>, cx: &mut Context<Workbench>) ->
                 this.dragging = Some(which);
                 cx.notify();
             }),
-        );
+        )
+        // A double-click on the sash between groups makes the two the same width, as VS Code's.
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if let Sash::EditorGroup(i) = which
+                && event.click_count() >= 2
+                && i + 1 < this.groups.len()
+            {
+                let half = (this.groups[i].size + this.groups[i + 1].size) / 2.;
+                this.groups[i].size = half;
+                this.groups[i + 1].size = half;
+                cx.notify();
+            }
+        }));
     match which {
         Sash::Sidebar | Sash::AuxiliaryBar => div()
             .relative()
             .w(px(1.))
             .flex_shrink_0()
             .bg(theme::side_bar_border())
+            .child(
+                hit.top_0()
+                    .bottom_0()
+                    .left(px(-2.))
+                    .w(px(4.))
+                    .cursor_col_resize(),
+            ),
+        Sash::EditorGroup(_) => div()
+            .relative()
+            .w(px(1.))
+            .flex_shrink_0()
+            .bg(theme::editor_group_border())
             .child(
                 hit.top_0()
                     .bottom_0()
@@ -328,17 +356,57 @@ pub fn editor_area(
     _: &mut Window,
     cx: &mut Context<Workbench>,
 ) -> impl IntoElement {
+    let dragging = wb.dragging;
     let mut groups = Vec::new();
     for g in 0..wb.groups.len() {
+        if g > 0 {
+            groups.push(sash(Sash::EditorGroup(g - 1), dragging, cx).into_any_element());
+        }
         groups.push(editor_group(wb, g, cx).into_any_element());
     }
+    let bounds = wb.editor_area.clone();
     div()
+        .relative()
         .flex_1()
         .flex()
         .min_h_0()
         .min_w_0()
         .bg(theme::editor_bg())
+        .child(
+            canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
         .children(groups)
+}
+
+/// A tab being dragged: where it came from, and what the drag shows.
+#[derive(Clone)]
+pub struct DraggedTab {
+    group: usize,
+    ix: usize,
+    title: SharedString,
+    icon: Glyph,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(35.))
+            .px(px(10.))
+            .bg(theme::editor_bg())
+            .border_1()
+            .border_color(theme::tabs_border())
+            .opacity(0.9)
+            .text_color(theme::tab_active_fg())
+            .font_family(theme::UI_FONT)
+            .text_size(px(13.))
+            .child(icon16(self.icon).text_color(theme::tab_active_fg()))
+            .child(self.title.clone())
+    }
 }
 
 /// One editor group: its tabs, the group's actions (Split Editor Right, Close All) and the active editor.
@@ -359,6 +427,12 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
         .flex_1()
         .flex()
         .overflow_x_scroll()
+        // Dropped on the tab bar past the last tab, at the end of this group.
+        .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::editor_group_drop_bg()))
+        .on_drop(move |tab: &DraggedTab, window, cx| {
+            cx.stop_propagation();
+            editors::move_editor(tab.group, tab.ix, g, None, window, cx);
+        })
         .children(
             group
                 .editors
@@ -488,6 +562,21 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
                         .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                             editors::close_editor(g, ix, window, cx)
                         })
+                        // Dragged onto another tab, it goes before that one, in that tab's group.
+                        .on_drag(
+                            DraggedTab {
+                                group: g,
+                                ix,
+                                title: editor.input.title.clone(),
+                                icon: editor.input.icon,
+                            },
+                            |tab, _, _, cx| cx.new(|_| tab.clone()),
+                        )
+                        .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::editor_group_drop_bg()))
+                        .on_drop(move |tab: &DraggedTab, window, cx| {
+                            cx.stop_propagation();
+                            editors::move_editor(tab.group, tab.ix, g, Some(ix), window, cx);
+                        })
                 })
                 .collect::<Vec<_>>(),
         );
@@ -566,13 +655,15 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
         .overflow_hidden()
         .flex_1()
         .flex_basis(px(0.))
+        .map(|mut d| {
+            // Its share of the editor area (the sash beside it moves it).
+            d.style().flex_grow = Some(group.size);
+            d
+        })
         .min_w_0()
         .flex()
         .flex_col()
         .min_h_0()
-        .when(g > 0, |d| {
-            d.border_l_1().border_color(theme::editor_group_border())
-        })
         // A click anywhere in a group makes it the active one.
         .on_mouse_down(
             MouseButton::Left,
@@ -584,7 +675,27 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
             }),
         )
         .when(!group.editors.is_empty(), |d| d.child(header))
-        .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+        .child(
+            div()
+                .id(("editor-group-body", g))
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(body)
+                // Dropped on a group's editor, at the end of its tabs; the overlay shows where while dragging.
+                .child(
+                    div()
+                        .id(("editor-group-drop", g))
+                        .absolute()
+                        .size_full()
+                        .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::editor_group_drop_bg()))
+                        .on_drop(move |tab: &DraggedTab, window, cx| {
+                            editors::move_editor(tab.group, tab.ix, g, None, window, cx);
+                        }),
+                ),
+        )
 }
 
 /// The empty editor area: the logo letterpress and the main shortcuts (`.watermark`).

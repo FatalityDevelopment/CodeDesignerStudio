@@ -21,14 +21,25 @@ impl OpenEditor {
     }
 }
 
-#[derive(Default)]
-pub struct EditorGroup {
-    pub editors: Vec<OpenEditor>,
+pub struct EditorGroup<E = OpenEditor> {
+    pub editors: Vec<E>,
     pub active: Option<usize>,
+    /// Its share of the editor area's width (the sash between groups moves it); new groups get 1.
+    pub size: f32,
 }
 
-impl EditorGroup {
-    pub fn active_editor(&self) -> Option<&OpenEditor> {
+impl<E> Default for EditorGroup<E> {
+    fn default() -> Self {
+        Self {
+            editors: Vec::new(),
+            active: None,
+            size: 1.,
+        }
+    }
+}
+
+impl<E> EditorGroup<E> {
+    pub fn active_editor(&self) -> Option<&E> {
         self.active.and_then(|ix| self.editors.get(ix))
     }
 }
@@ -135,10 +146,7 @@ pub fn open_to_side(input: EditorInput, window: &mut Window, cx: &mut App) {
     update(cx, |wb, cx| {
         let at = wb.active_group + 1;
         if at >= wb.groups.len() {
-            wb.groups.push(EditorGroup {
-                editors: Vec::new(),
-                active: None,
-            });
+            wb.groups.push(EditorGroup::default());
         }
         wb.active_group = at;
         cx.notify();
@@ -155,12 +163,16 @@ pub fn split_editor(window: &mut Window, cx: &mut App) {
             instance: e.instance.clone(),
             pinned: true,
         };
+        // The new group takes half of the one split, as VS Code's.
+        let half = wb.groups[wb.active_group].size / 2.;
+        wb.groups[wb.active_group].size = half;
         let at = wb.active_group + 1;
         wb.groups.insert(
             at,
             EditorGroup {
                 editors: vec![copy],
                 active: Some(0),
+                size: half,
             },
         );
         wb.active_group = at;
@@ -318,6 +330,89 @@ fn remove(group: usize, ix: usize, window: &mut Window, cx: &mut App) {
     update_title(window, cx);
 }
 
+/// Moves the tab at `ix` of `from` to `to`, before the tab at `before` (at the end when `None`), as dragging a tab
+/// does. When `to` already has the same input, that tab is kept and focused and the dragged one goes. A group left
+/// empty goes away, as when its last tab closes.
+pub fn move_editor(
+    from: usize,
+    ix: usize,
+    to: usize,
+    before: Option<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    update(cx, |wb, cx| {
+        let at = (from, ix, to, before);
+        if moved(&mut wb.groups, &mut wb.active_group, at, |a, b| {
+            same(&a.input, &b.input)
+        }) {
+            cx.notify();
+        }
+    });
+    focus_active(window, cx);
+    update_title(window, cx);
+}
+
+/// [`move_editor`] on the groups themselves. False when nothing moved.
+fn moved<E>(
+    groups: &mut Vec<EditorGroup<E>>,
+    active_group: &mut usize,
+    (from, ix, to, before): (usize, usize, usize, Option<usize>),
+    same: impl Fn(&E, &E) -> bool,
+) -> bool {
+    if from >= groups.len() || to >= groups.len() || ix >= groups[from].editors.len() {
+        return false;
+    }
+    if from == to {
+        let g = &mut groups[from];
+        let mut at = before.unwrap_or(g.editors.len()).min(g.editors.len());
+        if at == ix || at == ix + 1 {
+            g.active = Some(ix);
+            *active_group = from;
+            return true;
+        }
+        let editor = g.editors.remove(ix);
+        if at > ix {
+            at -= 1;
+        }
+        g.editors.insert(at, editor);
+        g.active = Some(at);
+        *active_group = from;
+        return true;
+    }
+    let editor = groups[from].editors.remove(ix);
+    let source = &mut groups[from];
+    source.active = match source.active {
+        _ if source.editors.is_empty() => None,
+        Some(a) if a > ix => Some(a - 1),
+        Some(a) if a == ix => Some(a.min(source.editors.len() - 1)),
+        other => other,
+    };
+    let target = &mut groups[to];
+    let at = match target.editors.iter().position(|e| same(e, &editor)) {
+        Some(open) => open,
+        None => {
+            let at = before
+                .unwrap_or(target.editors.len())
+                .min(target.editors.len());
+            target.editors.insert(at, editor);
+            at
+        }
+    };
+    target.active = Some(at);
+    let mut to = to;
+    if groups[from].editors.is_empty() && groups.len() > 1 {
+        // Its width goes to the group that took its tab, so the others keep theirs.
+        let size = groups.remove(from).size;
+        if to > from {
+            to -= 1;
+        }
+        groups[to].size += size;
+    }
+    *active_group = to;
+    true
+}
+
 pub fn close_active_editor(window: &mut Window, cx: &mut App) {
     if let Some((g, ix)) = read(cx, |wb, _| {
         wb.group().active.map(|ix| (wb.active_group, ix))
@@ -444,4 +539,56 @@ pub fn is_active_resource(cx: &App, resource: &str) -> bool {
             .is_some_and(|e| e.input.resource == resource)
     })
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn groups(tabs: &[&[&'static str]]) -> Vec<EditorGroup<&'static str>> {
+        tabs.iter()
+            .map(|t| EditorGroup {
+                editors: t.to_vec(),
+                active: Some(0),
+                size: 1.,
+            })
+            .collect()
+    }
+
+    fn tabs(groups: &[EditorGroup<&'static str>]) -> Vec<Vec<&'static str>> {
+        groups.iter().map(|g| g.editors.clone()).collect()
+    }
+
+    #[test]
+    fn a_tab_dragged_to_another_group_moves_there() {
+        let mut g = groups(&[&["game", "controller"], &["disassembly"]]);
+        let mut active = 0;
+        assert!(moved(&mut g, &mut active, (0, 1, 1, None), |a, b| a == b));
+        assert_eq!(tabs(&g), [vec!["game"], vec!["disassembly", "controller"]]);
+        assert_eq!((active, g[1].active), (1, Some(1)));
+        assert!(moved(&mut g, &mut active, (1, 1, 1, Some(0)), |a, b| a == b));
+        assert_eq!(tabs(&g), [vec!["game"], vec!["controller", "disassembly"]]);
+    }
+
+    #[test]
+    fn a_group_emptied_by_a_drag_goes_and_gives_its_width_away() {
+        let mut g = groups(&[&["game"], &["controller"]]);
+        g[0].size = 0.7;
+        g[1].size = 0.3;
+        let mut active = 0;
+        assert!(moved(&mut g, &mut active, (0, 0, 1, Some(0)), |a, b| a == b));
+        assert_eq!(tabs(&g), [vec!["game", "controller"]]);
+        assert_eq!(active, 0);
+        assert!((g[0].size - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_tab_already_open_in_the_target_is_focused_there() {
+        let mut g = groups(&[&["game", "memory"], &["memory", "regs"]]);
+        g[1].active = Some(1);
+        let mut active = 0;
+        assert!(moved(&mut g, &mut active, (0, 1, 1, None), |a, b| a == b));
+        assert_eq!(tabs(&g), [vec!["game"], vec!["memory", "regs"]]);
+        assert_eq!((active, g[1].active), (1, Some(0)));
+    }
 }

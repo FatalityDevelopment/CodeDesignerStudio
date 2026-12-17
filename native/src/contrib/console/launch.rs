@@ -242,7 +242,7 @@ fn write_section_file(cx: &App, section: &str) -> Option<String> {
 
 /// `${onlineServer:<service>:<flag>[:<setting>]}`: while Studio runs the online service `<service>`
 /// (`ps2.ps2online`), the flag and the address of that server (the emulator then uses it in place of its own); the
-/// setting named after it (`ps2Emulator.online`, the emulator's built-in servers) then counts as off. With the
+/// setting named after it (`ps2Emulator.online`) then counts as off. With the
 /// service stopped, nothing. Gives the arguments and the settings to treat as off.
 pub fn apply_online_servers(
     args: &[String],
@@ -308,7 +308,105 @@ pub fn start(config: LaunchConfig, window: &mut Window, cx: &mut App) {
     start_with(config, Vec::new(), window, cx);
 }
 
+/// The online services `args` asks for (`${onlineServer:<service>:<flag>[:<setting>]}`) whose setting is on (or
+/// that name none): the emulator is given their address only while they run, so a launch starts them first.
+pub fn wanted_online_services(args: &[String], on: &dyn Fn(&str) -> bool) -> Vec<String> {
+    args.iter()
+        .filter_map(|a| {
+            let rest = a.strip_prefix("${onlineServer:")?.strip_suffix('}')?;
+            let mut parts = rest.splitn(3, ':');
+            let service = parts.next()?;
+            parts.next()?;
+            parts.next().is_none_or(on).then(|| service.to_owned())
+        })
+        .collect()
+}
+
+/// How long a launch waits for the online servers it starts.
+const ONLINE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Starts the online services `config` wants that are not running yet, and launches `config` once they run (or
+/// fail, or [`ONLINE_WAIT`] passes: then without them). False when none had to be started.
+fn start_online_first(
+    config: &LaunchConfig,
+    picked: &[(String, String)],
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    use crate::contrib::online::service::{self, RunState};
+    let wanted = wanted_online_services(&config.args, &|k| configuration::get_bool(cx, k));
+    let waiting: Vec<String> = wanted
+        .into_iter()
+        .filter(|key| service::state(cx, key) != Some(RunState::Running))
+        .collect();
+    if waiting.is_empty() {
+        return false;
+    }
+    let services = service::services(cx);
+    for key in &waiting {
+        if service::state(cx, key) == Some(RunState::Starting) {
+            continue;
+        }
+        if let Some(s) = services.iter().find(|s| &s.key == key) {
+            crate::platform::output::log(
+                cx,
+                format!("Starting {} before \"{}\".", s.name, config.name),
+            );
+            service::start(s, cx);
+        }
+    }
+    let (config, picked) = (config.clone(), picked.to_vec());
+    window
+        .spawn(cx, async move |cx| {
+            let started = std::time::Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+                let Ok(settled) = cx.update(|_, cx| {
+                    waiting
+                        .iter()
+                        .all(|key| !matches!(service::state(cx, key), Some(RunState::Starting)))
+                }) else {
+                    return;
+                };
+                if settled || started.elapsed() > ONLINE_WAIT {
+                    break;
+                }
+            }
+            let _ = cx.update(|window, cx| {
+                for key in &waiting {
+                    if service::state(cx, key) != Some(RunState::Running) {
+                        crate::platform::output::log(
+                            cx,
+                            format!(
+                                "[warning] {key} is not running: \"{}\" starts without it.",
+                                config.name
+                            ),
+                        );
+                    }
+                }
+                launch_resolved(config, picked, window, cx);
+            });
+        })
+        .detach();
+    true
+}
+
 fn start_with(
+    config: LaunchConfig,
+    picked: Vec<(String, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if start_online_first(&config, &picked, window, cx) {
+        return;
+    }
+    launch_resolved(config, picked, window, cx);
+}
+
+/// Resolves `config` with the online services as they are now, and launches it.
+fn launch_resolved(
     config: LaunchConfig,
     picked: Vec<(String, String)>,
     window: &mut Window,
@@ -488,5 +586,22 @@ mod tests {
         let (stopped, off) = apply_online_servers(&args, &|_| false);
         assert_eq!(stopped, ["--disc"]);
         assert!(off.is_empty());
+    }
+
+    #[test]
+    fn a_launch_wants_the_online_servers_whose_setting_is_on() {
+        let args: Vec<String> = [
+            "${onlineServer:ps2.ps2online:--online-server:ps2Emulator.online}",
+            "${onlineServer:ps2.other:--other}",
+            "--disc",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        assert_eq!(
+            wanted_online_services(&args, &|k| k == "ps2Emulator.online"),
+            ["ps2.ps2online", "ps2.other"]
+        );
+        assert_eq!(wanted_online_services(&args, &|_| false), ["ps2.other"]);
     }
 }

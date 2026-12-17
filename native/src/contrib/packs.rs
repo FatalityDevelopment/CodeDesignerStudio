@@ -27,7 +27,7 @@ use crate::{
     base::icons::{self, icon},
     platform::{
         commands::{self, Command},
-        configuration::{self, Kind, Section, Setting},
+        configuration::{self, Browse, Kind, Section, Setting},
         contributions::{self, EditorInput, EditorInstance, Location, View, ViewContainer},
     },
     theme,
@@ -1042,6 +1042,11 @@ fn settings_from(
         .order(s["order"].as_f64().unwrap_or(0.) as i32);
         if s["common"].as_bool() == Some(true) {
             setting = setting.common();
+        }
+        match s["path"].as_str() {
+            Some("file") => setting = setting.browse(Browse::File),
+            Some("folder") => setting = setting.browse(Browse::Folder),
+            _ => {}
         }
         settings.push(setting);
     }

@@ -341,16 +341,26 @@ pub fn claude_status(explicit: Option<&Path>, config_dir: Option<&Path>) -> Clau
 /// `claude auth login` in a console window of its own, so the sign-in survives this window.
 fn login_window(path: &Path, config_dir: Option<&Path>, email: Option<&str>) -> bool {
     let mut c = Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
-    c.args(["/d", "/c", "start", "\"Claude Code sign-in\""])
-        .arg(path)
-        .args(["auth", "login"]);
+    let mut line = format!(
+        "/d /c start \"Claude Code sign-in\" \"{}\" auth login",
+        path.display()
+    );
     if let Some(e) = email.filter(|e| {
         e.contains('@')
             && !e.contains(char::is_whitespace)
-            && !e.contains(['"', '<', '>', '|', '&', '^'])
+            && !e.contains(['"', '<', '>', '|', '&', '^', '%'])
     }) {
-        c.args(["--email", e]);
+        line.push_str(&format!(" --email {e}"));
     }
+    // cmd reads its own command line: Rust's quoting (\") would split start's title, and start would run its
+    // second word ("Code", VS Code) instead of Claude Code.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.raw_arg(line);
+    }
+    #[cfg(not(windows))]
+    c.arg(line);
     if let Some(dir) = config_dir {
         c.env("CLAUDE_CONFIG_DIR", dir);
     }
