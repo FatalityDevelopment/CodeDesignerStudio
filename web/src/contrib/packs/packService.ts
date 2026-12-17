@@ -23,7 +23,7 @@ import { createLabelSet } from '../console/labels';
 import { registerHardwareMap } from '../console/hardwareMap';
 import { activeWorkspace } from '../console/consoleWorkspace';
 import {
-  activationEvents, configurationFromManifest, consoleFromManifest, globMatches, matchesActivation, type InstalledPack,
+  activationEvents, configurationFromManifest, configurationSectionsFromManifest, consoleFromManifest, globMatches, matchesActivation, type InstalledPack,
 } from './manifest';
 import { confirm } from '../../platform/dialogs';
 import { showFileDialog } from '../../platform/fileDialog';
@@ -109,6 +109,7 @@ function apply(pack: InstalledPack, order: number): void {
   const m = pack.manifest;
   const declarations: Disposable[] = [registerConsole(consoleFromManifest(m, file => packUrl(pack.id, file), file => joinPath(pack.dir, file)))];
   declarations.push(registerConfiguration(configurationFromManifest(m, 30 + order)));
+  for (const section of configurationSectionsFromManifest(m)) { declarations.push(registerConfiguration(section)); }
   if (m.contributes?.launchConfigurations?.length) { declarations.push(registerLaunchConfigurations(m.contributes.launchConfigurations.map(l => ({ ...l, console: m.console.id })))); }
   for (const f of m.contributes?.fileEditors ?? []) {
     declarations.push(registerFileEditor({

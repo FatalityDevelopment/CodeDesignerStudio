@@ -1,0 +1,1236 @@
+//! The Cheat Scanner (`web/src/contrib/console/scanner.ts`, `scannerEditor.tsx`), as Code Designer's: a Cheat
+//! Engine-style first scan / next scan for values in memory, run in the emulator (CDP's Search, so memory never leaves
+//! it), with the results' values now, write a value, open an address in Memory, copy results as cheat codes, and look
+//! for pointer chains that lead to a result.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::{
+    App, AppContext, AsyncApp, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window,
+    component::input::{Input, InputState},
+    component::menu::{DropdownMenu, PopupMenuItem},
+    component::{Disableable, Sizable},
+    div,
+    prelude::FluentBuilder,
+    px, relative, rgb,
+};
+
+use super::{
+    cdp::{self, pb},
+    target,
+};
+use crate::{
+    base::icons::{self, Glyph, icon},
+    theme,
+    workbench::quick_input,
+};
+
+pub const SCANNER: &str = "console.scanner";
+const PAGE: u32 = 100;
+
+// ── The model ───────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScanType {
+    U8,
+    U16,
+    U32,
+    U64,
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    Text,
+    Bytes,
+}
+
+pub const TYPES: [(ScanType, &str); 12] = [
+    (ScanType::U8, "Byte (u8)"),
+    (ScanType::U16, "2 bytes (u16)"),
+    (ScanType::U32, "4 bytes (u32)"),
+    (ScanType::U64, "8 bytes (u64)"),
+    (ScanType::I8, "Signed byte (i8)"),
+    (ScanType::I16, "Signed 2 bytes (i16)"),
+    (ScanType::I32, "Signed 4 bytes (i32)"),
+    (ScanType::I64, "Signed 8 bytes (i64)"),
+    (ScanType::F32, "Float"),
+    (ScanType::F64, "Double"),
+    (ScanType::Text, "Text"),
+    (ScanType::Bytes, "Byte pattern"),
+];
+
+impl ScanType {
+    pub fn size(self) -> usize {
+        match self {
+            ScanType::U8 | ScanType::I8 => 1,
+            ScanType::U16 | ScanType::I16 => 2,
+            ScanType::U32 | ScanType::I32 | ScanType::F32 => 4,
+            ScanType::U64 | ScanType::I64 | ScanType::F64 => 8,
+            ScanType::Text | ScanType::Bytes => 0,
+        }
+    }
+
+    fn signed(self) -> bool {
+        matches!(
+            self,
+            ScanType::I8 | ScanType::I16 | ScanType::I32 | ScanType::I64
+        )
+    }
+
+    pub fn is_pattern(self) -> bool {
+        matches!(self, ScanType::Text | ScanType::Bytes)
+    }
+
+    fn wire(self) -> pb::ScanValueType {
+        match self {
+            ScanType::U8 => pb::ScanValueType::U8,
+            ScanType::U16 => pb::ScanValueType::U16,
+            ScanType::U32 => pb::ScanValueType::U32,
+            ScanType::U64 => pb::ScanValueType::U64,
+            ScanType::I8 => pb::ScanValueType::I8,
+            ScanType::I16 => pb::ScanValueType::I16,
+            ScanType::I32 => pb::ScanValueType::I32,
+            ScanType::I64 => pb::ScanValueType::I64,
+            ScanType::F32 => pb::ScanValueType::F32,
+            ScanType::F64 => pb::ScanValueType::F64,
+            ScanType::Text => pb::ScanValueType::String,
+            ScanType::Bytes => pb::ScanValueType::Bytes,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        TYPES
+            .iter()
+            .find(|t| t.0 == self)
+            .map(|t| t.1)
+            .unwrap_or("")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Compare {
+    Equal,
+    NotEqual,
+    Greater,
+    Less,
+    Between,
+    Unknown,
+    Changed,
+    Unchanged,
+    Increased,
+    Decreased,
+    IncreasedBy,
+    DecreasedBy,
+}
+
+/// Each comparison: its label, whether a first scan and a next scan take it, and how many values it needs.
+pub const COMPARES: [(Compare, &str, bool, bool, usize); 12] = [
+    (Compare::Equal, "Exact value", true, true, 1),
+    (Compare::NotEqual, "Not equal to", true, true, 1),
+    (Compare::Greater, "Bigger than", true, true, 1),
+    (Compare::Less, "Smaller than", true, true, 1),
+    (Compare::Between, "Between", true, true, 2),
+    (Compare::Unknown, "Unknown initial value", true, false, 0),
+    (Compare::Changed, "Changed", false, true, 0),
+    (Compare::Unchanged, "Unchanged", false, true, 0),
+    (Compare::Increased, "Increased", false, true, 0),
+    (Compare::Decreased, "Decreased", false, true, 0),
+    (Compare::IncreasedBy, "Increased by", false, true, 1),
+    (Compare::DecreasedBy, "Decreased by", false, true, 1),
+];
+
+impl Compare {
+    fn wire(self) -> pb::ScanComparison {
+        match self {
+            Compare::Equal => pb::ScanComparison::Equal,
+            Compare::NotEqual => pb::ScanComparison::NotEqual,
+            Compare::Greater => pb::ScanComparison::Greater,
+            Compare::Less => pb::ScanComparison::Less,
+            Compare::Between => pb::ScanComparison::Between,
+            Compare::Unknown => pb::ScanComparison::Unknown,
+            Compare::Changed => pb::ScanComparison::Changed,
+            Compare::Unchanged => pb::ScanComparison::Unchanged,
+            Compare::Increased => pb::ScanComparison::Increased,
+            Compare::Decreased => pb::ScanComparison::Decreased,
+            Compare::IncreasedBy => pb::ScanComparison::IncreasedBy,
+            Compare::DecreasedBy => pb::ScanComparison::DecreasedBy,
+        }
+    }
+
+    fn info(self) -> (&'static str, bool, bool, usize) {
+        let c = COMPARES.iter().find(|c| c.0 == self).unwrap();
+        (c.1, c.2, c.3, c.4)
+    }
+
+    /// Text and byte patterns compare only these ways.
+    fn fits_patterns(self) -> bool {
+        matches!(
+            self,
+            Compare::Equal | Compare::NotEqual | Compare::Changed | Compare::Unchanged
+        )
+    }
+}
+
+/// A typed value as the bytes the search compares: integers in decimal, or hex with 0x (or when `hex` is set),
+/// negative ones as two's complement; floats in decimal; text as Latin-1; byte patterns as hex pairs.
+pub fn encode_value(
+    text: &str,
+    t: ScanType,
+    hex: bool,
+    big_endian: bool,
+) -> Result<Vec<u8>, String> {
+    let s = text.trim();
+    match t {
+        ScanType::Text => {
+            if text.is_empty() {
+                return Err("Type the text to look for.".into());
+            }
+            return Ok(text.chars().map(|c| (c as u32 & 0xff) as u8).collect());
+        }
+        ScanType::Bytes => {
+            let digits: String = s
+                .trim_start_matches("0x")
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != ',')
+                .collect();
+            if digits.is_empty()
+                || digits.len() % 2 == 1
+                || !digits.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                return Err("A byte pattern is pairs of hex digits: DE AD BE EF.".into());
+            }
+            return Ok((0..digits.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+                .collect());
+        }
+        _ => {}
+    }
+    let size = t.size();
+    let mut out = match t {
+        ScanType::F32 => s
+            .parse::<f32>()
+            .map_err(|_| format!("{text} is not a number."))?
+            .to_le_bytes()
+            .to_vec(),
+        ScanType::F64 => s
+            .parse::<f64>()
+            .map_err(|_| format!("{text} is not a number."))?
+            .to_le_bytes()
+            .to_vec(),
+        _ => {
+            let negative = s.starts_with('-');
+            let body = s.trim_start_matches('-').trim();
+            let as_hex = hex || body.to_lowercase().starts_with("0x");
+            let digits = body.trim_start_matches("0x").trim_start_matches("0X");
+            let n = if as_hex {
+                u128::from_str_radix(digits, 16)
+            } else {
+                digits.parse::<u128>()
+            }
+            .map_err(|_| {
+                format!(
+                    "{text} is not {} number.",
+                    if as_hex { "a hex" } else { "a whole" }
+                )
+            })?;
+            let bits = (size * 8) as u32;
+            let max = if t.signed() {
+                (1u128 << (bits - 1)) - 1
+            } else {
+                (1u128 << bits) - 1
+            };
+            let min = if t.signed() || negative {
+                1u128 << (bits - 1)
+            } else {
+                0
+            };
+            if (!negative && n > max) || (negative && n > min) {
+                return Err(format!(
+                    "{text} does not fit in {size} byte{}.",
+                    if size == 1 { "" } else { "s" }
+                ));
+            }
+            let value = if negative {
+                (n as i128).wrapping_neg() as u128
+            } else {
+                n
+            };
+            value.to_le_bytes()[..size].to_vec()
+        }
+    };
+    if big_endian {
+        out.reverse();
+    }
+    Ok(out)
+}
+
+/// A value's bytes shown as its type: decimal (or hex) integers, floats, text, or hex bytes.
+pub fn format_value(bytes: &[u8], t: ScanType, hex: bool, big_endian: bool) -> String {
+    match t {
+        ScanType::Text => {
+            return bytes
+                .iter()
+                .map(|b| {
+                    if (0x20..0x7f).contains(b) || *b >= 0xa0 {
+                        *b as char
+                    } else {
+                        '·'
+                    }
+                })
+                .collect();
+        }
+        ScanType::Bytes => {
+            return bytes
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        _ => {}
+    }
+    let size = t.size();
+    if bytes.len() < size {
+        return String::new();
+    }
+    let mut le = bytes[..size].to_vec();
+    if big_endian {
+        le.reverse();
+    }
+    let mut buf = [0u8; 16];
+    buf[..size].copy_from_slice(&le);
+    let n = u128::from_le_bytes(buf);
+    match t {
+        ScanType::F32 => f32::from_le_bytes(le[..4].try_into().unwrap()).to_string(),
+        ScanType::F64 => f64::from_le_bytes(le[..8].try_into().unwrap()).to_string(),
+        _ if hex => format!("0x{n:0width$X}", width = size * 2),
+        _ if t.signed() => {
+            let shift = 128 - size * 8;
+            (((n << shift) as i128) >> shift).to_string()
+        }
+        _ => n.to_string(),
+    }
+}
+
+// ── The editor ──────────────────────────────────────────────────────────────
+
+/// A running search: what it looks for, and how far it got.
+struct Session {
+    t: ScanType,
+    space: String,
+    hex: bool,
+    results: u64,
+    scans: u32,
+    message: String,
+}
+
+pub struct Scanner {
+    focus: FocusHandle,
+    value: Entity<InputState>,
+    value2: Entity<InputState>,
+    t: ScanType,
+    compare: Compare,
+    hex: bool,
+    aligned: bool,
+    space: String,
+    session: Option<Session>,
+    rows: Vec<pb::SearchResult>,
+    offset: u64,
+    busy: Option<String>,
+    problem: Option<String>,
+    pointers: Option<(u64, Result<Vec<String>, String>)>,
+    _poll: Task<()>,
+}
+
+impl Scanner {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
+        let value2 = cx.new(|cx| InputState::new(window, cx).placeholder("and"));
+        // The values now, while results show.
+        let poll = cx.spawn(async move |this, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.session.is_some() && this.busy.is_none() && target::is_connected(cx)
+                        {
+                            this.page(this.offset, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            focus: cx.focus_handle(),
+            value,
+            value2,
+            t: ScanType::U32,
+            compare: Compare::Equal,
+            hex: false,
+            aligned: true,
+            space: String::new(),
+            session: None,
+            rows: Vec::new(),
+            offset: 0,
+            busy: None,
+            problem: None,
+            pointers: None,
+            _poll: poll,
+        }
+    }
+
+    fn spaces(cx: &App) -> Vec<pb::MemorySpace> {
+        target::description(cx)
+            .map(|d| {
+                d.spaces
+                    .iter()
+                    .filter(|s| {
+                        s.size > 0 && s.size <= 64 << 20 && s.kind != pb::SpaceKind::Io as i32
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn big_endian(&self, cx: &App) -> bool {
+        let id = self
+            .session
+            .as_ref()
+            .map(|s| s.space.clone())
+            .unwrap_or_else(|| self.space.clone());
+        Self::spaces(cx).iter().any(|s| s.id == id && s.big_endian)
+    }
+
+    fn page(&mut self, at: u64, cx: &mut Context<Self>) {
+        let Some(cdp) = target::connection(cx) else {
+            return;
+        };
+        let task = cdp::run(async move {
+            cdp.search_client()
+                .results(pb::SearchResultsRequest {
+                    offset: at,
+                    limit: PAGE,
+                })
+                .await
+        });
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            if let Ok(Ok(r)) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.rows = r.into_inner().results;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn values(&self, cx: &App) -> Result<(Option<pb::Value>, Option<pb::Value>), String> {
+        let t = self.session.as_ref().map(|s| s.t).unwrap_or(self.t);
+        let need = self.compare.info().3;
+        let be = self.big_endian(cx);
+        let value = |input: &Entity<InputState>| -> Result<pb::Value, String> {
+            Ok(pb::Value {
+                bytes: encode_value(&input.read(cx).value(), t, self.hex, be)?,
+                u64: None,
+            })
+        };
+        Ok((
+            (need >= 1).then(|| value(&self.value)).transpose()?,
+            (need >= 2).then(|| value(&self.value2)).transpose()?,
+        ))
+    }
+
+    fn scan(&mut self, cx: &mut Context<Self>) {
+        let Some(cdp) = target::connection(cx) else {
+            return;
+        };
+        let (value, value_to) = match self.values(cx) {
+            Ok(v) => v,
+            Err(e) => {
+                self.problem = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let first = self.session.is_none();
+        let spaces = Self::spaces(cx);
+        let Some(space) = spaces
+            .iter()
+            .find(|s| s.id == self.space)
+            .or(spaces.iter().find(|s| s.id == "ee-ram"))
+            .or(spaces.first())
+            .cloned()
+        else {
+            self.problem = Some("The emulator has no memory to scan.".into());
+            cx.notify();
+            return;
+        };
+        let (t, compare, hex, aligned) = (self.t, self.compare, self.hex, self.aligned);
+        self.busy = Some(if first {
+            "First Scan…".into()
+        } else {
+            "Next Scan…".into()
+        });
+        self.problem = None;
+        cx.notify();
+        let started = Instant::now();
+        let space_id = space.id.clone();
+        let task = cdp::run(async move {
+            let mut client = cdp.search_client();
+            if first {
+                client
+                    .start(pb::StartSearchRequest {
+                        ranges: vec![pb::AddressRange {
+                            space: space.id.clone(),
+                            address: 0,
+                            length: space.size,
+                        }],
+                        r#type: t.wire() as i32,
+                        comparison: compare.wire() as i32,
+                        value,
+                        value_to,
+                        aligned: aligned && !t.is_pattern(),
+                        big_endian: None,
+                    })
+                    .await
+            } else {
+                client
+                    .next(pb::NextSearchRequest {
+                        comparison: compare.wire() as i32,
+                        value,
+                        value_to,
+                    })
+                    .await
+            }
+        });
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(Ok(r)) => {
+                        let r = r.into_inner();
+                        let secs = started.elapsed().as_secs_f32();
+                        let space = this
+                            .session
+                            .as_ref()
+                            .map(|s| s.space.clone())
+                            .unwrap_or(space_id);
+                        this.session = Some(Session {
+                            t: this.session.as_ref().map(|s| s.t).unwrap_or(t),
+                            space,
+                            hex,
+                            results: r.results,
+                            scans: r.scans,
+                            message: format!(
+                                "{} result{} · {secs:.1} s",
+                                r.results,
+                                if r.results == 1 { "" } else { "s" }
+                            ),
+                        });
+                        // A next scan compares against what was found.
+                        if first {
+                            this.compare = Compare::Changed;
+                        }
+                        this.offset = 0;
+                        this.page(0, cx);
+                    }
+                    Ok(Err(s)) => this.problem = Some(cdp::describe(&s)),
+                    Err(e) => this.problem = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some(cdp) = target::connection(cx) else {
+            return;
+        };
+        let task =
+            cdp::run(async move { cdp.search_client().undo(pb::UndoSearchRequest {}).await });
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(r)) => {
+                        let r = r.into_inner();
+                        if let Some(s) = &mut this.session {
+                            s.results = r.results;
+                            s.scans = r.scans;
+                            s.message = format!("Back to {} results.", r.results);
+                        }
+                        this.offset = 0;
+                        this.page(0, cx);
+                    }
+                    Ok(Err(s)) => this.problem = Some(cdp::describe(&s)),
+                    Err(e) => this.problem = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        if let Some(cdp) = target::connection(cx) {
+            cdp::spawn(async move {
+                let _ = cdp.search_client().end(pb::EndSearchRequest {}).await;
+            });
+        }
+        self.session = None;
+        self.rows.clear();
+        self.pointers = None;
+        self.compare = Compare::Equal;
+        cx.notify();
+    }
+
+    fn write(&mut self, address: pb::Address, window: &mut Window, cx: &mut Context<Self>) {
+        let t = self.session.as_ref().map(|s| s.t).unwrap_or(self.t);
+        let hex = self.hex;
+        let be = self.big_endian(cx);
+        let weak = cx.entity().downgrade();
+        quick_input::prompt(
+            format!("Write a {} at {:08X}", t.label(), address.address),
+            move |text, _, cx| {
+                let Ok(bytes) = encode_value(&text, t, hex, be) else {
+                    return;
+                };
+                let Some(cdp) = target::connection(cx) else {
+                    return;
+                };
+                let address = address.clone();
+                let task = cdp::run(async move {
+                    cdp.memory_client()
+                        .write(pb::WriteMemoryRequest {
+                            address: Some(address),
+                            data: bytes,
+                        })
+                        .await
+                });
+                let weak = weak.clone();
+                cx.spawn(async move |cx: &mut AsyncApp| {
+                    let _ = task.await;
+                    let _ = weak.update(cx, |this, cx| this.page(this.offset, cx));
+                })
+                .detach();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn find_pointers(&mut self, address: pb::Address, cx: &mut Context<Self>) {
+        let Some(cdp) = target::connection(cx) else {
+            return;
+        };
+        let at = address.address;
+        self.pointers = Some((at, Ok(Vec::new())));
+        cx.notify();
+        let task = cdp::run(async move {
+            cdp.search_client()
+                .find_pointers(pb::FindPointersRequest {
+                    target: Some(address),
+                    ranges: Vec::new(),
+                    max_depth: 3,
+                    max_offset: 0x1000,
+                    limit: 500,
+                })
+                .await
+        });
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.pointers = Some((
+                    at,
+                    match result {
+                        Ok(Ok(r)) => Ok(r
+                            .into_inner()
+                            .chains
+                            .iter()
+                            .map(|c| {
+                                let base = c.base.as_ref().map(|a| a.address).unwrap_or(0);
+                                let n = c.offsets.len();
+                                let mut text = format!("[{base:08X}]");
+                                for (i, o) in c.offsets.iter().enumerate() {
+                                    if i + 1 < n {
+                                        text.push_str(&format!(" → [+{o:X}]"));
+                                    } else {
+                                        text.push_str(&format!(" + {o:X}"));
+                                    }
+                                }
+                                text
+                            })
+                            .collect()),
+                        Ok(Err(s)) => Err(cdp::describe(&s)),
+                        Err(e) => Err(e),
+                    },
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Focusable for Scanner {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn tool(
+    id: impl Into<SharedString>,
+    glyph: Glyph,
+    label: Option<String>,
+    enabled: bool,
+    active: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(gpui_kit::ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .h(px(24.))
+        .px(px(7.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if active {
+            theme::focus_border()
+        } else {
+            theme::input_border()
+        })
+        .bg(if active {
+            theme::button_bg()
+        } else {
+            theme::input_bg()
+        })
+        .when(active, |d| d.text_color(theme::button_fg()))
+        .when(!enabled, |d| d.opacity(0.4))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(|s| s.bg(theme::dropdown_border()))
+        })
+        .child(icon(glyph, px(14.)).when(active, |i| i.text_color(theme::button_fg())))
+        .children(label)
+}
+
+fn muted(text: impl Into<SharedString>) -> gpui_kit::Div {
+    div()
+        .text_color(theme::description_foreground())
+        .child(text.into())
+}
+
+impl Render for Scanner {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let connected = target::is_connected(cx);
+        let page = div()
+            .id("scanner")
+            .track_focus(&self.focus)
+            .size_full()
+            .overflow_y_scroll()
+            .bg(theme::editor_bg());
+        if !connected {
+            return page
+                .child(div().p(px(16.)).child(muted(
+                    "No emulator is connected. Start one from Run and Debug to scan its memory.",
+                )))
+                .into_any_element();
+        }
+        if !target::has_capability(cx, "search") {
+            return page
+                .child(div().p(px(16.)).child(muted(
+                    "This emulator does not search memory (no Search service).",
+                )))
+                .into_any_element();
+        }
+        let first = self.session.is_none();
+        let t = self.session.as_ref().map(|s| s.t).unwrap_or(self.t);
+        let compares: Vec<Compare> = COMPARES
+            .iter()
+            .filter(|c| if first { c.2 } else { c.3 })
+            .filter(|c| !t.is_pattern() || c.0.fits_patterns())
+            .map(|c| c.0)
+            .collect();
+        if !compares.contains(&self.compare) {
+            self.compare = compares[0];
+        }
+        let need = self.compare.info().3;
+        let spaces = Self::spaces(cx);
+        let space_id = if spaces.iter().any(|s| s.id == self.space) {
+            self.space.clone()
+        } else {
+            spaces
+                .iter()
+                .find(|s| s.id == "ee-ram")
+                .or(spaces.first())
+                .map(|s| s.id.clone())
+                .unwrap_or_default()
+        };
+        self.space = space_id.clone();
+        let idle = self.busy.is_none();
+
+        let weak = cx.entity().downgrade();
+        let type_picker = gpui_kit::component::button::Button::new("scan-type")
+            .label(t.label())
+            .dropdown_caret(true)
+            .xsmall()
+            .disabled(!first)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (value, title) in TYPES {
+                    let weak = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(title).checked(value == t).on_click(
+                        move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.t = value;
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
+        let weak = cx.entity().downgrade();
+        let current = self.compare;
+        let compare_picker = gpui_kit::component::button::Button::new("scan-compare")
+            .label(current.info().0)
+            .dropdown_caret(true)
+            .xsmall()
+            .dropdown_menu(move |mut menu, _, _| {
+                for c in &compares {
+                    let weak = weak.clone();
+                    let c = *c;
+                    menu = menu.item(
+                        PopupMenuItem::new(c.info().0)
+                            .checked(c == current)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.compare = c;
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+        let weak = cx.entity().downgrade();
+        let space_label = spaces
+            .iter()
+            .find(|s| s.id == space_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let space_picker = gpui_kit::component::button::Button::new("scan-space")
+            .label(space_label)
+            .dropdown_caret(true)
+            .xsmall()
+            .disabled(!first)
+            .dropdown_menu(move |mut menu, _, _| {
+                for s in &spaces {
+                    let weak = weak.clone();
+                    let id = s.id.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("{} · {} MB", s.name, (s.size >> 20).max(1)))
+                            .checked(id == space_id)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.space = id.clone();
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+        let check = |id: &'static str, on: bool, label: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .size(px(15.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(theme::input_border())
+                        .bg(theme::input_bg())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(on, |d| d.child(icon(icons::CHECK, px(13.)))),
+                )
+                .child(label)
+        };
+        let form = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .border_b_1()
+            .border_color(theme::widget_border())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(type_picker)
+                    .child(compare_picker)
+                    .when(need >= 1, |d| {
+                        d.child(div().w(px(160.)).child(Input::new(&self.value).xsmall()))
+                    })
+                    .when(need >= 2, |d| {
+                        d.child(div().w(px(160.)).child(Input::new(&self.value2).xsmall()))
+                    })
+                    .when(!t.is_pattern(), |d| {
+                        d.child(check("scan-hex", self.hex, "Hex").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.hex = !this.hex;
+                                cx.notify();
+                            },
+                        )))
+                    })
+                    .when(first && !t.is_pattern(), |d| {
+                        d.child(check("scan-aligned", self.aligned, "Aligned").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.aligned = !this.aligned;
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(space_picker),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        tool(
+                            "scan-run",
+                            icons::SEARCH,
+                            Some(if first {
+                                "First Scan".into()
+                            } else {
+                                "Next Scan".into()
+                            }),
+                            idle,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
+                    )
+                    .child(
+                        tool(
+                            "scan-undo",
+                            icons::DISCARD,
+                            Some("Undo Scan".into()),
+                            idle && self.session.as_ref().is_some_and(|s| s.scans > 1),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
+                    )
+                    .child(
+                        tool(
+                            "scan-new",
+                            icons::NEW_FILE,
+                            Some("New Scan".into()),
+                            idle && !first,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
+                    )
+                    .child(div().flex_1())
+                    .when_some(self.busy.clone(), |d, b| d.child(muted(b)))
+                    .when_some(
+                        self.session
+                            .as_ref()
+                            .map(|s| format!("Scan {}: {}", s.scans, s.message)),
+                        |d, m| d.child(muted(m)),
+                    ),
+            )
+            .when_some(self.problem.clone(), |d, p| {
+                d.child(div().text_color(rgb(0xf48771)).child(p))
+            });
+
+        // ── Results ──
+        let be = self.big_endian(cx);
+        let console = super::cheats::console_id(cx);
+        let hex = self.session.as_ref().map(|s| s.hex).unwrap_or(self.hex);
+        let mut table = div().flex().flex_col().px(px(12.)).py(px(8.)).child(
+            div()
+                .flex()
+                .gap(px(12.))
+                .py(px(3.))
+                .text_size(px(11.5))
+                .text_color(theme::description_foreground())
+                .child(div().w(px(100.)).child("Address"))
+                .child(div().w(px(160.)).child("Value"))
+                .child(div().w(px(160.)).child("Previous"))
+                .child(div().flex_1()),
+        );
+        let mut codes_all: Vec<String> = Vec::new();
+        for (i, r) in self.rows.iter().enumerate() {
+            let address = r.address.clone().unwrap_or_default();
+            let now = r
+                .value
+                .as_ref()
+                .map(|v| format_value(&v.bytes, t, hex, be))
+                .unwrap_or_else(|| "?".into());
+            let before = r
+                .previous
+                .as_ref()
+                .map(|v| format_value(&v.bytes, t, hex, be))
+                .unwrap_or_default();
+            let bytes = r
+                .value
+                .as_ref()
+                .or(r.previous.as_ref())
+                .map(|v| v.bytes.clone())
+                .unwrap_or_default();
+            let codes =
+                super::consoles::write_codes(&console, &address.space, address.address, &bytes)
+                    .unwrap_or_default();
+            codes_all.extend(codes.iter().cloned());
+            let changed = !before.is_empty() && before != now;
+            let (go, wr, ptr) = (address.clone(), address.clone(), address.clone());
+            let copy = codes.join("\n");
+            table = table.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .h(px(24.))
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(12.5))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("scan-go-{i}")))
+                            .w(px(100.))
+                            .text_color(theme::text_link())
+                            .cursor_pointer()
+                            .child(format!("{:08X}", address.address))
+                            .on_click(move |_, window, cx| {
+                                super::memory::show(go.space.clone(), go.address, window, cx)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .truncate()
+                            .when(changed, |d| d.text_color(rgb(0xe8a030)))
+                            .child(now),
+                    )
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .truncate()
+                            .text_color(theme::description_foreground())
+                            .child(before),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .child(
+                                tool(format!("scan-write-{i}"), icons::EDIT, None, true, false)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.write(wr.clone(), window, cx)
+                                    })),
+                            )
+                            .child(
+                                tool(
+                                    format!("scan-code-{i}"),
+                                    icons::COPY,
+                                    None,
+                                    !copy.is_empty(),
+                                    false,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                                }),
+                            )
+                            .child(
+                                tool(
+                                    format!("scan-ptr-{i}"),
+                                    icons::REFERENCES,
+                                    None,
+                                    true,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.find_pointers(ptr.clone(), cx),
+                                )),
+                            ),
+                    ),
+            );
+        }
+        let total = self.session.as_ref().map(|s| s.results).unwrap_or(0);
+        let offset = self.offset;
+        let pager = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(12.))
+            .when(total > 0, |d| {
+                d.child(
+                    muted(format!(
+                        "{}–{} of {total}",
+                        offset + 1,
+                        (offset + PAGE as u64).min(total)
+                    ))
+                    .text_size(px(12.)),
+                )
+                .child(
+                    tool("scan-prev", icons::CHEVRON_LEFT, None, offset > 0, false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.offset = this.offset.saturating_sub(PAGE as u64);
+                            this.page(this.offset, cx);
+                        }),
+                    ),
+                )
+                .child(
+                    tool(
+                        "scan-next",
+                        icons::CHEVRON_RIGHT,
+                        None,
+                        offset + (PAGE as u64) < total,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.offset += PAGE as u64;
+                        this.page(this.offset, cx);
+                    })),
+                )
+                .child(div().flex_1())
+                .child(
+                    tool(
+                        "scan-codes",
+                        icons::COPY,
+                        Some("Copy Page as Codes".into()),
+                        !codes_all.is_empty(),
+                        false,
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(codes_all.join("\n")))
+                    }),
+                )
+            });
+        let pointers = self.pointers.as_ref().map(|(at, chains)| {
+            let mut d = div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .m(px(12.))
+                .p(px(8.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::widget_border())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(format!("Pointers to {at:08X}")),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            tool("scan-ptr-close", icons::CLOSE, None, true, false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pointers = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                );
+            match chains {
+                Ok(c) if c.is_empty() => {
+                    d = d.child(
+                        muted("Looking… (no chains of up to 3 pointers yet)").text_size(px(12.)),
+                    )
+                }
+                Ok(c) => {
+                    for line in c.iter().take(200) {
+                        d = d.child(
+                            div()
+                                .font_family(theme::MONO_FONT)
+                                .text_size(px(12.))
+                                .child(line.clone()),
+                        );
+                    }
+                }
+                Err(e) => d = d.child(div().text_color(rgb(0xf48771)).child(e.clone())),
+            }
+            d
+        });
+        page.child(form)
+            .when(self.session.is_some(), |d| d.child(table).child(pager))
+            .children(pointers)
+            .when(self.session.is_none(), |d| {
+                d.child(div().p(px(12.)).line_height(relative(1.5)).child(muted(
+                    "Pick a value type and what to look for, then First Scan. Change the value in the game, then Next Scan (Changed, Increased…) until few addresses are left.",
+                )))
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_and_formats_values() {
+        assert_eq!(
+            encode_value("1000", ScanType::U32, false, false).unwrap(),
+            1000u32.to_le_bytes()
+        );
+        assert_eq!(
+            encode_value("3E8", ScanType::U32, true, false).unwrap(),
+            1000u32.to_le_bytes()
+        );
+        assert_eq!(
+            encode_value("-1", ScanType::I16, false, false).unwrap(),
+            [0xff, 0xff]
+        );
+        assert_eq!(
+            encode_value("-1", ScanType::U8, false, false).unwrap(),
+            [0xff]
+        );
+        assert!(encode_value("256", ScanType::U8, false, false).is_err());
+        assert!(encode_value("128", ScanType::I8, false, false).is_err());
+        assert_eq!(
+            encode_value("1.5", ScanType::F32, false, false).unwrap(),
+            1.5f32.to_le_bytes()
+        );
+        assert_eq!(
+            encode_value("DE AD", ScanType::Bytes, false, false).unwrap(),
+            [0xde, 0xad]
+        );
+        assert_eq!(
+            encode_value("1", ScanType::U16, false, true).unwrap(),
+            [0, 1]
+        );
+        assert_eq!(
+            format_value(&[0xff, 0xff], ScanType::I16, false, false),
+            "-1"
+        );
+        assert_eq!(
+            format_value(&1000u32.to_le_bytes(), ScanType::U32, true, false),
+            "0x000003E8"
+        );
+        assert_eq!(format_value(b"AB\x01", ScanType::Text, false, false), "AB·");
+    }
+}

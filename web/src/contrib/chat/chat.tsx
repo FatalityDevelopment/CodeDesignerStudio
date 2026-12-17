@@ -14,7 +14,6 @@ import { activeCode } from '../files/files';
 import { loadMonaco } from '../files/textFiles';
 import { ChatView } from './chatView';
 import { activateUsage } from './usageEditor';
-import { packSettingsSection } from '../packs/manifest';
 
 function when(ms: number): string {
   const minutes = Math.round((Date.now() - ms) / 60_000);
@@ -62,22 +61,6 @@ export function activateChat(): void {
         type: 'array', items: { type: 'string' }, default: [], order: 6,
         description: "MCP servers kept out of the chat, by name (set by the MCP Servers page's In chat switches): their tools are not sent, which saves tokens. Code Designer's own (studio, ps2emulator, ndsemulator) are not started at all.",
       },
-    },
-  });
-  registerConfiguration({
-    id: 'ps2Emulator', title: 'Ps2Emulator', order: 15, parent: packSettingsSection('ps2'), properties: {
-      'ps2Emulator.path': { type: 'string', default: '', common: true, order: 1, description: 'Path to Ps2Emulator (ps2.exe).' },
-      'ps2Emulator.debugServer': { type: 'string', default: '127.0.0.1:28100', order: 2, description: 'Address of Ps2Emulator\'s debug server (ps2 … --debug-server).' },
-      'ps2Emulator.bios': { type: 'string', default: '', common: true, order: 3, description: 'The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer: use your own dump.' },
-      'ps2Emulator.nvram': { type: 'string', default: '', order: 4, description: 'The NVRAM file beside the BIOS (scphNNNNN.nvm). Empty: Ps2Emulator uses its own.' },
-      'ps2Emulator.memoryCard1': { type: 'string', default: '', common: true, order: 4.1, description: 'The memory card in slot 1 when Studio starts Ps2Emulator (--memcard): a card image (.ps2) or a folder of saves, as PCSX2\'s folder memory cards. Created blank if missing; saved when the emulator stops. Empty: the slot starts empty (a console workspace\'s cards still go in).' },
-      'ps2Emulator.memoryCard2': { type: 'string', default: '', order: 4.2, description: 'The memory card in slot 2 (--memcard2): a card image or a folder of saves, as for slot 1.' },
-      'ps2Emulator.fastBoot': { type: 'boolean', default: true, common: true, order: 4.5, description: 'Skip the BIOS logo and browser when Studio starts a game disc (--fast-boot): the BIOS boots its kernels, then the game starts where it would start the browser, with the console\'s language and region settings from NVRAM. Off: the full BIOS boot, as on a console.' },
-      'ps2Emulator.renderer': { type: 'string', default: 'auto', enum: ['auto', 'gpu', 'cpu'], enumDescriptions: ['Automatic: the GPU renderer when a Vulkan device can run it, else the software renderer.', 'The GPU renderer (Vulkan compute), falling back to the software renderer without a usable device.', 'The software renderer on the CPU: slower, but the reference, and independent of the graphics card and its driver.'], order: 4.6, description: 'How Ps2Emulator draws the PS2\'s graphics (--renderer). Takes effect at the next start.' },
-      'ps2Emulator.gpu': { type: 'string', default: '', order: 4.7, description: 'The graphics card the GPU renderer uses (--gpu): part of its name, any case, e.g. Radeon, GeForce or Intel; `ps2 gpus` lists the cards Ps2Emulator sees. Empty: automatic (an integrated GPU before a dedicated one). A name no card here has falls back to automatic. Takes effect at the next start.' },
-      'ps2Emulator.network': { type: 'boolean', default: false, common: true, order: 5, description: 'Plug in the network adapter (DEV9) when Studio starts Ps2Emulator (--network): games go online through its built-in NAT. Takes effect at the next start.' },
-      'ps2Emulator.online': { type: 'boolean', default: false, common: true, order: 5.5, description: 'Run the private online servers (DNAS, and the Medius servers SOCOM II and other games use) inside Ps2Emulator when Studio starts it (--online, which plugs in the network adapter too): the console finds them where it found Sony\'s. Their settings are under PS2 Online, their log is the PS2 Online output channel, and their state the Online Servers screen (Run > Online Servers). Takes effect at the next start.' },
-      'ps2Emulator.hdd': { type: 'string', default: '', common: true, order: 6, description: 'A hard disk image (a raw image, as PCSX2\'s DEV9hdd.raw) for the network adapter\'s hard disk (--hdd). Empty: no hard disk. Console Setup > Memory Cards & Storage creates one while the emulator runs.' },
     },
   });
 

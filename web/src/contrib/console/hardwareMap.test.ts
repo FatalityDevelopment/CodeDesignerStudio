@@ -4,6 +4,7 @@ import {
   coverage, coverageText, decodeFields, fieldText, registerAt, valueOf, withHardwareMaps, type HardwareMap,
 } from './hardwareMap';
 import ps2MapText from '../../../../packs/ps2/knowledge/hardware.json?raw';
+import ndsMapText from '../../../../packs/nds/knowledge/hardware.json?raw';
 
 const chcr: IoRegister = {
   name: 'D2_CHCR', address: 0x1000a000, bits: 32, access: 'IO_ACCESS_READ_WRITE', description: 'GIF channel control',
@@ -95,5 +96,19 @@ describe('register maps from packs', () => {
     expect(hit?.register.name).toBe('D2_CHCR');
     expect(decodeFields(hit!.register, 0x100n).find(f => f.field.name === 'STR')?.value).toBe(1n);
     expect(ps2.spaces.iop.flatMap(b => b.io_registers).find(r => r.name === 'I_STAT')?.address).toBe(0x1f801070);
+  });
+
+  it('read the DS pack map, for both CPUs', () => {
+    const nds = JSON.parse(ndsMapText) as HardwareMap;
+    expect(nds.format).toBe(1);
+    const base = target([region('io', 0x04000000, 0x01000000, [])]);
+    const d = withHardwareMaps({
+      ...base, system: { ...base.system, id: 'nds' }, spaces: [{ ...base.spaces[0], id: 'arm9' }, { ...base.spaces[0], id: 'arm7' }],
+    }, [nds]);
+    expect(registerAt(d.spaces[0].regions, 0x04000208)?.register.name).toBe('IME');
+    expect(registerAt(d.spaces[0].regions, 0x04000130)?.register.bits).toBe(16);
+    expect(registerAt(d.spaces[0].regions, 0x04100000)?.register.name).toBe('IPCFIFORECV');
+    expect(registerAt(d.spaces[1].regions, 0x04000304)?.register.name).toBe('POWCNT2');
+    expect(registerAt(d.spaces[1].regions, 0x04000400)?.register.name).toBe('SOUND0CNT');
   });
 });

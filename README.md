@@ -187,6 +187,47 @@ sense for PCSX2; here each feature is rebuilt cleanly against the emulators' own
   hold, drag the sticks. Build Joker picks a button combination, finds the game's pad word and writes the
   activator code. The panel button on its toolbar (or F11) hides the Joker panel, so only the controller shows
   while playing.
+- **Debug toolbar** (native): while an emulator runs, VS Code's floating toolbar sits over the editor tabs with
+  Continue/Pause, Step Over, Step (one instruction), Step Out, Reset, Controller and Stop; drag its gripper sideways
+  and it stays there (`debug.toolBarLocation`: floating or hidden). The Run view's Emulator card is grey while
+  idle, green while running, red while paused and amber while an AI is at work (the chat, or an agent using
+  Studio's tools). Output follows its last line until you scroll up; a click in it, switching channel or coming back
+  to the window follows it again.
+- **Cheats** (native): the Run view's Cheats pane takes raw codes or Code Designer Script, compiles them with the
+  emulator's own compiler (`ps2 cds compile - --json`) and sends them once or to its cheat engine. The Cheat Manager
+  keeps a game's cheat lists (`cheats/<serial>/<list>.json` in the open folder, or Studio's folder with none open,
+  the web build's files): tick, name, section, source compiled as you type, notes; Compile, Send, Save .bin.
+  Codes in a device's own format are recognised and read first: PS2 CodeBreaker v1/v7, Action Replay v1/v2/MAX and
+  GameShark/Xploder codes become raw codes; DS codes are written in the format the emulator's engine runs.
+- **Convert Cheat Codes** (native, Cheats: Code Converter): the web build's converter, with the packs' formats
+  ported to Rust (`native/src/contrib/console/cheat_formats/`, registered in `platform::cheats`): every PS2 format
+  omniconvert knows, Action Replay DS / CodeBreaker DS / raw, and the Xbox's raw codes. Auto-detect, Swap, the
+  formats' options, Copy and Open in Editor; checked against the same omniconvert and cb2util vectors.
+- **Code Designer Script files** (native): `.cds` files are highlighted and checked by the emulator's compiler a
+  moment after typing stops (errors and warnings under the text). CDS: Compile writes the codes to the CDS output;
+  CDS: Apply checks the script's asserts, puts its codes in the cheat engine and sets its breakpoints and
+  watchpoints. Languages like this register through `contributions::register_text_language`.
+- **Snapshots and Memory Diff** (native): the Snapshot Manager (Run view's camera button) takes snapshots of the
+  running game (the chosen memory, the screen, the machine state) into the web build's `snapshots/<serial>/`
+  folders, restores, renames, notes, deletes and compares them, and reads one address in every snapshot (Address
+  History). Memory Diff is Code Designer's GitHub-style diff: side A and B (memory now or a snapshot) and a range,
+  16-byte rows in hunks with context and expanders, unified or split, bytes (with text) or words, a hunk navigator
+  and diffstat; a hunk's changed words copy as codes.
+- **Cheat Scanner** (native, Run: Cheat Scanner): first scan / next scan in the emulator (CDP Search) for integers,
+  floats, text or byte patterns, results with live values, write a value, copy as codes, pointer chains.
+- **Access Trace** (native, Run: Access Trace, or Trace Accesses on a Memory Map row): records which instructions
+  load and store in chosen ranges (the emulator's Trace service), listed with the CPU, PC, function, register and
+  value.
+- **Console packs** (native, the Consoles view): packs are read from disk at run time, never compiled into Studio:
+  the repository's `packs/` folder, and packs the user installs (Install from Folder copies a pack folder into
+  `%APPDATA%\CodeDesignerStudio\packs`, taking the place of the repository's with its id). A pack's console.json gives the console's launch configurations, emulators, settings, game list, cover source and
+  controller pictures at run time. The view shows where each console stands; an emulator whose set path is gone
+  runs from the copy Studio finds (Studio's install of it, `Desktop\<Emulator>\bin`, or PATH). Details, Enable /
+  Disable, Uninstall and Set Path on each pack.
+- **Token Usage and Agents & Skills** (native, the chat's title bar): Token Usage asks Claude Code what fills the
+  chat's context (its /context and /usage over the control channel) and adds up each turn and tool result; the
+  context meter sits in the chat header and the status bar. Agents & Skills lists and creates agents, skills,
+  commands, CLAUDE.md files and hooks for you and for the open folder, with Claude Code's built-in ones read-only.
 - **Game artwork:** the Run view shows the loaded game's box cover and title (from the pack's game list when the
   emulator gives only a serial). Covers come from your own artwork folder for the console when you name one
   (Settings > Emulators > Artwork Folders; images named by No-Intro title or by serial, matched against the game
