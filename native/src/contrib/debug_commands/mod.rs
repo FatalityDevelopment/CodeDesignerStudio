@@ -1181,6 +1181,13 @@ fn pick_and_run(window: &mut Window, cx: &mut App) {
 }
 
 pub fn activate(cx: &mut App) {
+    crate::platform::menus::register(
+        cx,
+        crate::platform::menus::MenuEntry::new("view", "4_online", 3., "debugCommands.show")
+            .title("Debug Commands (Bots and Scripts)")
+            .in_submenu(crate::contrib::console::EMULATOR_MENU),
+    );
+
     configuration::register(
         cx,
         Section {
