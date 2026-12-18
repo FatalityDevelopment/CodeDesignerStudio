@@ -656,8 +656,10 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
         .flex_1()
         .flex_basis(px(0.))
         .map(|mut d| {
-            // Its share of the editor area (the sash beside it moves it).
-            d.style().flex_grow = Some(group.size);
+            // Its share of the editor area (the sash beside it moves it). Shares are scaled to add up to 1, so the
+            // groups fill the area whatever is left after one closes (shares under 1 in all leave space empty).
+            let total: f32 = wb.groups.iter().map(|g| g.size).sum();
+            d.style().flex_grow = Some(if total > 0. { group.size / total } else { 1. });
             d
         })
         .min_w_0()

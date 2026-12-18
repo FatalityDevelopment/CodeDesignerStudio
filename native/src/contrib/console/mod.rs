@@ -3,11 +3,13 @@
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
 mod access_trace;
+mod address_editor;
 mod ai_cheats;
 mod ai_code;
 mod ai_labels;
 mod ai_progress;
 mod ai_studio;
+mod bridge;
 pub mod cdp;
 mod cds_language;
 mod cheat_archive;
@@ -934,7 +936,51 @@ fn open_editor(
     crate::workbench::editors::open_editor(input, true, window, cx);
 }
 
+/// View › Emulator, which lists every page of the emulator.
+pub const EMULATOR_MENU: &str = "emulator";
+
 pub fn activate(cx: &mut App) {
+    // View › Emulator: every page of the emulator, for those who do not use the command palette. Other features
+    // (online, debug commands, packs) put theirs in it too.
+    menus::register_submenu(cx, "view", "1_open", 2., EMULATOR_MENU, "Emulator");
+    for (group, order, command, title) in [
+        ("1_game", 1., "console.openGame", "Game"),
+        ("1_game", 2., "console.controller", "Controller"),
+        ("1_game", 3., "console.setup", "Console Setup"),
+        ("1_game", 4., "console.showOutput", "Emulator Output"),
+        ("2_debug", 1., "console.openDisassembly", "Disassembly"),
+        ("2_debug", 2., "console.openMemory", "Memory"),
+        ("2_debug", 3., "console.openMemoryDump", "Open Memory Dump…"),
+        ("2_debug", 4., "console.openLabelManager", "Label Manager"),
+        ("2_debug", 5., "console.accessTrace", "Access Trace"),
+        ("2_debug", 6., "console.memoryDiff", "Memory Diff"),
+        ("2_debug", 7., "console.snapshotManager", "Snapshot Manager"),
+        ("2_debug", 8., "console.structFinder", "Struct Finder"),
+        (
+            "2_debug",
+            9.,
+            "console.functionSignatures",
+            "Function Signatures",
+        ),
+        ("3_cheats", 1., "console.cheatManager", "Cheat Manager"),
+        ("3_cheats", 2., "console.scanner", "Cheat Scanner"),
+        ("3_cheats", 3., "console.cheatArchive", "Cheat Archive"),
+        ("3_cheats", 4., "cheats.convert", "Code Converter"),
+        ("3_cheats", 5., "console.codePorter", "Code Porter"),
+        ("3_cheats", 6., "console.codeHunter", "Code Hunter"),
+        ("3_cheats", 7., "console.hookWizard", "Hook Wizard"),
+        ("3_cheats", 8., "console.modMenuBuilder", "Mod-Menu Builder"),
+        ("3_cheats", 9., "console.testRun", "Code Test Run"),
+        ("5_more", 2., "console.compatibility", "Game Compatibility"),
+    ] {
+        menus::register(
+            cx,
+            MenuEntry::new("view", group, order, command)
+                .title(title)
+                .in_submenu(EMULATOR_MENU),
+        );
+    }
+
     register_settings(cx);
     ai_labels::register(cx);
     ai_cheats::register(cx);
@@ -942,6 +988,7 @@ pub fn activate(cx: &mut App) {
     ai_progress::register(cx);
     ai_studio::register(cx);
     data_formats::register(cx);
+    bridge::start(cx);
     contributions::register_editor_type(cx, disassembly::DISASSEMBLY, |_, window, cx| {
         let view = cx.new(|cx| disassembly::Disassembly::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());

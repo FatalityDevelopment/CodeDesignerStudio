@@ -688,6 +688,38 @@ pub fn user_label_at(cx: &App, space: &str, address: u64) -> Option<LabelEntry> 
 
 /// Names an address in the set labels go in, or removes your name for it when `name` is empty.
 pub fn set_user_label(cx: &mut App, space: &str, address: u64, name: &str) -> Result<(), String> {
+    put_user_label(cx, space, address, name, None)
+}
+
+/// Names an address and sets its comment (empty: none), as the Address Editor saves them; an empty name removes
+/// your label and its comment.
+pub fn set_user_label_and_comment(
+    cx: &mut App,
+    space: &str,
+    address: u64,
+    name: &str,
+    comment: &str,
+) -> Result<(), String> {
+    let comment = comment.trim();
+    if name.trim().is_empty() && !comment.is_empty() {
+        return Err("A comment is kept with a label: name the address too.".into());
+    }
+    put_user_label(
+        cx,
+        space,
+        address,
+        name,
+        Some((!comment.is_empty()).then(|| comment.to_owned())),
+    )
+}
+
+fn put_user_label(
+    cx: &mut App,
+    space: &str,
+    address: u64,
+    name: &str,
+    comment: Option<Option<String>>,
+) -> Result<(), String> {
     if space != EE_SPACE {
         return Err("Labels are kept for EE addresses.".into());
     }
@@ -703,13 +735,16 @@ pub fn set_user_label(cx: &mut App, space: &str, address: u64, name: &str) -> Re
         }
         return Ok(());
     }
-    let entry = LabelEntry {
+    let mut entry = LabelEntry {
         name: name.trim().to_owned(),
         ..existing.unwrap_or_else(|| LabelEntry {
             address: hex_address(address),
             ..Default::default()
         })
     };
+    if let Some(comment) = comment {
+        entry.comment = comment;
+    }
     put_entry(cx, &set, entry);
     Ok(())
 }
