@@ -117,8 +117,12 @@ pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba, bool)> {
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
-            let colour = register_colour(&word).unwrap_or(palette.text);
-            out.push((word, colour, false));
+            match register_colour(&word) {
+                Some(colour) => out.push((word, colour, false)),
+                // Code Designer's hex number (`$0060(sp)`), as load and store offsets are written.
+                None if is_dollar_hex(&word) => out.push((word, palette.number, true)),
+                None => out.push((word, palette.text, false)),
+            }
         } else if ch.is_ascii_digit()
             || (ch == '-' && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()))
         {
@@ -140,13 +144,23 @@ pub fn operand_tokens(operands: &str) -> Vec<(String, Rgba, bool)> {
     out
 }
 
-/// A number as operands write it (`0x00081fc0`, `-5`, `12`).
+/// `$` and hex digits only (`$0060`, `$FFF0`): Code Designer's way of writing a hex number.
+fn is_dollar_hex(word: &str) -> bool {
+    word.strip_prefix('$')
+        .is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// A number as operands write it (`0x00081fc0`, `$0060`, `-5`, `12`).
 fn number_value(text: &str) -> Option<i64> {
     let (neg, t) = text
         .strip_prefix('-')
         .map(|t| (true, t))
         .unwrap_or((false, text));
-    let v = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+    let hex = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .or_else(|| t.strip_prefix('$'));
+    let v = match hex {
         Some(h) => i64::from_str_radix(h, 16).ok()?,
         None => t.parse::<i64>().ok()?,
     };
@@ -3275,6 +3289,18 @@ mod tests {
         assert_eq!(tokens[3].1, rgb(0xd7ba7d));
         assert!(tokens[3].2);
         assert_eq!(tokens[5].1, rgb(0xff6b7a));
+    }
+
+    #[test]
+    fn colours_dollar_hex_offsets_as_numbers() {
+        let tokens = operand_tokens("ra, $0060(sp)");
+        let texts: Vec<&str> = tokens.iter().map(|(t, _, _)| t.as_str()).collect();
+        assert_eq!(texts, ["ra", ",", " ", "$0060", "(", "sp", ")"]);
+        assert_eq!(tokens[3].1, rgb(0xd7ba7d));
+        assert!(tokens[3].2);
+        assert_eq!(number_value("$FFF0"), Some(0xfff0));
+        assert!(!is_dollar_hex("$"));
+        assert!(!is_dollar_hex("$zz"));
     }
 
     #[test]
