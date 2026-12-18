@@ -16,6 +16,18 @@ use crate::platform::{
 };
 
 pub fn activate(cx: &mut App) {
+    for (order, command, title) in [
+        (1., "ps2Online.servers", "Online Servers"),
+        (2., "network.packetViewer", "Packet Viewer"),
+    ] {
+        menus::register(
+            cx,
+            MenuEntry::new("view", "4_online", order, command)
+                .title(title)
+                .in_submenu(crate::contrib::console::EMULATOR_MENU),
+        );
+    }
+
     contributions::register_editor_type(cx, packets::viewer::PACKET_VIEWER, |_, window, cx| {
         packets::viewer::create(window, cx)
     });

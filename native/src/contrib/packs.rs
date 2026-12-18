@@ -1135,6 +1135,13 @@ fn register_pack_settings(cx: &mut App, list: &[Arc<Pack>]) {
     }
 }
 pub fn activate(cx: &mut App) {
+    crate::platform::menus::register(
+        cx,
+        crate::platform::menus::MenuEntry::new("view", "5_more", 1., "packs.show")
+            .title("Console Packs")
+            .in_submenu(crate::contrib::console::EMULATOR_MENU),
+    );
+
     let list = installed();
     register_pack_settings(cx, &list);
     configuration::register(

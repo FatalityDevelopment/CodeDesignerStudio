@@ -28,6 +28,8 @@ pub struct MenuEntry {
     pub group: &'static str,
     pub order: f32,
     pub checked: Option<When>,
+    /// In this submenu of the menu (one [`register_submenu`] made), not in the menu itself.
+    pub submenu: Option<&'static str>,
 }
 
 impl MenuEntry {
@@ -44,7 +46,14 @@ impl MenuEntry {
             group,
             order,
             checked: None,
+            submenu: None,
         }
+    }
+
+    /// Put in the submenu `id` of its menu (View › Emulator), sorted there by its group and order.
+    pub fn in_submenu(mut self, id: &'static str) -> Self {
+        self.submenu = Some(id);
+        self
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
@@ -58,9 +67,19 @@ impl MenuEntry {
     }
 }
 
+/// A submenu: where it sits in its menu, and its title.
+struct Submenu {
+    menu: &'static str,
+    id: &'static str,
+    title: SharedString,
+    group: &'static str,
+    order: f32,
+}
+
 #[derive(Default)]
 struct Registry {
     entries: Vec<MenuEntry>,
+    submenus: Vec<Submenu>,
 }
 
 impl Global for Registry {}
@@ -69,27 +88,56 @@ pub fn register(cx: &mut App, entry: MenuEntry) {
     cx.default_global::<Registry>().entries.push(entry);
 }
 
-/// The menus as GPUI menus (each item runs its command through [`RunCommand`]).
-pub fn build(cx: &App) -> Vec<Menu> {
-    let entries = cx
-        .try_global::<Registry>()
-        .map(|r| &r.entries[..])
-        .unwrap_or(&[]);
-    MENUS
-        .iter()
-        .map(|(id, title)| {
-            let mut items: Vec<&MenuEntry> = entries.iter().filter(|e| e.menu == *id).collect();
-            items.sort_by(|a, b| a.group.cmp(b.group).then(a.order.total_cmp(&b.order)));
-            let mut menu_items = Vec::new();
-            let mut last_group = None;
-            for entry in items {
+/// A submenu `id` in `menu`, at `group` and `order` among its items; entries go in with
+/// [`MenuEntry::in_submenu`]. One left empty is not shown.
+pub fn register_submenu(
+    cx: &mut App,
+    menu: &'static str,
+    group: &'static str,
+    order: f32,
+    id: &'static str,
+    title: impl Into<SharedString>,
+) {
+    cx.default_global::<Registry>().submenus.push(Submenu {
+        menu,
+        id,
+        title: title.into(),
+        group,
+        order,
+    });
+}
+
+/// What a menu lists: a command, or a submenu.
+enum Slot<'a> {
+    Entry(&'a MenuEntry),
+    Submenu(&'a Submenu),
+}
+
+impl Slot<'_> {
+    fn place(&self) -> (&'static str, f32) {
+        match self {
+            Slot::Entry(e) => (e.group, e.order),
+            Slot::Submenu(s) => (s.group, s.order),
+        }
+    }
+}
+
+/// `slots` as menu items, sorted by group and order, a separator between groups.
+fn items(cx: &App, registry: &Registry, mut slots: Vec<Slot>) -> Vec<MenuItem> {
+    slots.sort_by(|a, b| {
+        let (ga, oa) = a.place();
+        let (gb, ob) = b.place();
+        ga.cmp(gb).then(oa.total_cmp(&ob))
+    });
+    let mut menu_items = Vec::new();
+    let mut last_group = None;
+    for slot in slots {
+        let (group, _) = slot.place();
+        let item = match slot {
+            Slot::Entry(entry) => {
                 let Some(command) = commands::get(cx, &entry.command) else {
                     continue;
                 };
-                if last_group.is_some_and(|g| g != entry.group) {
-                    menu_items.push(MenuItem::separator());
-                }
-                last_group = Some(entry.group);
                 let label = entry.title.clone().unwrap_or_else(|| command.title.clone());
                 let checked = entry.checked.as_ref().is_some_and(|when| when(cx));
                 // GPUI's menus show only a chord's first key ("Ctrl+K" for Ctrl+K Ctrl+O); such items show none.
@@ -98,15 +146,60 @@ pub fn build(cx: &App) -> Vec<Menu> {
                 } else {
                     RunCommand::new(entry.command.clone())
                 };
-                menu_items.push(
-                    MenuItem::action(label, action)
-                        .checked(checked)
-                        .disabled(!command.is_enabled(cx)),
-                );
+                MenuItem::action(label, action)
+                    .checked(checked)
+                    .disabled(!command.is_enabled(cx))
             }
+            Slot::Submenu(sub) => {
+                let inner = registry
+                    .entries
+                    .iter()
+                    .filter(|e| e.menu == sub.menu && e.submenu == Some(sub.id))
+                    .map(Slot::Entry)
+                    .collect();
+                let inner = items(cx, registry, inner);
+                if inner.is_empty() {
+                    continue;
+                }
+                MenuItem::submenu(Menu {
+                    name: sub.title.clone(),
+                    items: inner,
+                    disabled: false,
+                })
+            }
+        };
+        if last_group.is_some_and(|g| g != group) {
+            menu_items.push(MenuItem::separator());
+        }
+        last_group = Some(group);
+        menu_items.push(item);
+    }
+    menu_items
+}
+
+/// The menus as GPUI menus (each item runs its command through [`RunCommand`]).
+pub fn build(cx: &App) -> Vec<Menu> {
+    let empty = Registry::default();
+    let registry = cx.try_global::<Registry>().unwrap_or(&empty);
+    MENUS
+        .iter()
+        .map(|(id, title)| {
+            let slots = registry
+                .entries
+                .iter()
+                .filter(|e| e.menu == *id && e.submenu.is_none())
+                .map(Slot::Entry)
+                .chain(
+                    registry
+                        .submenus
+                        .iter()
+                        .filter(|s| s.menu == *id)
+                        .map(Slot::Submenu),
+                )
+                .collect();
             Menu {
                 name: (*title).into(),
-                items: menu_items,
+                items: items(cx, registry, slots),
                 disabled: false,
             }
         })

@@ -27,6 +27,7 @@ use gpui_kit::{
 };
 
 use super::{
+    address_editor::{AddressEditor, AddressEvent},
     cdp::pb,
     disasm_search::{self as search, Mode},
     label_sets,
@@ -282,7 +283,7 @@ pub fn parse_address(text: &str) -> Option<u64> {
 
 /// Bytes as the instruction editor shows them (`bytesText`): one word in the CPU's byte order for a 4-byte
 /// instruction of a fixed-width instruction set ("24020005"), else spaced bytes in memory order.
-fn edit_bytes_text(bytes: &[u8], big_endian: bool, isa: &str) -> String {
+pub(super) fn edit_bytes_text(bytes: &[u8], big_endian: bool, isa: &str) -> String {
     if bytes.len() == 4 && !variable_length(isa) {
         word_text(bytes, big_endian, isa)
     } else {
@@ -297,7 +298,7 @@ fn edit_bytes_text(bytes: &[u8], big_endian: bool, isa: &str) -> String {
 /// Bytes typed in the instruction editor (`parseBytes`): a word ("24020005", "0x24020005") or spaced bytes
 /// ("05 00 02 24"). On variable-length code a run of hex digits is bytes in memory order ("8B4C2404"). None when
 /// they are not hex.
-fn parse_edit_bytes(text: &str, big_endian: bool, isa: &str) -> Option<Vec<u8>> {
+pub(super) fn parse_edit_bytes(text: &str, big_endian: bool, isa: &str) -> Option<Vec<u8>> {
     let t = text.trim();
     let t = t
         .strip_prefix("0x")
@@ -337,7 +338,7 @@ fn parse_edit_bytes(text: &str, big_endian: bool, isa: &str) -> Option<Vec<u8>> 
     })
 }
 
-fn has_capability(cx: &App, capability: &str, cpu: Option<&str>) -> bool {
+pub(super) fn has_capability(cx: &App, capability: &str, cpu: Option<&str>) -> bool {
     let Some(d) = target::description(cx) else {
         return false;
     };
@@ -428,14 +429,8 @@ pub struct Disassembly {
     search_key: String,
     search_scope: String,
     search_at: Option<u64>,
-    // The instruction editor (Code Designer's Address Editor, Edit): an instruction and its bytes, each filling the
-    // other as it is typed, written to memory on Enter.
-    edit_at: Option<u64>,
-    edit_original: Vec<u8>,
-    edit_instruction: Entity<InputState>,
-    edit_bytes: Entity<InputState>,
-    edit_status: Option<(String, bool)>,
-    edit_serial: u64,
+    // The Address Editor (Code Designer's): over the listing, on a double-click or Edit Instruction.
+    address_editor: Option<(Entity<AddressEditor>, Subscription)>,
     cpu: Option<String>,
     top: Option<u64>,
     lines: Vec<pb::Instruction>,
@@ -463,7 +458,6 @@ pub struct Disassembly {
     logo: Arc<Image>,
     _subscription: Subscription,
     _search_subscription: Subscription,
-    _edit_subscriptions: [Subscription; 2],
 }
 
 fn stored(key: &str, fallback: &str) -> String {
@@ -496,32 +490,6 @@ impl Disassembly {
                 }
             },
         );
-        let edit_instruction = cx.new(|cx| InputState::new(window, cx).placeholder("Instruction"));
-        let edit_bytes = cx.new(|cx| InputState::new(window, cx).placeholder("Bytes (hex)"));
-        let edit_subscriptions = [
-            cx.subscribe_in(
-                &edit_instruction,
-                window,
-                |this, state, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change if state.focus_handle(cx).is_focused(window) => {
-                        this.edit_changed(false, window, cx)
-                    }
-                    InputEvent::PressEnter { .. } => this.write_edit(window, cx),
-                    _ => {}
-                },
-            ),
-            cx.subscribe_in(
-                &edit_bytes,
-                window,
-                |this, state, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change if state.focus_handle(cx).is_focused(window) => {
-                        this.edit_changed(true, window, cx)
-                    }
-                    InputEvent::PressEnter { .. } => this.write_edit(window, cx),
-                    _ => {}
-                },
-            ),
-        ];
         let hints = match stored("hints", "full").as_str() {
             "addresses" => Hints::Addresses,
             "off" => Hints::Off,
@@ -546,12 +514,7 @@ impl Disassembly {
             search_key: String::new(),
             search_scope: String::new(),
             search_at: None,
-            edit_at: None,
-            edit_original: Vec::new(),
-            edit_instruction,
-            edit_bytes,
-            edit_status: None,
-            edit_serial: 0,
+            address_editor: None,
             cpu: None,
             top: None,
             lines: Vec::new(),
@@ -582,7 +545,6 @@ impl Disassembly {
             )),
             _subscription: subscription,
             _search_subscription: search_subscription,
-            _edit_subscriptions: edit_subscriptions,
         }
     }
 
@@ -996,197 +958,37 @@ impl Disassembly {
         (format!("{index} of {n} in {scope}"), false)
     }
 
-    /// Opens the instruction editor on a line of the listing.
+    /// Opens the Address Editor on a line of the listing.
     fn open_edit(&mut self, address: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cpu) = self.cpu(cx) else { return };
         let Some(line) = self.lines.iter().find(|l| l.address == address).cloned() else {
             return;
         };
-        self.edit_at = Some(address);
-        self.edit_original = line.bytes.clone();
-        self.edit_serial += 1;
-        self.edit_status = (!has_capability(cx, "code.assemble", Some(&cpu.id))).then(|| {
-            (
-                "This emulator cannot assemble: type the bytes instead.".to_owned(),
-                false,
-            )
-        });
-        let text = format!("{} {}", line.mnemonic, line.operands)
-            .trim()
-            .to_owned();
-        let bytes = edit_bytes_text(&line.bytes, cpu.big_endian, &cpu.isa);
-        self.edit_bytes
-            .update(cx, |s, cx| s.set_value(bytes, window, cx));
-        self.edit_instruction.update(cx, |s, cx| {
-            s.set_value(text, window, cx);
-            s.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn close_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_at = None;
-        self.edit_serial += 1;
-        self.focus.focus(window, cx);
-        cx.notify();
-    }
-
-    /// One field changed: after a short pause, assemble the instruction into bytes, or disassemble the bytes.
-    fn edit_changed(&mut self, from_bytes: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_serial += 1;
-        let serial = self.edit_serial;
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.edit_serial == serial {
-                    this.translate_edit(from_bytes, serial, window, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn translate_edit(
-        &mut self,
-        from_bytes: bool,
-        serial: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some(cpu), Some(address)) = (self.cpu(cx), self.edit_at) else {
-            return;
-        };
-        if from_bytes {
-            let text = self.edit_bytes.read(cx).value().to_string();
-            let Some(bytes) = parse_edit_bytes(&text, cpu.big_endian, &cpu.isa) else {
-                self.edit_status = Some((
-                    "The bytes are hex: a word like 24020005, or bytes like 05 00 02 24.".into(),
-                    true,
-                ));
-                cx.notify();
-                return;
-            };
-            let request = pb::DisassembleRequest {
-                cpu: cpu.id.clone(),
-                address: Some(pb::Address {
-                    space: cpu.code_space.clone(),
-                    address,
-                }),
-                count: 1,
-                data: bytes,
-                ..Default::default()
-            };
-            let Some(task) = super::memory_dump::disassemble(cx, request) else {
-                return;
-            };
-            cx.spawn_in(window, async move |this, cx| {
-                let result = task.await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    if this.edit_serial != serial {
-                        return;
-                    }
-                    match result {
-                        Ok(Ok(reply)) => {
-                            let text = reply
-                                .into_inner()
-                                .instructions
-                                .first()
-                                .map(|i| format!("{} {}", i.mnemonic, i.operands).trim().to_owned())
-                                .unwrap_or_default();
-                            this.edit_status = None;
-                            this.edit_instruction
-                                .update(cx, |s, cx| s.set_value(text, window, cx));
-                        }
-                        Ok(Err(status)) => {
-                            this.edit_status = Some((super::cdp::describe(&status), true))
-                        }
-                        Err(e) => this.edit_status = Some((e.to_string(), true)),
-                    }
+        self.selected = Some(address);
+        let digits = Self::digits(&cpu);
+        let editor = cx.new(|cx| AddressEditor::new(cpu, &line, digits, window, cx));
+        let subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &AddressEvent, window, cx| match event {
+                AddressEvent::Close => {
+                    this.address_editor = None;
+                    this.focus.focus(window, cx);
                     cx.notify();
-                });
-            })
-            .detach();
-            return;
-        }
-        if !has_capability(cx, "code.assemble", Some(&cpu.id)) {
-            return;
-        }
-        let source = self.edit_instruction.read(cx).value().to_string();
-        let request = pb::AssembleRequest {
-            isa: cpu.isa.clone(),
-            address,
-            source,
-            ..Default::default()
-        };
-        let (big_endian, isa) = (cpu.big_endian, cpu.isa.clone());
-        let Some(task) = super::memory_dump::assemble(cx, &cpu.id, request) else {
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.edit_serial != serial {
-                    return;
                 }
-                match result {
-                    Ok(Ok(reply)) => {
-                        let reply = reply.into_inner();
-                        if reply.errors.is_empty() {
-                            this.edit_status = None;
-                            let text = edit_bytes_text(&reply.data, big_endian, &isa);
-                            this.edit_bytes
-                                .update(cx, |s, cx| s.set_value(text, window, cx));
-                        } else {
-                            let message = reply
-                                .errors
-                                .iter()
-                                .map(|e| {
-                                    if e.column > 0 {
-                                        format!("column {}: {}", e.column, e.message)
-                                    } else {
-                                        e.message.clone()
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                                .join("; ");
-                            this.edit_status = Some((message, true));
-                        }
-                    }
-                    Ok(Err(status)) => {
-                        this.edit_status = Some((super::cdp::describe(&status), true))
-                    }
-                    Err(e) => this.edit_status = Some((e.to_string(), true)),
+                AddressEvent::Write(request) => this.write(request.clone(), cx),
+                AddressEvent::GoTo(address) => {
+                    this.go_to(*address, cx);
+                    this.selected = Some(*address);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
+        self.address_editor = Some((editor, subscription));
+        cx.notify();
     }
 
-    /// Writes the bytes to memory, and shows the line again.
-    fn write_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(cpu), Some(address)) = (self.cpu(cx), self.edit_at) else {
-            return;
-        };
-        let text = self.edit_bytes.read(cx).value().to_string();
-        let Some(bytes) = parse_edit_bytes(&text, cpu.big_endian, &cpu.isa) else {
-            self.edit_status = Some(("The bytes are not hex.".into(), true));
-            cx.notify();
-            return;
-        };
-        self.close_edit(window, cx);
-        if bytes == self.edit_original {
-            return;
-        }
-        let request = pb::WriteMemoryRequest {
-            address: Some(pb::Address {
-                space: cpu.code_space.clone(),
-                address,
-            }),
-            data: bytes,
-        };
+    /// Writes bytes the Address Editor saved, and shows the lines again.
+    fn write(&mut self, request: pb::WriteMemoryRequest, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         super::memory_dump::write_memory(cx, request, move |cx| {
             let _ = weak.update(cx, |this, cx| {
@@ -1493,7 +1295,7 @@ pub(super) fn tool_button(
 }
 
 /// A small tab (`.cd-tab`): register groups, debug tools.
-fn cd_tab(
+pub(super) fn cd_tab(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
@@ -1677,9 +1479,7 @@ impl Render for Disassembly {
         let search_bar = self
             .search_open
             .then(|| self.render_search(cx).into_any_element());
-        let edit_bar = self
-            .edit_at
-            .map(|a| self.render_edit(a, digits, cx).into_any_element());
+        let address_editor = self.address_editor.as_ref().map(|(e, _)| e.clone());
         let strip = focus
             .zip(self.strip.as_ref())
             .map(|(f, s)| render_strip(s, f, focus_len, digits).into_any_element());
@@ -1730,7 +1530,6 @@ impl Render for Disassembly {
             .child(toolbar)
             .children(panel)
             .children(search_bar)
-            .children(edit_bar)
             .children(strip)
             .when_some(self.problem.clone(), |d, p| {
                 d.child(
@@ -1752,6 +1551,7 @@ impl Render for Disassembly {
                     .when(wide, |d| d.children(regs)),
             )
             .children(tools)
+            .children(address_editor)
             .into_any_element()
     }
 }
@@ -2004,74 +1804,6 @@ impl Disassembly {
                         this.panel = None;
                         cx.notify();
                     })),
-            )
-    }
-
-    fn render_edit(
-        &mut self,
-        address: u64,
-        digits: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let (status, error) = self.edit_status.clone().unwrap_or_default();
-        div()
-            .id("disasm-edit-bar")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(4.))
-            .bg(widget_bg())
-            .border_b_1()
-            .border_color(panel_border())
-            .font_family(theme::UI_FONT)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.close_edit(window, cx);
-                }
-            }))
-            .child(
-                div()
-                    .font_family(theme::MONO_FONT)
-                    .text_color(c(0x4fc1ff))
-                    .child(format!("{address:0digits$X}")),
-            )
-            .child(div().w(px(260.)).child(Input::new(&self.edit_instruction)))
-            .child(
-                div()
-                    .w(px(180.))
-                    .font_family(theme::MONO_FONT)
-                    .child(Input::new(&self.edit_bytes)),
-            )
-            .child(
-                tool("disasm-edit-write", None, "Write", false, true)
-                    .tooltip(|w, cx| Tooltip::new("Write the bytes to memory (Enter)").build(w, cx))
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| this.write_edit(window, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .text_color(if error {
-                        c(0xf48771)
-                    } else {
-                        theme::description_foreground()
-                    })
-                    .child(status),
-            )
-            .child(
-                crate::workbench::parts::action_button("disasm-edit-close", icons::CLOSE)
-                    .tooltip(|w, cx| Tooltip::new("Close (Escape)").build(w, cx))
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| this.close_edit(window, cx)),
-                    ),
             )
     }
 
@@ -2631,9 +2363,12 @@ impl Disassembly {
                                 }))
                         }),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     this.selected = Some(address);
                     this.focus.focus(window, cx);
+                    if e.click_count() >= 2 {
+                        this.open_edit(address, window, cx);
+                    }
                     cx.notify();
                 }))
                 .context_menu(move |menu, _, cx| {
