@@ -3,6 +3,7 @@
 //! (the user's, else the PS2 pack's) or attach to one, then pause, step, read registers and set breakpoints.
 
 mod access_trace;
+mod address_editor;
 mod ai_cheats;
 mod ai_code;
 mod ai_labels;
