@@ -2,8 +2,12 @@
 
 A game hacking and debugging workbench for consoles, built to look and work like VS Code: title bar with menus and
 command centre, activity bar, side bar views, editor groups with tabs and splits, a bottom panel with Output and
-integrated terminals, a status bar, the command palette and keybindings. It runs as a Windows app or in a browser,
-with Claude in the chat working in the emulator beside you.
+integrated terminals, a status bar, the command palette and keybindings, with Claude in the chat working in the
+emulator beside you.
+
+**The app is `native/`**, a Windows program in Rust drawn with GPUI: [native/README.md](native/README.md) says what it
+does and how to build it. `web/`, `server/` and `desktop/` are the build before it (React in a browser or a WebView2
+window, with a Node host). They still run, but new work goes into the native app.
 
 Each console comes from a pack (`packs/`): PlayStation 2 ([Ps2Emulator](../Ps2Emulator)), Nintendo DS
 (NdsEmulator), Xbox (XboxEmulator), and Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Nintendo 64,
@@ -13,6 +17,8 @@ It replaces the Code Designer VS Code extension one feature at a time. The exten
 sense for PCSX2; here each feature is rebuilt cleanly against the emulators' own debug servers.
 
 ## What works
+
+This lists both builds; "(native)" marks what only the native app has.
 
 - **Files:** open a folder (Explorer tree, watched for changes), new/rename/delete, quick open over the
   workspace's files (Ctrl+P), a path-typing open/save dialog.
@@ -298,6 +304,7 @@ sense for PCSX2; here each feature is rebuilt cleanly against the emulators' own
 ## Layout
 
 ```
+native/   Rust + GPUI: CodeDesignerStudioNative.exe, the app. It also uses packs/ and the protocol in server/proto
 web/      React 18 + TypeScript + Vite: the workbench (no UI framework; VS Code's codicons and theme tokens)
 server/   Node: the local host. Files, terminals (node-pty over WebSockets), the chat (Claude Code), Studio's MCP
           server, the emulators (launch, the debug protocol, the Code Designer Bridge), packs, artwork, and the app
@@ -336,6 +343,8 @@ Open an editor with `openEditor({ typeId: 'memory', resource: 'ee-ram', title: '
 
 ## Running
 
+The app: see [native/README.md](native/README.md#build). The rest of this section is the web build.
+
 Node 23.6 or later (the server runs its TypeScript directly).
 
 ```powershell
@@ -369,6 +378,7 @@ own (a terminal is a shell; another web page must not be able to open one).
 ## Checks
 
 ```powershell
+cd native; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test   # GitHub runs these too
 cd web; npm run typecheck; npm test; npm run build
 cd server; npm run typecheck; npm test
 cd desktop; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test
