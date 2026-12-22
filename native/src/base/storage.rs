@@ -5,11 +5,13 @@
 //! be read is left alone until it can.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
+
+use gpui_kit::App;
 
 use serde_json::{Map, Value};
 
@@ -74,12 +76,32 @@ impl Store {
         true
     }
 
-    fn set(&mut self, key: &str, value: Option<Value>) {
+    /// Takes a value the file gets with the next `write`. False when the file has it already.
+    fn stage(&mut self, key: &str, value: Option<Value>) -> bool {
+        if self.state.get(key) == value.as_ref()
+            && !self.pending.contains_key(key)
+            && self.path.as_deref().is_none_or(|p| stamp(p) == self.seen)
+        {
+            return false;
+        }
         put(&mut self.state, key, value.clone());
-        let Some(path) = self.path.clone() else {
+        if self.path.is_some() {
+            self.pending.insert(key.to_owned(), value);
+        }
+        true
+    }
+
+    fn set(&mut self, key: &str, value: Option<Value>) {
+        if self.stage(key, value) {
+            self.write();
+        }
+    }
+
+    /// Writes what the file does not have yet, if anything.
+    fn write(&mut self) {
+        let Some(path) = self.path.clone().filter(|_| !self.pending.is_empty()) else {
             return;
         };
-        self.pending.insert(key.to_owned(), value);
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -182,6 +204,42 @@ pub fn set(key: &str, value: impl Into<Value>) {
     with_store(|s| s.set(key, value));
 }
 
+/// Sets several values, writing the file once.
+pub fn set_all<const N: usize>(values: [(&str, Value); N]) {
+    with_store(|s| {
+        for (key, value) in values {
+            s.stage(key, Some(value).filter(|v| !v.is_null()));
+        }
+        s.write();
+    });
+}
+
+/// How long typed text waits for more before the file is written.
+const SOON: Duration = Duration::from_millis(500);
+
+/// As `set`, for values that change with every key typed: the file is written a moment later, once for all of them.
+pub fn set_soon(cx: &App, key: &str, value: impl Into<Value>) {
+    thread_local! {
+        static WAITING: Cell<bool> = const { Cell::new(false) };
+    }
+    let value = Some(value.into()).filter(|v| !v.is_null());
+    if !with_store(|s| s.stage(key, value)) || WAITING.replace(true) {
+        return;
+    }
+    let timer = cx.background_executor().timer(SOON);
+    cx.spawn(async move |_| {
+        timer.await;
+        WAITING.set(false);
+        flush();
+    })
+    .detach();
+}
+
+/// Writes what `set_soon` still has waiting (Studio closes).
+pub fn flush() {
+    with_store(Store::write);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +313,25 @@ mod tests {
             on_disk(&path),
             json!({ "labels": ["main"], "layout": 1, "folder": "C:/game" })
         );
+    }
+
+    #[test]
+    fn staged_values_are_read_at_once_and_written_together() {
+        let path = file("staged");
+        let mut store = Store::open(Some(path.clone()));
+        store.set("kept", Some(json!(1)));
+        let before = std::fs::read(&path).unwrap();
+        assert!(store.stage("a", Some(json!("typed"))));
+        assert!(store.stage("b", Some(json!(2))));
+        assert_eq!(store.state["a"], "typed");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        store.write();
+        assert_eq!(on_disk(&path), json!({"kept": 1, "a": "typed", "b": 2}));
+        // The file has it: nothing to write.
+        assert!(!store.stage("b", Some(json!(2))));
+        // Another Studio changed it since: what is set here is written again.
+        std::fs::write(&path, r#"{"b": 33}"#).unwrap();
+        store.set("b", Some(json!(2)));
+        assert_eq!(on_disk(&path)["b"], 2);
     }
 }

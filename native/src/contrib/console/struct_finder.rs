@@ -94,7 +94,7 @@ fn input(
     });
     cx.subscribe(&state, move |_, s, e: &InputEvent, cx| {
         if matches!(e, InputEvent::Change) {
-            storage::set(key, s.read(cx).value().to_string());
+            storage::set_soon(cx, key, s.read(cx).value().to_string());
         }
     })
     .detach();

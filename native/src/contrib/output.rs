@@ -5,7 +5,7 @@
 
 use gpui_kit::{
     AnyElement, App, Global, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
 use crate::{
@@ -18,6 +18,9 @@ use crate::{
     },
     theme, workbench,
 };
+
+/// A line's height.
+const LINE: f32 = 19.;
 
 fn active_channel(cx: &App) -> SharedString {
     // A saved channel that is gone (the main channel's old name) falls back to the main one.
@@ -32,7 +35,7 @@ fn active_channel(cx: &App) -> SharedString {
 
 /// Whether the view follows the last line, and what it last showed.
 struct Follow {
-    handle: ScrollHandle,
+    handle: UniformListScrollHandle,
     follow: bool,
     channel: SharedString,
     window_active: bool,
@@ -43,7 +46,7 @@ impl Global for Follow {}
 fn follow(cx: &mut App) -> &mut Follow {
     if !cx.has_global::<Follow>() {
         cx.set_global(Follow {
-            handle: ScrollHandle::new(),
+            handle: UniformListScrollHandle::new(),
             follow: true,
             channel: SharedString::default(),
             window_active: true,
@@ -57,9 +60,17 @@ pub fn scroll_to_end(cx: &mut App) {
     follow(cx).follow = true;
 }
 
-fn at_end(handle: &ScrollHandle) -> bool {
+fn at_end(handle: &UniformListScrollHandle) -> bool {
     // The offset is negative: -max_offset at the end.
+    let handle = &handle.0.borrow().base_handle;
     f32::from(handle.offset().y) <= -f32::from(handle.max_offset().y) + 2.
+}
+
+fn lines_of<'a>(cx: &'a App, channel: &str) -> &'a [SharedString] {
+    cx.try_global::<Channels>()
+        .and_then(|c| c.channels.iter().find(|(n, _)| *n == channel))
+        .map(|(_, l)| l.as_slice())
+        .unwrap_or_default()
 }
 
 fn render(window: &mut Window, cx: &mut App) -> AnyElement {
@@ -71,25 +82,26 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     }
     f.channel = channel.clone();
     f.window_active = active;
-    if f.follow {
-        f.handle.scroll_to_bottom();
+    let (handle, following) = (f.handle.clone(), f.follow);
+    let count = lines_of(cx, &channel).len();
+    if following && count > 0 {
+        handle.scroll_to_item(count - 1, ScrollStrategy::Bottom);
     }
-    let handle = f.handle.clone();
-    let lines: Vec<SharedString> = cx
-        .try_global::<Channels>()
-        .and_then(|c| {
-            c.channels
-                .iter()
-                .find(|(n, _)| *n == channel)
-                .map(|(_, l)| l.clone())
-        })
-        .unwrap_or_default();
+    output::note_shown(cx);
+    // Only the lines in view are drawn.
+    let rows = uniform_list("output-lines", count, move |range, _, cx| {
+        let lines = lines_of(cx, &channel);
+        range
+            .filter_map(|ix| lines.get(ix))
+            .map(|line| div().h(px(LINE)).whitespace_nowrap().child(line.clone()))
+            .collect::<Vec<_>>()
+    })
+    .track_scroll(&handle)
+    .size_full();
     div()
         .id("output-text")
         .size_full()
         .px(px(20.))
-        .overflow_y_scroll()
-        .track_scroll(&handle)
         .on_scroll(|e, window, cx| {
             // Scrolling up leaves the end; scrolling back down to it follows again (seen at the next render).
             if f32::from(e.delta.pixel_delta(window.line_height()).y) > 0. {
@@ -99,12 +111,8 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .on_mouse_down(MouseButton::Left, |_, _, cx| scroll_to_end(cx))
         .font_family(theme::MONO_FONT)
         .text_size(px(14.))
-        .line_height(px(19.))
-        .children(
-            lines
-                .into_iter()
-                .map(|line| div().whitespace_nowrap().child(line)),
-        )
+        .line_height(px(LINE))
+        .child(rows)
         .into_any_element()
 }
 

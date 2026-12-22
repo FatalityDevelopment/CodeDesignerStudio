@@ -258,7 +258,7 @@ fn field(
         &state,
         move |_, s, e: &gpui_kit::component::input::InputEvent, cx| {
             if matches!(e, gpui_kit::component::input::InputEvent::Change) {
-                storage::set(key, s.read(cx).value().to_string());
+                storage::set_soon(cx, key, s.read(cx).value().to_string());
             }
         },
     )

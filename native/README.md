@@ -27,14 +27,22 @@ The same split as `web/src`:
 - Editor groups: Split Editor (Ctrl+\), Ctrl+1/2/3, Close All Editors in Group.
 - Settings (Ctrl+,) and Keyboard Shortcuts (Ctrl+K Ctrl+S) editors. Settings live in the same
   `%APPDATA%\CodeDesignerStudio\settings.json` as the web build's, edited in place so comments survive.
+- Keyboard Shortcuts: double-click a command and press its new keys, or right-click to add, remove or reset. They are
+  kept in `keybindings.json` beside settings.json, in VS Code's form (`-command` takes a default away; `when` is kept
+  but not used).
+- Find in Files (Ctrl+Shift+F): text, whole words or a regular expression over the open folder, leaving out what
+  `.gitignore` and `files.exclude` name; a click opens the place.
+- Reopen Closed Editor (Ctrl+Shift+T), and an Explorer that shows files made or removed outside Studio.
 - Output panel with channels; integrated terminals (ConPTY through `alacritty_terminal`) with PowerShell,
-  Command Prompt or Git Bash.
+  Command Prompt or Git Bash: select with the mouse (double-click a word, triple-click a line), Ctrl+C copies a
+  selection and interrupts without one, right-click copies or pastes.
 - Layout toggles (Ctrl+B, Ctrl+J, maximise panel, status bar), resizable side bar and panel, all remembered.
 
 - Run and Debug for Ps2Emulator over the Console Debug Protocol (gRPC, generated from `server/proto` with
   protox): Start Emulator… from a launch configuration (yours, else the PS2 pack's), Attach…, Stop; Pause,
   Continue, Step Over / Into / Out (F5, F6, F10, F11, Shift+F11); where the CPU stopped; every CPU's registers;
-  breakpoints (add, enable, remove); the emulator's output in the Emulator channel. The Emulator view shows the
+  breakpoints (add, enable, remove, stop only at the nth hit, a condition where the emulator takes one, or log instead
+  of stopping), kept per game and set again when it next runs; the emulator's output in the Emulator channel. The Emulator view shows the
   loaded game (its box cover, title and region from the pack's game list, serial, hash), the memory regions as
   buttons (code opens in Disassembly, data in Memory), the CPUs with where each is paused, and the devices.
 - Covers: your artwork folders first (`console.artworkFolders`), then PX86's game database, then the pack's cover
@@ -74,9 +82,11 @@ The same split as `web/src`:
 - Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
   bytes highlighted; Live refreshes while running. The region under the cursor, its value as u8/u16/u32, the
   device register there with its fields decoded, and a right-click menu (Copy Address, Show in Disassembly,
-  Break on Write / Read).
+  Break on Write / Read). Select with Shift or the mouse; copy, paste and fill bytes (Ctrl+C, Ctrl+V, Fill…), undo
+  and redo writes (Ctrl+Z, Ctrl+Y), and find bytes (`12 ?? 34`) or text (Ctrl+F, F3).
+- Saved Addresses in the Cheat Scanner: addresses kept per game with a name, their value live, changed or frozen.
 - Labels: the emulator's symbols and your label sets name addresses in Disassembly (higher layers win: yours
-  over the game's over the OS's), branch targets and hint addresses by name, a function's signature beside it;
+  over the game's over the OS's; each processor of every console has its own), branch targets and hint addresses by name, a function's signature beside it;
   N (or right-click) adds or renames your label. The Label Manager (the Labels tool) lists the game's sets as
   Code Designer keeps them (members under their pointers and structs, live values, Live to poll), with the form
   to add and edit labels, New Set, Rename, Delete, and Import / Export of Code Designer's label-set JSON. With no
@@ -149,6 +159,14 @@ and the rest of `web/src/contrib` have not moved over yet.
 For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for
 the first one's argument (a path for `workbench.action.files.openPath`, an address for `console.attach`), `id=argument` for any
 one's, and `STUDIO_RUN_DELAY_MS` between them.
+
+## Checks
+
+```powershell
+cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test
+```
+
+GitHub runs them on every pull request that touches this folder (`.github/workflows/native.yml`).
 
 ## Build
 

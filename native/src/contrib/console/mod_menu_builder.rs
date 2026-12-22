@@ -85,7 +85,7 @@ fn stored_input(
     cx.subscribe(&state, move |this, s, e: &InputEvent, cx| {
         if matches!(e, InputEvent::Change) {
             if !key.is_empty() {
-                storage::set(key, s.read(cx).value().to_string());
+                storage::set_soon(cx, key, s.read(cx).value().to_string());
             }
             this.built = None;
             cx.notify();

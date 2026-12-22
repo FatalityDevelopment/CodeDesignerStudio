@@ -1,0 +1,49 @@
+# The native app's checks: what `native/README.md` says to run before a commit.
+name: Native
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - native/**
+      - packs/**
+      - server/proto/**
+      - .github/workflows/native.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+# A newer push to a branch takes the place of the run before it.
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+defaults:
+  run:
+    working-directory: native
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # rustup installs the toolchain rust-toolchain.toml pins.
+      - run: cargo fmt --check
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/target
+          key: native-${{ runner.os }}-${{ hashFiles('native/rust-toolchain.toml', 'native/Cargo.lock') }}
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

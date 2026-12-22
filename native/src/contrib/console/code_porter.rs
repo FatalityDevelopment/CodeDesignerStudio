@@ -130,7 +130,7 @@ impl CodePorter {
         });
         let subscription = cx.subscribe(&codes, |_, codes, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
-                storage::set(STORED, codes.read(cx).value().to_string());
+                storage::set_soon(cx, STORED, codes.read(cx).value().to_string());
                 cx.notify();
             }
         });

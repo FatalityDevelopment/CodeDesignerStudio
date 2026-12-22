@@ -19,6 +19,7 @@ use gpui_kit::{
 
 use super::{
     cdp::{self, pb},
+    saved_addresses::{self, Saved},
     target,
 };
 use crate::{
@@ -102,7 +103,7 @@ impl ScanType {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         TYPES
             .iter()
             .find(|t| t.0 == self)
@@ -356,6 +357,9 @@ impl Scanner {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update(cx, |this, cx| {
+                        if target::is_connected(cx) {
+                            super::saved_addresses::read(cx);
+                        }
                         if this.session.is_some() && this.busy.is_none() && target::is_connected(cx)
                         {
                             this.page(this.offset, cx);
@@ -594,6 +598,228 @@ impl Scanner {
         cx.notify();
     }
 
+    /// The hex address of one to keep, as the type picked above.
+    fn save_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let t = self.session.as_ref().map(|s| s.t).unwrap_or(self.t);
+        let space = self
+            .session
+            .as_ref()
+            .map(|s| s.space.clone())
+            .or_else(|| {
+                let spaces = Self::spaces(cx);
+                let picked = spaces.iter().find(|s| s.id == self.space);
+                picked.or(spaces.first()).map(|s| s.id.clone())
+            })
+            .unwrap_or_default();
+        let weak = cx.entity().downgrade();
+        quick_input::prompt(
+            format!("Address to save as {} in {space} (hex)", t.label()),
+            move |text, _, cx| match super::disassembly::parse_address(&text) {
+                Some(address) => {
+                    let saved = Saved::new(space.clone(), address, t, 16);
+                    saved_addresses::add(saved, cx);
+                }
+                None => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.problem = Some(format!("'{text}' is not a hex address."));
+                        cx.notify();
+                    });
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Asks for a saved address's new value.
+    fn write_saved(&mut self, saved: &Saved, window: &mut Window, cx: &mut Context<Self>) {
+        let be = Self::is_big_endian(&saved.space, cx);
+        let (space, address, t, hex) = (saved.space.clone(), saved.address, saved.t, self.hex);
+        let weak = cx.entity().downgrade();
+        quick_input::prompt(
+            format!("Write a {} at {address:08X}", t.label()),
+            move |text, _, cx| match encode_value(&text, t, hex, be) {
+                Ok(bytes) => saved_addresses::write(&space, address, bytes, cx),
+                Err(e) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.problem = Some(e);
+                        cx.notify();
+                    });
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn is_big_endian(space: &str, cx: &App) -> bool {
+        target::description(cx)
+            .is_some_and(|d| d.spaces.iter().any(|s| s.id == space && s.big_endian))
+    }
+
+    /// The addresses kept for this game: held, renamed, written, opened in Memory, copied as codes.
+    fn saved(&self, console: &str, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let list = saved_addresses::list(cx).to_vec();
+        let mut section = div().flex().flex_col().px(px(12.)).py(px(8.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(26.))
+                .child(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child("Saved Addresses"),
+                )
+                .child(div().flex_1())
+                .child(
+                    tool(
+                        "saved-add",
+                        icons::ADD,
+                        Some("Add Address".into()),
+                        true,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.save_address(window, cx))),
+                ),
+        );
+        if list.is_empty() {
+            return section.child(
+                muted("Keep an address with + beside a result. Its value can be named, changed and frozen here.")
+                    .text_size(px(12.)),
+            );
+        }
+        for (i, s) in list.into_iter().enumerate() {
+            let be = Self::is_big_endian(&s.space, cx);
+            let frozen = saved_addresses::is_frozen(&s, cx);
+            let now = s
+                .now
+                .as_ref()
+                .map_or("?".into(), |b| format_value(b, s.t, self.hex, be));
+            let codes = s
+                .now
+                .as_ref()
+                .and_then(|b| super::consoles::write_codes(console, &s.space, s.address, b))
+                .unwrap_or_default()
+                .join("\n");
+            let [go, freeze, name, write, gone] = std::array::from_fn(|_| s.clone());
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .h(px(24.))
+                    .text_size(px(12.5))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("saved-freeze-{i}")))
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .bg(theme::input_bg())
+                            .border_1()
+                            .border_color(theme::input_border())
+                            .when(frozen, |d| d.child(icon(icons::CHECK, px(14.))))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Freeze: keep writing this value",
+                                )
+                                .build(window, cx)
+                            })
+                            .on_click(move |_, _, cx| {
+                                saved_addresses::set_frozen(
+                                    &freeze.space,
+                                    freeze.address,
+                                    !frozen,
+                                    cx,
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("saved-name-{i}")))
+                            .w(px(150.))
+                            .truncate()
+                            .cursor_pointer()
+                            .child(if s.name.is_empty() {
+                                "Unnamed".to_owned()
+                            } else {
+                                s.name.clone()
+                            })
+                            .when(s.name.is_empty(), |d| {
+                                d.text_color(theme::description_foreground())
+                            })
+                            .on_click(move |_, window, cx| {
+                                let (space, address) = (name.space.clone(), name.address);
+                                quick_input::prompt_with(
+                                    "Name of the address",
+                                    name.name.clone(),
+                                    move |text, _, cx| {
+                                        saved_addresses::rename(&space, address, &text, cx)
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("saved-go-{i}")))
+                            .w(px(80.))
+                            .font_family(theme::MONO_FONT)
+                            .text_color(theme::text_link())
+                            .cursor_pointer()
+                            .child(format!("{:08X}", s.address))
+                            .on_click(move |_, window, cx| {
+                                super::memory::show(go.space.clone(), go.address, window, cx)
+                            }),
+                    )
+                    .child(muted(s.t.label()).w(px(120.)).truncate().text_size(px(12.)))
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .truncate()
+                            .font_family(theme::MONO_FONT)
+                            .when(frozen, |d| d.text_color(theme::text_link()))
+                            .child(now),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .child(
+                                tool(format!("saved-write-{i}"), icons::EDIT, None, true, false)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.write_saved(&write, window, cx)
+                                    })),
+                            )
+                            .child(
+                                tool(
+                                    format!("saved-code-{i}"),
+                                    icons::COPY,
+                                    None,
+                                    !codes.is_empty(),
+                                    false,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(codes.clone()))
+                                }),
+                            )
+                            .child(
+                                tool(format!("saved-x-{i}"), icons::CLOSE, None, true, false)
+                                    .on_click(move |_, _, cx| {
+                                        saved_addresses::remove(&gone.space, gone.address, cx)
+                                    }),
+                            ),
+                    ),
+            );
+        }
+        section
+    }
+
     fn write(&mut self, address: pb::Address, window: &mut Window, cx: &mut Context<Self>) {
         let t = self.session.as_ref().map(|s| s.t).unwrap_or(self.t);
         let hex = self.hex;
@@ -602,27 +828,27 @@ impl Scanner {
         quick_input::prompt(
             format!("Write a {} at {:08X}", t.label(), address.address),
             move |text, _, cx| {
-                let Ok(bytes) = encode_value(&text, t, hex, be) else {
-                    return;
+                let bytes = match encode_value(&text, t, hex, be) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.problem = Some(e);
+                            cx.notify();
+                        });
+                        return;
+                    }
                 };
-                let Some(cdp) = target::connection(cx) else {
-                    return;
+                let request = pb::WriteMemoryRequest {
+                    address: Some(address.clone()),
+                    data: bytes,
                 };
-                let address = address.clone();
-                let task = cdp::run(async move {
-                    cdp.memory_client()
-                        .write(pb::WriteMemoryRequest {
-                            address: Some(address),
-                            data: bytes,
-                        })
-                        .await
-                });
                 let weak = weak.clone();
-                cx.spawn(async move |cx: &mut AsyncApp| {
-                    let _ = task.await;
-                    let _ = weak.update(cx, |this, cx| this.page(this.offset, cx));
-                })
-                .detach();
+                super::memory_dump::write_memory(cx, request, move |cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.problem = None;
+                        this.page(this.offset, cx)
+                    });
+                });
             },
             window,
             cx,
@@ -1003,6 +1229,12 @@ impl Render for Scanner {
             codes_all.extend(codes.iter().cloned());
             let changed = !before.is_empty() && before != now;
             let (go, wr, ptr) = (address.clone(), address.clone(), address.clone());
+            let keep = Saved::new(
+                address.space.clone(),
+                address.address,
+                t,
+                bytes.len() as u64,
+            );
             let copy = codes.join("\n");
             table = table.child(
                 div()
@@ -1046,6 +1278,12 @@ impl Render for Scanner {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.write(wr.clone(), window, cx)
                                     })),
+                            )
+                            .child(
+                                tool(format!("scan-save-{i}"), icons::ADD, None, true, false)
+                                    .on_click(move |_, _, cx| {
+                                        saved_addresses::add(keep.clone(), cx)
+                                    }),
                             )
                             .child(
                                 tool(
@@ -1178,6 +1416,7 @@ impl Render for Scanner {
         page.child(form)
             .when(self.session.is_some(), |d| d.child(table).child(pager))
             .children(pointers)
+            .child(self.saved(&console, cx))
             .when(self.session.is_none(), |d| {
                 d.child(div().p(px(12.)).line_height(relative(1.5)).child(muted(
                     "Pick a value type and what to look for, then First Scan. Change the value in the game, then Next Scan (Changed, Increased…) until few addresses are left.",

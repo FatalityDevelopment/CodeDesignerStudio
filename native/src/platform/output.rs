@@ -8,6 +8,18 @@ pub const MAIN_CHANNEL: &str = "Code Designer Studio";
 #[derive(Default)]
 pub struct Channels {
     pub channels: Vec<(SharedString, Vec<SharedString>)>,
+    /// The Output panel drew these since the last line: the next one has it drawn again.
+    shown: bool,
+}
+
+/// A channel keeps about this many of its newest lines.
+const MOST_LINES: usize = 10_000;
+/// Lines dropped at a time, so that not every new line moves all the others.
+const DROPPED: usize = 1_000;
+
+/// The Output panel says it is showing the channels: while it is hidden, new lines redraw nothing.
+pub fn note_shown(cx: &mut App) {
+    cx.default_global::<Channels>().shown = true;
 }
 
 impl Global for Channels {}
@@ -59,18 +71,30 @@ pub fn local_offset_seconds() -> i64 {
 
 pub fn append(cx: &mut App, channel: &str, line: impl Into<SharedString>) {
     let channels = cx.default_global::<Channels>();
-    let line = line.into();
-    match channels
+    let text: SharedString = line.into();
+    let ix = channels
         .channels
-        .iter_mut()
-        .find(|(name, _)| name == channel)
-    {
-        Some((_, lines)) => lines.push(line),
-        None => channels
-            .channels
-            .push((SharedString::from(channel.to_owned()), vec![line])),
+        .iter()
+        .position(|(name, _)| name == channel)
+        .unwrap_or_else(|| {
+            channels
+                .channels
+                .push((SharedString::from(channel.to_owned()), Vec::new()));
+            channels.channels.len() - 1
+        });
+    let lines = &mut channels.channels[ix].1;
+    // One row each: the panel's rows are all as high.
+    if text.contains('\n') {
+        lines.extend(text.lines().map(|l| SharedString::from(l.to_owned())));
+    } else {
+        lines.push(text);
     }
-    cx.refresh_windows();
+    if lines.len() >= MOST_LINES + DROPPED {
+        lines.drain(..lines.len() - MOST_LINES);
+    }
+    if std::mem::take(&mut channels.shown) {
+        cx.refresh_windows();
+    }
 }
 
 /// A timestamped `[info]` line in the main channel ("2026-12-13 18:46:51.014 [info] ..." in the web build).
@@ -94,4 +118,24 @@ pub fn clear(cx: &mut App, channel: &str) {
         lines.clear();
     }
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn a_channel_keeps_its_newest_lines(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            for i in 0..MOST_LINES + DROPPED + 5 {
+                append(cx, "t", i.to_string());
+            }
+            append(cx, "t", "a\nb\r\nc");
+            let lines = &cx.global::<Channels>().channels[0].1;
+            assert!(lines.len() < MOST_LINES + DROPPED);
+            assert_eq!(lines[0].as_ref(), DROPPED.to_string());
+            let end: Vec<&str> = lines.iter().rev().take(4).map(|l| l.as_ref()).collect();
+            assert_eq!(end, ["c", "b", "a", "11004"]);
+        });
+    }
 }

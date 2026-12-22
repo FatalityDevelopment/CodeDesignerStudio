@@ -428,7 +428,63 @@ fn finish_closing(window: &mut Window, cx: &mut App) {
         .detach();
 }
 
+/// The tabs closed last, for Reopen Closed Editor: the group and place each was in.
+#[derive(Default)]
+struct Closed(Vec<(usize, usize, EditorInput)>);
+
+impl gpui_kit::Global for Closed {}
+
+/// As many as VS Code keeps.
+const MOST_CLOSED: usize = 20;
+
+impl Closed {
+    fn add(&mut self, group: usize, ix: usize, input: EditorInput) {
+        // An untitled file's text went with it: there is nothing to open again.
+        if input.resource == input.title && input.title.starts_with("Untitled-") {
+            return;
+        }
+        self.0.retain(|(_, _, i)| !same(i, &input));
+        self.0.push((group, ix, input));
+        if self.0.len() > MOST_CLOSED {
+            self.0.remove(0);
+        }
+    }
+}
+
+pub fn can_reopen(cx: &App) -> bool {
+    cx.try_global::<Closed>().is_some_and(|c| !c.0.is_empty())
+}
+
+/// Opens the tab closed last again, where it was (Ctrl+Shift+T).
+pub fn reopen_closed(window: &mut Window, cx: &mut App) {
+    // One opened again since by other means is not what was meant.
+    let last = loop {
+        let Some(last) = cx.default_global::<Closed>().0.pop() else {
+            return;
+        };
+        if position(last.0, &last.2, cx).is_none() {
+            break last;
+        }
+    };
+    let (group, ix, input) = last;
+    update(cx, |wb, _| {
+        wb.active_group = group.min(wb.groups.len() - 1);
+    });
+    open_editor(input.clone(), true, window, cx);
+    if let Some((g, at)) = position(group, &input, cx) {
+        // `before` counts with the tab still at its old place.
+        let before = if at < ix { ix + 1 } else { ix };
+        move_editor(g, at, g, Some(before), window, cx);
+    }
+}
+
 fn remove(group: usize, ix: usize, window: &mut Window, cx: &mut App) {
+    let closed = read(cx, |wb, _| {
+        Some(wb.groups.get(group)?.editors.get(ix)?.input.clone())
+    });
+    if let Some(input) = closed.flatten() {
+        cx.default_global::<Closed>().add(group, ix, input);
+    }
     update(cx, |wb, cx| {
         let Some(g) = wb.groups.get_mut(group) else {
             return;
@@ -714,6 +770,27 @@ mod tests {
         assert_eq!(tabs(&g), [vec!["game", "controller"]]);
         assert_eq!(active, 0);
         assert!((g[0].size - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn remembers_the_tabs_closed_last() {
+        let input = |resource: String| EditorInput {
+            type_id: "text",
+            title: resource.rsplit('/').next().unwrap_or("").to_owned().into(),
+            resource: resource.into(),
+            description: None,
+            icon: crate::base::icons::FILE,
+        };
+        let mut closed = Closed::default();
+        for i in 0..30 {
+            closed.add(0, i, input(format!("c:/file-{i}")));
+        }
+        closed.add(0, 0, input("Untitled-1".into()));
+        closed.add(1, 0, input("c:/file-20".into()));
+        assert_eq!(closed.0.len(), MOST_CLOSED);
+        let last = closed.0.pop().unwrap();
+        assert_eq!((last.0, last.2.resource.as_ref()), (1, "c:/file-20"));
+        assert!(closed.0.iter().all(|c| c.2.resource != "c:/file-20"));
     }
 
     #[test]

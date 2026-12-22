@@ -23,6 +23,11 @@ fn main() {
             gpui_kit::init(cx);
             theme::apply(cx);
             contrib::activate_contributions(cx);
+            cx.on_app_quit(|_| {
+                base::storage::flush();
+                async {}
+            })
+            .detach();
             workbench::title_bar::install_menus(cx);
             workbench::open_window(cx, |window, cx| {
                 contrib::welcome::open_startup_editor(window, cx);

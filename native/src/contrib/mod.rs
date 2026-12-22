@@ -13,6 +13,7 @@ pub mod online;
 pub mod output;
 pub mod packs;
 pub mod presence;
+mod search;
 pub mod settings;
 pub mod terminal;
 pub mod welcome;
@@ -27,6 +28,7 @@ pub fn activate_contributions(cx: &mut App) {
     crate::platform::code_colors::activate(cx);
     workbench_actions::activate(cx);
     explorer::activate(cx);
+    search::activate(cx);
     files::activate(cx);
     editor_commands::activate(cx);
     markdown::activate(cx);
@@ -41,5 +43,7 @@ pub fn activate_contributions(cx: &mut App) {
     presence::activate(cx);
     // After every container is registered.
     workbench_actions::activate_container_commands(cx);
+    // Over the default keys, so after all of them.
+    crate::platform::keybindings::load_user(cx);
     crate::platform::output::log(cx, "Code Designer Studio started");
 }

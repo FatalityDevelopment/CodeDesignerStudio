@@ -146,6 +146,13 @@ pub fn activate(cx: &mut App) {
             Some(MenuEntry::new("file", "6_close", 2., "workbench.action.closeAllEditors")),
         ),
         (
+            Command::new("workbench.action.reopenClosedEditor", "Reopen Closed Editor", editors::reopen_closed)
+                .category("View")
+                .enabled(editors::can_reopen),
+            &["ctrl+shift+t"],
+            Some(MenuEntry::new("file", "6_close", 3., "workbench.action.reopenClosedEditor")),
+        ),
+        (
             Command::new("workbench.action.nextEditor", "Open Next Editor", |window, cx| editors::cycle_editor(1, window, cx))
                 .category("View")
                 .enabled(multiple_tabs),
