@@ -1,15 +1,150 @@
 //! UI state per user (layout, the open folder), as `web/src/base/storage.ts` keeps it in localStorage: one JSON
-//! object in `%APPDATA%\CodeDesignerStudio\native-state.json`, written whenever a value changes.
+//! object in `%APPDATA%\\CodeDesignerStudio\\native-state.json`, written whenever a value changes. The labels and data
+//! formats of every game are in it too, so it is never written over blindly: another Studio's changes are read first,
+//! a file that does not parse is kept aside (and the copy made when Studio last started is used), and one that cannot
+//! be read is left alone until it can.
 
-use std::{cell::RefCell, path::PathBuf};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use serde_json::{Map, Value};
 
-thread_local! {
-    static STATE: RefCell<Option<Map<String, Value>>> = const { RefCell::new(None) };
+use super::safe_file;
+
+type State = Map<String, Value>;
+
+#[derive(Default)]
+struct Store {
+    /// None: kept in memory only.
+    path: Option<PathBuf>,
+    state: State,
+    /// The file as last read or written here: another Studio changed it when this differs.
+    seen: Option<(SystemTime, u64)>,
+    /// Values set here that the file does not have yet (None: removed).
+    pending: BTreeMap<String, Option<Value>>,
 }
 
+impl Store {
+    fn open(path: Option<PathBuf>) -> Self {
+        let mut store = Self {
+            path,
+            ..Self::default()
+        };
+        if let Some(path) = store.path.clone() {
+            let _lock = lock(&path);
+            if store.read(&path) && store.seen.is_some() {
+                let _ = std::fs::copy(&path, backup(&path));
+            }
+        }
+        store
+    }
+
+    /// Brings `state` up to the file, with the values not written yet on top. False when the file is there and cannot
+    /// be read now, so it must not be written either.
+    fn read(&mut self, path: &Path) -> bool {
+        let stamp = stamp(path);
+        if stamp.is_some() && stamp == self.seen {
+            return true;
+        }
+        let state = match std::fs::read(path) {
+            Ok(bytes) => match parse(&bytes) {
+                Some(state) => state,
+                None => {
+                    if !keep_aside(path) {
+                        return false;
+                    }
+                    std::fs::read(backup(path))
+                        .ok()
+                        .and_then(|b| parse(&b))
+                        .unwrap_or_else(|| self.state.clone())
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.state.clone(),
+            Err(_) => return false,
+        };
+        self.state = state;
+        self.seen = stamp;
+        for (key, value) in &self.pending {
+            put(&mut self.state, key, value.clone());
+        }
+        true
+    }
+
+    fn set(&mut self, key: &str, value: Option<Value>) {
+        put(&mut self.state, key, value.clone());
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.pending.insert(key.to_owned(), value);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _lock = lock(&path);
+        if !self.read(&path) {
+            return;
+        }
+        let text = serde_json::to_string_pretty(&self.state).unwrap_or_default();
+        // What could not be written goes with the next value set.
+        if safe_file::write_quick(&path, text.as_bytes()).is_ok() {
+            self.seen = stamp(&path);
+            self.pending.clear();
+        }
+    }
+}
+
+fn put(state: &mut State, key: &str, value: Option<Value>) {
+    match value {
+        Some(v) => state.insert(key.to_owned(), v),
+        None => state.remove(key),
+    };
+}
+
+fn parse(bytes: &[u8]) -> Option<State> {
+    match serde_json::from_slice(bytes) {
+        Ok(Value::Object(state)) => Some(state),
+        _ => None,
+    }
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// The copy made each time Studio starts and reads the file.
+fn backup(path: &Path) -> PathBuf {
+    path.with_extension("backup.json")
+}
+
+/// Renames a file that does not parse, so nothing in it is lost.
+fn keep_aside(path: &Path) -> bool {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    std::fs::rename(path, path.with_extension(format!("damaged-{now}.json"))).is_ok()
+}
+
+/// Holds the file for this Studio until dropped, so two of them do not write between each other's read and write.
+fn lock(path: &Path) -> Option<std::fs::File> {
+    let file = std::fs::File::create(path.with_extension("lock")).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+thread_local! {
+    static STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
+}
+
+/// None in tests: they must not change the settings of whoever runs them.
 fn path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     let base = std::env::var_os("APPDATA")?;
     Some(
         PathBuf::from(base)
@@ -18,22 +153,12 @@ fn path() -> Option<PathBuf> {
     )
 }
 
-fn with_state<R>(f: impl FnOnce(&mut Map<String, Value>) -> R) -> R {
-    STATE.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        let state = cell.get_or_insert_with(|| {
-            path()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default()
-        });
-        f(state)
-    })
+fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
+    STORE.with(|cell| f(cell.borrow_mut().get_or_insert_with(|| Store::open(path()))))
 }
 
 pub fn get(key: &str) -> Option<Value> {
-    with_state(|s| s.get(key).cloned())
+    with_store(|s| s.state.get(key).cloned())
 }
 
 pub fn get_bool(key: &str, default: bool) -> bool {
@@ -53,17 +178,82 @@ pub fn get_string(key: &str) -> Option<String> {
 
 /// Sets `key` (or removes it for `Value::Null`) and writes the file.
 pub fn set(key: &str, value: impl Into<Value>) {
-    let text = with_state(|s| {
-        match value.into() {
-            Value::Null => s.remove(key),
-            v => s.insert(key.to_owned(), v),
-        };
-        serde_json::to_string_pretty(s).unwrap_or_default()
-    });
-    if let Some(p) = path() {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(p, text);
+    let value = Some(value.into()).filter(|v| !v.is_null());
+    with_store(|s| s.set(key, value));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cds-storage-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("native-state.json")
+    }
+
+    fn on_disk(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn two_studios_keep_each_others_values() {
+        let path = file("two");
+        let mut a = Store::open(Some(path.clone()));
+        let mut b = Store::open(Some(path.clone()));
+        a.set("labels.one", Some(json!(["main"])));
+        b.set("layout", Some(json!(300)));
+        a.set("folder", Some(json!("C:/game")));
+        a.set("folder", None);
+        assert_eq!(
+            on_disk(&path),
+            json!({ "labels.one": ["main"], "layout": 300 })
+        );
+        assert_eq!(a.state.get("layout"), Some(&json!(300)));
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_and_the_backup_used() {
+        let path = file("damaged");
+        Store::open(Some(path.clone())).set("labels", Some(json!(["main"])));
+        // Started again (which makes the backup), then the file is cut short.
+        drop(Store::open(Some(path.clone())));
+        std::fs::write(&path, "{ \"labels\": [\"ma").unwrap();
+        let mut store = Store::open(Some(path.clone()));
+        store.set("layout", Some(json!(1)));
+        assert_eq!(on_disk(&path), json!({ "labels": ["main"], "layout": 1 }));
+        let kept = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().contains("damaged-"))
+            .expect("the damaged file is kept");
+        assert_eq!(
+            std::fs::read_to_string(kept.path()).unwrap(),
+            "{ \"labels\": [\"ma"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_alone_until_it_can() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = file("held");
+        std::fs::write(&path, r#"{"labels":["main"]}"#).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut store = Store::open(Some(path.clone()));
+        store.set("layout", Some(json!(1)));
+        drop(held);
+        assert_eq!(on_disk(&path), json!({ "labels": ["main"] }));
+        store.set("folder", Some(json!("C:/game")));
+        assert_eq!(
+            on_disk(&path),
+            json!({ "labels": ["main"], "layout": 1, "folder": "C:/game" })
+        );
     }
 }

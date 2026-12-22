@@ -582,7 +582,7 @@ fn update_settings(
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(&Value::Object(next)).map_err(|e| e.to_string())?;
-    std::fs::write(&path, format!("{text}\n")).map_err(|e| e.to_string())
+    crate::base::safe_file::write(&path, format!("{text}\n").as_bytes()).map_err(|e| e.to_string())
 }
 
 // ── The screen ──────────────────────────────────────────────────────────────

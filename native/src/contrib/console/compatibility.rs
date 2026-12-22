@@ -367,7 +367,10 @@ impl Compatibility {
             );
             return;
         };
-        if let Err(e) = std::fs::write(compat_path(&pack), serialize_compat(&self.file)) {
+        if let Err(e) = crate::base::safe_file::write_quick(
+            &compat_path(&pack),
+            serialize_compat(&self.file).as_bytes(),
+        ) {
             output::log(cx, format!("[error] Saving the compatibility list: {e}"));
         }
         cx.notify();

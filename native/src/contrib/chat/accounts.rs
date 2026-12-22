@@ -65,7 +65,7 @@ fn save(data: &Value) {
         return;
     }
     let _ = std::fs::create_dir_all(data_dir());
-    let _ = std::fs::write(accounts_file(), data.to_string());
+    let _ = crate::base::safe_file::write(&accounts_file(), data.to_string().as_bytes());
 }
 
 /// `sk-ant-api03-…abcd`: enough to recognise the key, not to use it.

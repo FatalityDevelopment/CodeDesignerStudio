@@ -122,7 +122,11 @@ fn modified(folder: &Path) -> Option<SystemTime> {
 }
 
 fn write_file(folder: &Path, file: &DebugCommandsFile) -> Result<(), String> {
-    std::fs::write(folder.join(COMMANDS_FILE), serialize_commands(file)).map_err(|e| e.to_string())
+    crate::base::safe_file::write_quick(
+        &folder.join(COMMANDS_FILE),
+        serialize_commands(file).as_bytes(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn choose_folder(cx: &mut App) {

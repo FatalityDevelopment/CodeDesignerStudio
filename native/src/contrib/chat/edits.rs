@@ -59,6 +59,8 @@ pub struct ChangedFile {
     pub path: PathBuf,
     /// What the file held before (None: Claude created it).
     pub original: Option<Vec<u8>>,
+    /// The file was there but could not be read (another program held it), so it cannot be put back.
+    pub unreadable: bool,
     pub status: Status,
     /// An edit to it ran. Claude Code runs the hook before asking for approval, so a denied edit leaves a snapshot
     /// of a file that did not change: only applied files are shown and restored.
@@ -100,6 +102,15 @@ pub fn edited_path(tool: &str, input: &Value, cwd: Option<&Path>) -> Option<Path
     })
 }
 
+/// What `EditTracker::restore_to` did.
+#[derive(Debug, Default)]
+pub struct Restored {
+    pub files: Vec<PathBuf>,
+    /// The files that could not be put back, and why.
+    pub problems: Vec<String>,
+    pub state: Option<PathBuf>,
+}
+
 #[derive(Default)]
 pub struct EditTracker {
     pub turns: Vec<Turn>,
@@ -125,9 +136,14 @@ impl EditTracker {
         if turn.files.iter().any(|f| same(&f.path, path)) {
             return false;
         }
+        let (original, unreadable) = match std::fs::read(path) {
+            Ok(bytes) => (Some(bytes), false),
+            Err(e) => (None, e.kind() != std::io::ErrorKind::NotFound),
+        };
         turn.files.push(ChangedFile {
             path: path.to_owned(),
-            original: std::fs::read(path).ok(),
+            original,
+            unreadable,
             status: Status::Changed,
             applied: false,
         });
@@ -150,18 +166,29 @@ impl EditTracker {
         true
     }
 
-    fn put_back(f: &mut ChangedFile) {
-        let _ = match &f.original {
-            None => std::fs::remove_file(&f.path),
-            Some(bytes) => std::fs::write(&f.path, bytes),
+    /// Puts the file back as it was, or says why it could not be.
+    fn put_back(f: &ChangedFile) -> Result<(), String> {
+        let done = match &f.original {
+            None if f.unreadable => {
+                return Err(format!(
+                    "{} could not be read before Claude changed it, so it cannot be put back.",
+                    f.path.display()
+                ));
+            }
+            None => match std::fs::remove_file(&f.path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            },
+            Some(bytes) => crate::base::safe_file::write(&f.path, bytes),
         };
-        f.status = Status::Undone;
+        done.map_err(|e| format!("{} could not be put back: {e}", f.path.display()))
     }
 
-    /// Puts files of a turn back as they were before it (all when `path` is None).
-    pub fn undo(&mut self, turn: usize, path: Option<&Path>) {
+    /// Puts files of a turn back as they were before it (all when `path` is None). Answers what could not be.
+    pub fn undo(&mut self, turn: usize, path: Option<&Path>) -> Vec<String> {
+        let mut problems = Vec::new();
         let Some(t) = self.turns.get_mut(turn) else {
-            return;
+            return problems;
         };
         for f in t
             .files
@@ -169,9 +196,13 @@ impl EditTracker {
             .filter(|f| f.applied && f.status != Status::Undone)
         {
             if path.is_none_or(|p| same(&f.path, p)) {
-                Self::put_back(f);
+                match Self::put_back(f) {
+                    Ok(()) => f.status = Status::Undone,
+                    Err(e) => problems.push(e),
+                }
             }
         }
+        problems
     }
 
     pub fn keep(&mut self, turn: usize, path: Option<&Path>) {
@@ -185,28 +216,43 @@ impl EditTracker {
         }
     }
 
-    /// Restores every file changed since the turn of `user_item_id` (that turn included), latest turns first so each
-    /// ends at its earliest content. Answers the files restored, and the save state from before the game was first
-    /// changed in those turns, if any.
-    pub fn restore_to(&mut self, user_item_id: &str) -> (Vec<PathBuf>, Option<PathBuf>) {
+    /// Restores every file changed since the turn of `user_item_id` (that turn included) to what it held before the
+    /// first of those changes; files whose changes were all undone already are left as they are now. Answers the files
+    /// restored, what could not be, and the save state from before the game was first changed in those turns, if any.
+    pub fn restore_to(&mut self, user_item_id: &str) -> Restored {
         let Some(from) = self
             .turns
             .iter()
             .position(|t| t.user_item_id == user_item_id)
         else {
-            return (Vec::new(), None);
+            return Restored::default();
         };
-        let mut restored: Vec<PathBuf> = Vec::new();
-        for t in self.turns[from..].iter_mut().rev() {
-            for f in t.files.iter_mut().filter(|f| f.applied) {
-                Self::put_back(f);
-                if !restored.iter().any(|p| same(p, &f.path)) {
-                    restored.push(f.path.clone());
-                }
+        let turns = &mut self.turns[from..];
+        let mut restored = Restored {
+            state: turns.iter().find_map(|t| t.state.clone()),
+            ..Default::default()
+        };
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for f in turns.iter().flat_map(|t| &t.files) {
+            if f.applied && f.status != Status::Undone && !paths.iter().any(|p| same(p, &f.path)) {
+                paths.push(f.path.clone());
             }
         }
-        let state = self.turns[from..].iter().find_map(|t| t.state.clone());
-        (restored, state)
+        for path in paths {
+            let mut changes: Vec<&mut ChangedFile> = turns
+                .iter_mut()
+                .flat_map(|t| t.files.iter_mut())
+                .filter(|f| f.applied && same(&f.path, &path))
+                .collect();
+            match Self::put_back(changes[0]) {
+                Ok(()) => {
+                    changes.iter_mut().for_each(|f| f.status = Status::Undone);
+                    restored.files.push(path);
+                }
+                Err(e) => restored.problems.push(e),
+            }
+        }
+        restored
     }
 
     /// Whether anything changed at or after the turn of `user_item_id`, so it can be restored.
@@ -224,7 +270,7 @@ impl EditTracker {
             .files
             .iter()
             .filter(|f| f.applied)
-            .map(|f| json!({ "path": f.path.display().to_string(), "status": f.status.id(), "created": f.original.is_none() }))
+            .map(|f| json!({ "path": f.path.display().to_string(), "status": f.status.id(), "created": f.original.is_none() && !f.unreadable }))
             .collect();
         if files.is_empty() && t.state.is_none() {
             return None;
@@ -264,20 +310,65 @@ mod tests {
         t.applied(&a);
         t.applied(&b);
         // Undo the second turn's b only: it was created, so it goes.
-        t.undo(1, Some(&b));
+        assert!(t.undo(1, Some(&b)).is_empty());
         assert!(!b.exists());
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "three");
         assert!(t.changed_since("u1"));
-        let (restored, state) = t.restore_to("u1");
+        // Made again by hand since: restoring leaves it.
+        std::fs::write(&b, "mine").unwrap();
+        let restored = t.restore_to("u1");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
-        assert_eq!(restored.len(), 2);
-        assert!(state.is_none());
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "mine");
+        assert_eq!(restored.files, std::slice::from_ref(&a));
+        assert!(restored.problems.is_empty() && restored.state.is_none());
         let card = t.card(0).unwrap().1;
         assert_eq!(card["files"][0]["status"], "undone");
         assert!(writes_game("mcp__ps2emulator__ps2_write_memory") && !writes_game("Write"));
         assert!(
             hook_matcher().starts_with("Edit|Write|MultiEdit|NotebookEdit|mcp__.*write_memory")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_by_another_program_is_never_deleted_or_called_undone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let hold = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
+        let dir = std::env::temp_dir().join(format!("cds-edits-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one").unwrap();
+        std::fs::write(&b, "one").unwrap();
+        let mut t = EditTracker::default();
+        t.start_turn("u1");
+        // Held while it was to be read: what it held is not known.
+        let held = hold(&a);
+        t.snapshot(&a);
+        drop(held);
+        t.snapshot(&b);
+        std::fs::write(&a, "two").unwrap();
+        std::fs::write(&b, "two").unwrap();
+        t.applied(&a);
+        t.applied(&b);
+        // Held while it was to be put back.
+        let held = hold(&b);
+        assert_eq!(t.undo(0, None).len(), 2);
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "two");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "two");
+        let card = t.card(0).unwrap().1;
+        assert_eq!(card["files"][0]["created"], false);
+        assert_eq!(card["files"][1]["status"], "changed");
+        // Free again: undone.
+        assert_eq!(t.undo(0, None).len(), 1);
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -174,7 +174,7 @@ fn rename(id: &str, name: &str, cx: &mut App) {
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
     {
         v["title"] = name.into();
-        let _ = std::fs::write(&path, v.to_string());
+        let _ = crate::base::safe_file::write(&path, v.to_string().as_bytes());
     }
 }
 

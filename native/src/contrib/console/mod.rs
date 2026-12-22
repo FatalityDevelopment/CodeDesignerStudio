@@ -1996,7 +1996,8 @@ pub fn activate(cx: &mut App) {
         workspace::workspace_console(path).map(|_| workspace_editor::input(path))
     });
 
-    // Stop a launched emulator when Studio closes.
+    // Stop a launched emulator when Studio closes, once it saved its memory cards.
+    crate::platform::closing::before_close(cx, target::before_close);
     cx.on_app_quit(|cx| {
         target::stop(cx);
         async {}
