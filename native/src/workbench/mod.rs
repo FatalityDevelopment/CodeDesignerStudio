@@ -379,6 +379,11 @@ pub fn open_window(cx: &mut App, on_ready: impl FnOnce(&mut Window, &mut App) + 
             let focus = view.read(cx).focus.clone();
             focus.focus(window, cx);
             window.defer(cx, on_ready);
+            // Closed from outside its own buttons (the taskbar, Alt+F4 in Windows' menu): the same questions.
+            window.on_window_should_close(cx, |window, cx| {
+                window.defer(cx, editors::close_window);
+                false
+            });
             view
         },
     )

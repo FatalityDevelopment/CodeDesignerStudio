@@ -32,11 +32,8 @@ fn strip(text: &str) -> String {
                 i = (i + 2).min(b.len());
             }
             b',' => {
-                // A comma followed only by whitespace before a closing bracket is a trailing comma.
-                let mut j = i + 1;
-                while j < b.len() && (b[j] as char).is_whitespace() {
-                    j += 1;
-                }
+                // A comma followed only by whitespace and comments before a closing bracket is a trailing comma.
+                let j = skip_trivia(b, i + 1);
                 if !matches!(b.get(j), Some(b'}') | Some(b']')) {
                     out.push(',');
                 }
@@ -211,6 +208,18 @@ pub fn set_property(text: &str, key: &str, value: Option<&Value>) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_trailing_comma_may_be_followed_by_a_comment() {
+        assert_eq!(
+            parse("{\n  \"a\": 1, // the last one\n  /* or so */\n}").unwrap(),
+            json!({"a": 1})
+        );
+        assert_eq!(
+            parse("{\"a\": [1, /* two */ 2,], // more\n \"b\": 3}").unwrap(),
+            json!({"a": [1, 2], "b": 3})
+        );
+    }
 
     #[test]
     fn parses_comments_and_trailing_commas() {

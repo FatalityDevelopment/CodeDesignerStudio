@@ -146,7 +146,7 @@ fn window_control(
             match area {
                 WindowControlArea::Min => window.minimize_window(),
                 WindowControlArea::Max => toggle_maximized(window),
-                WindowControlArea::Close => window.remove_window(),
+                WindowControlArea::Close => super::editors::close_window(window, cx),
                 WindowControlArea::Drag => {}
             }
         })

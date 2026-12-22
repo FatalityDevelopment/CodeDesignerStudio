@@ -416,7 +416,8 @@ pub fn update(s: &Snapshot, name: String, notes: Option<String>) -> Result<Snaps
         notes: notes.filter(|n| !n.trim().is_empty()),
         ..s.clone()
     };
-    std::fs::write(s.dir.join(INFO), info(&next)).map_err(|e| e.to_string())?;
+    crate::base::safe_file::write(&s.dir.join(INFO), info(&next).as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(next)
 }
 
