@@ -7,10 +7,10 @@ use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
 
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
-    App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    canvas,
+    App, AppContext, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Render, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, canvas,
     component::{
         Sizable,
         button::Button,
@@ -23,8 +23,9 @@ use gpui_kit::{
 };
 
 use super::{
-    cdp::{self, Cdp, pb},
+    cdp::pb,
     disassembly::parse_address,
+    memory_edits::{Edit, History, MOST, Source, find, from_hex, pattern, searched, to_hex},
     target::{self, State},
 };
 use crate::{base::icons, theme, workbench::parts};
@@ -47,8 +48,27 @@ const ROW: f32 = 20.;
 const COLUMNS: u64 = 16;
 const LIVE: Duration = Duration::from_millis(500);
 
-/// A write waiting for the ones typed before it, and the emulator it is for (None: a memory dump's file).
-type Write = (pb::WriteMemoryRequest, Option<Cdp>);
+/// A change to memory waiting for those before it.
+enum Job {
+    Write {
+        source: Source,
+        space: String,
+        address: u64,
+        data: Vec<u8>,
+        /// The second digit of the byte the write before changed.
+        continues: bool,
+    },
+    Undo,
+    Redo,
+}
+
+/// The emulator a space belongs to, for Undo (a memory dump stays the same one).
+fn run_of(space: &str, cx: &App) -> u64 {
+    match super::memory_dump::get(cx, space) {
+        Some(_) => 0,
+        None => target::generation(cx),
+    }
+}
 
 /// A byte with one of its digits typed over.
 fn with_digit(old: u8, digit: u8, high: bool) -> u8 {
@@ -96,6 +116,12 @@ pub struct MemoryEditor {
     page: Option<Page>,
     changed: HashSet<u64>,
     cursor: Option<u64>,
+    /// The other end of the selection, which reaches to the cursor.
+    anchor: Option<u64>,
+    /// Where the mouse went down, while it selects.
+    dragging: Option<u64>,
+    find: Entity<InputState>,
+    searching: Option<Task<()>>,
     /// Typing the high nibble of the cursor's byte (the next digit types the low one).
     high: bool,
     /// The byte at the cursor with its high digit typed: the page may not show it yet when the low one is.
@@ -107,7 +133,8 @@ pub struct MemoryEditor {
     seen_request: u64,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     wheel: parts::Wheel,
-    writes: mpsc::UnboundedSender<Write>,
+    writes: mpsc::UnboundedSender<Job>,
+    history: History,
     _writer: Task<()>,
     _live: Option<Task<()>>,
     _subscription: Subscription,
@@ -208,6 +235,14 @@ fn values_at(page: &Page, address: u64) -> Option<String> {
 impl MemoryEditor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let goto = cx.new(|cx| InputState::new(window, cx).placeholder("Go to address…"));
+        let find =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find bytes (12 ?? 34) or text…"));
+        cx.subscribe_in(&find, window, |this, _, event: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.find_next(cx);
+            }
+        })
+        .detach();
         let subscription = cx.subscribe_in(
             &goto,
             window,
@@ -222,6 +257,8 @@ impl MemoryEditor {
                                 .min(space.size.saturating_sub(1));
                             this.top_row = (offset / COLUMNS).saturating_sub(this.rows / 3);
                             this.cursor = Some(offset);
+                            this.anchor = None;
+                            this.problem = None;
                             this.high = true;
                             this.read(cx);
                             this.focus.focus(window, cx);
@@ -235,26 +272,10 @@ impl MemoryEditor {
             },
         );
         // One after another: two digits of a byte written at once could reach the emulator the other way round.
-        let (writes, mut waiting) = mpsc::unbounded::<Write>();
+        let (writes, mut waiting) = mpsc::unbounded::<Job>();
         let writer = cx.spawn(async move |this, cx| {
-            while let Some((request, cdp)) = waiting.next().await {
-                let failed = match cdp {
-                    Some(cdp) => cdp::run(async move { cdp.memory_client().write(request).await })
-                        .await
-                        .and_then(|r| r.map(|_| ()).map_err(|e| cdp::describe(&e)))
-                        .err(),
-                    None => {
-                        cx.update(|cx| super::memory_dump::write_memory(cx, request, |_| {}));
-                        None
-                    }
-                };
-                let alive = this.update(cx, |this, cx| {
-                    if let Some(e) = failed {
-                        target::log(cx, format!("[error] Memory.Write: {e}"));
-                    }
-                    this.read(cx);
-                });
-                if alive.is_err() {
+            while let Some(job) = waiting.next().await {
+                if !Self::carry_out(job, &this, cx).await {
                     break;
                 }
             }
@@ -268,6 +289,11 @@ impl MemoryEditor {
             page: None,
             changed: HashSet::new(),
             cursor: None,
+            anchor: None,
+            dragging: None,
+            find,
+            searching: None,
+            history: History::default(),
             high: true,
             typed: 0,
             live: false,
@@ -344,29 +370,260 @@ impl MemoryEditor {
                     _ => HashSet::new(),
                 };
                 this.page = Some(next);
-                this.problem = None;
                 cx.notify();
             });
         });
     }
 
-    fn write_byte(&mut self, offset: u64, value: u8, cx: &mut Context<Self>) {
+    /// One change, after those before it; false when the editor is gone.
+    async fn carry_out(job: Job, this: &WeakEntity<Self>, cx: &mut AsyncApp) -> bool {
+        let problem = match job {
+            Job::Write {
+                source,
+                space,
+                address,
+                data,
+                continues,
+            } => {
+                let before = source.read(&space, address, data.len() as u64, cx).await;
+                // What cannot be read back cannot be undone either.
+                let before = before
+                    .ok()
+                    .filter(|b| b.unreadable.is_empty() && b.data.len() == data.len());
+                match source.write(&space, address, data.clone(), cx).await {
+                    Ok(()) => {
+                        let added = this.update(cx, |this, cx| {
+                            if let Some(before) = before {
+                                let run = run_of(&space, cx);
+                                this.history.add(
+                                    Edit {
+                                        space,
+                                        address,
+                                        before: before.data,
+                                        after: data,
+                                        run,
+                                    },
+                                    continues,
+                                );
+                            }
+                        });
+                        if added.is_err() {
+                            return false;
+                        }
+                        None
+                    }
+                    Err(e) => Some(format!("Not written: {e}")),
+                }
+            }
+            Job::Undo | Job::Redo => {
+                let undo = matches!(job, Job::Undo);
+                let Ok(taken) = this.update(cx, |this, cx| {
+                    let edit = this.history.take(undo, |space| run_of(space, cx))?;
+                    Some((Source::of(&edit.space, cx)?, edit))
+                }) else {
+                    return false;
+                };
+                match taken {
+                    Some((source, edit)) => {
+                        let data = if undo { &edit.before } else { &edit.after };
+                        let result = source
+                            .write(&edit.space, edit.address, data.clone(), cx)
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            let (space, address) = (edit.space.clone(), edit.address);
+                            this.history.done(edit, undo, result.is_ok());
+                            if result.is_ok() {
+                                this.show_at(space, address, cx);
+                            }
+                        });
+                        result.err().map(|e| format!("Not written: {e}"))
+                    }
+                    None => Some(format!(
+                        "Nothing to {}.",
+                        if undo { "undo" } else { "redo" }
+                    )),
+                }
+            }
+        };
+        this.update(cx, |this, cx| match problem {
+            Some(problem) => this.say(problem, cx),
+            None => {
+                this.problem = None;
+                this.read(cx)
+            }
+        })
+        .is_ok()
+    }
+
+    fn say(&mut self, problem: impl Into<String>, cx: &mut Context<Self>) {
+        self.problem = Some(problem.into());
+        cx.notify();
+    }
+
+    /// Moves the cursor to `address` in `space`, switching to it.
+    fn show_at(&mut self, space: String, address: u64, cx: &mut Context<Self>) {
+        if self.space(cx).is_none_or(|s| s.id != space) {
+            self.space = Some(space);
+            self.page = None;
+        }
+        self.move_cursor(address as i64, cx);
+    }
+
+    /// The bytes selected, as (first, how many); the cursor's byte without a selection.
+    fn selection(&self) -> Option<(u64, u64)> {
+        let cursor = self.cursor?;
+        let anchor = self.anchor.unwrap_or(cursor);
+        let first = cursor.min(anchor);
+        Some((first, cursor.max(anchor) - first + 1))
+    }
+
+    fn write_bytes(
+        &mut self,
+        address: u64,
+        data: Vec<u8>,
+        continues: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(space) = self.space(cx) else { return };
-        let cdp = match super::memory_dump::get(cx, &space.id) {
-            Some(_) => None,
-            None => match target::connection(cx) {
-                Some(cdp) => Some(cdp),
-                None => return,
-            },
+        let Some(source) = Source::of(&space.id, cx) else {
+            return;
         };
-        let request = pb::WriteMemoryRequest {
-            address: Some(pb::Address {
-                space: space.id,
-                address: offset,
-            }),
-            data: vec![value],
+        let _ = self.writes.unbounded_send(Job::Write {
+            source,
+            space: space.id,
+            address,
+            data,
+            continues,
+        });
+    }
+
+    fn write_byte(&mut self, offset: u64, value: u8, continues: bool, cx: &mut Context<Self>) {
+        self.write_bytes(offset, vec![value], continues, cx);
+    }
+
+    /// Copies the selected bytes as hex, or as the text they show as.
+    fn copy(&mut self, as_text: bool, cx: &mut Context<Self>) {
+        let (Some((first, length)), Some(space)) = (self.selection(), self.space(cx)) else {
+            return;
         };
-        let _ = self.writes.unbounded_send((request, cdp));
+        if length > MOST {
+            return self.say("Select up to 1 MiB to copy.", cx);
+        }
+        let Some(source) = Source::of(&space.id, cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let read = source.read(&space.id, first, length, cx).await;
+            let _ = this.update(cx, |this, cx| match read {
+                Ok(r) if r.unreadable.is_empty() => {
+                    let text = if as_text {
+                        r.data.iter().map(|b| ascii(*b)).collect()
+                    } else {
+                        to_hex(&r.data)
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                Ok(_) => this.say("Not copied: some of these bytes cannot be read.", cx),
+                Err(e) => this.say(format!("Not copied: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Writes `data` from the selection's start on, and selects it.
+    fn put(&mut self, data: Vec<u8>, cx: &mut Context<Self>) {
+        let (Some((first, _)), Some(space)) = (self.selection(), self.space(cx)) else {
+            return;
+        };
+        let length = data.len() as u64;
+        if !space.writable {
+            return self.say("This space is read-only.", cx);
+        }
+        if length == 0 || length > MOST {
+            return self.say("Up to 1 MiB can be written at once.", cx);
+        }
+        if length > space.size - first {
+            return self.say("That does not fit before the end of this space.", cx);
+        }
+        self.write_bytes(first, data, false, cx);
+        self.high = true;
+        self.cursor = Some(first);
+        self.anchor = (length > 1).then(|| first + length - 1);
+        cx.notify();
+    }
+
+    /// Pastes hex bytes, or (`as_text`) the clipboard's text as it is.
+    fn paste(&mut self, as_text: bool, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        match (as_text, from_hex(&text)) {
+            (true, _) => self.put(text.into_bytes(), cx),
+            (false, Some(data)) => self.put(data, cx),
+            (false, None) => self.say(
+                "The clipboard holds no hex bytes (12 34 AB). Paste as Text writes it as it is.",
+                cx,
+            ),
+        }
+    }
+
+    /// Asks for the bytes to fill the selection with, over and over.
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, length)) = self.selection() else {
+            return;
+        };
+        if length > MOST {
+            return self.say("Select up to 1 MiB to fill.", cx);
+        }
+        let weak = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            crate::workbench::quick_input::prompt(
+                format!("Fill {length} bytes with (hex bytes, repeated: 00, or DE AD BE EF)"),
+                move |text, _, cx| {
+                    let _ = weak.update(cx, |this, cx| match from_hex(&text) {
+                        Some(bytes) => {
+                            let data = bytes.into_iter().cycle().take(length as usize).collect();
+                            this.put(data, cx);
+                        }
+                        None => this.say(format!("'{text}' is not hex bytes."), cx),
+                    });
+                },
+                window,
+                cx,
+            );
+        });
+    }
+
+    /// Selects the next place Find's bytes or text are at, after the cursor.
+    fn find_next(&mut self, cx: &mut Context<Self>) {
+        let text = self.find.read(cx).value().to_string();
+        let Some(space) = self.space(cx) else { return };
+        let Some(source) = Source::of(&space.id, cx) else {
+            return;
+        };
+        let Some(pattern) = pattern(&text) else {
+            return self.say("Type bytes in hex (12 ?? 34) or text to find.", cx);
+        };
+        let from = self.selection().map_or(0, |(first, _)| first + 1);
+        self.say("Searching…", cx);
+        self.searching = Some(cx.spawn(async move |this, cx| {
+            let length = pattern.len() as u64;
+            let parts = searched(&space);
+            let found = find(source, space.id.clone(), parts, from, pattern, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.searching = None;
+                match found {
+                    Ok(Some(at)) => {
+                        this.problem = None;
+                        this.show_at(space.id, at, cx);
+                        this.anchor = (length > 1).then(|| at + length - 1);
+                        cx.notify();
+                    }
+                    Ok(None) => this.say(format!("'{text}' was not found."), cx),
+                    Err(e) => this.say(e, cx),
+                }
+            });
+        }));
     }
 
     /// Typed hex overwrites the cursor's byte a digit at a time, as the web build's.
@@ -384,11 +641,12 @@ impl MemoryEditor {
             self.high = false;
             // A byte that cannot be read is written once both its digits are known.
             if old.is_some() {
-                self.write_byte(cursor, self.typed, cx);
+                self.write_byte(cursor, self.typed, false, cx);
             }
+            self.anchor = None;
             cx.notify();
         } else {
-            self.write_byte(cursor, with_digit(self.typed, digit, false), cx);
+            self.write_byte(cursor, with_digit(self.typed, digit, false), true, cx);
             self.move_cursor(cursor as i64 + 1, cx);
         }
     }
@@ -400,7 +658,16 @@ impl MemoryEditor {
         self.read(cx);
     }
 
+    /// Moves the cursor, keeping the other end of the selection where it is.
+    fn extend_to(&mut self, to: i64, cx: &mut Context<Self>) {
+        let anchor = self.anchor.or(self.cursor);
+        self.move_cursor(to, cx);
+        self.anchor = anchor.filter(|a| self.cursor != Some(*a));
+    }
+
     fn move_cursor(&mut self, to: i64, cx: &mut Context<Self>) {
+        self.anchor = None;
+        self.problem = None;
         let Some(space) = self.space(cx) else { return };
         let c = to.clamp(0, space.size as i64 - 1) as u64;
         self.cursor = Some(c);
@@ -416,8 +683,44 @@ impl MemoryEditor {
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let handled = match key {
+            "f3" => {
+                self.find_next(cx);
+                true
+            }
+            _ if !modifiers.control || modifiers.alt => false,
+            "f" => {
+                self.find.update(cx, |s, cx| s.focus(window, cx));
+                true
+            }
+            "g" => {
+                self.goto.update(cx, |s, cx| s.focus(window, cx));
+                true
+            }
+            "z" | "y" => {
+                let undo = key == "z" && !modifiers.shift;
+                let _ = self
+                    .writes
+                    .unbounded_send(if undo { Job::Undo } else { Job::Redo });
+                true
+            }
+            "c" => {
+                self.copy(modifiers.shift, cx);
+                true
+            }
+            "v" => {
+                self.paste(modifiers.shift, cx);
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+            return;
+        }
         let Some(cursor) = self.cursor else {
             match key {
                 "pagedown" => self.scroll_rows(self.rows as i64 - 1, cx),
@@ -428,13 +731,31 @@ impl MemoryEditor {
             return;
         };
         let c = cursor as i64;
+        let (row, page) = (COLUMNS as i64, (self.rows as i64 - 1) * COLUMNS as i64);
+        let to = match key {
+            "left" => Some(c - 1),
+            "right" => Some(c + 1),
+            "up" => Some(c - row),
+            "down" => Some(c + row),
+            "pagedown" => Some(c + page),
+            "pageup" => Some(c - page),
+            "home" => Some(c / row * row),
+            "end" => Some(c / row * row + row - 1),
+            _ => None,
+        };
         match key {
-            "left" => self.move_cursor(c - 1, cx),
-            "right" => self.move_cursor(c + 1, cx),
-            "up" => self.move_cursor(c - COLUMNS as i64, cx),
-            "down" => self.move_cursor(c + COLUMNS as i64, cx),
-            "pagedown" => self.move_cursor(c + (self.rows as i64 - 1) * COLUMNS as i64, cx),
-            "pageup" => self.move_cursor(c - (self.rows as i64 - 1) * COLUMNS as i64, cx),
+            _ if to.is_some() => {
+                let to = to.unwrap_or(c);
+                if modifiers.shift {
+                    self.extend_to(to, cx);
+                } else {
+                    self.move_cursor(to, cx);
+                }
+            }
+            "escape" if self.anchor.is_some() => {
+                self.anchor = None;
+                cx.notify();
+            }
             "escape" => {
                 self.cursor = None;
                 cx.notify();
@@ -529,6 +850,7 @@ impl Render for MemoryEditor {
                     .min(space.size.saturating_sub(1));
                 self.top_row = (offset / COLUMNS).saturating_sub(self.rows / 3);
                 self.cursor = Some(offset);
+                self.anchor = None;
                 self.high = true;
                 self.page = None;
                 self.read(cx);
@@ -544,6 +866,7 @@ impl Render for MemoryEditor {
             .len()
             .max(8);
         let weak = cx.entity().downgrade();
+        let picker = weak.clone();
         let options: Vec<(String, String)> = d
             .spaces
             .iter()
@@ -572,7 +895,7 @@ impl Render for MemoryEditor {
                     .rounded(px(2.))
                     .dropdown_menu(move |mut menu, _, _| {
                         for (id, name) in &options {
-                            let weak = weak.clone();
+                            let weak = picker.clone();
                             let id = id.clone();
                             menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
                                 move |_, _, cx| {
@@ -580,6 +903,7 @@ impl Render for MemoryEditor {
                                         this.space = Some(id.clone());
                                         this.top_row = 0;
                                         this.cursor = None;
+                                        this.anchor = None;
                                         this.page = None;
                                         this.read(cx);
                                     });
@@ -589,7 +913,18 @@ impl Render for MemoryEditor {
                         menu
                     }),
             )
-            .child(div().w(px(170.)).child(Input::new(&self.goto).xsmall()))
+            .child(div().w(px(150.)).child(Input::new(&self.goto).xsmall()))
+            .child(
+                div()
+                    .w(px(210.))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "f3" {
+                            this.find_next(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(Input::new(&self.find).xsmall()),
+            )
             .child(
                 parts::action_button(
                     "memory-live",
@@ -649,7 +984,9 @@ impl Render for MemoryEditor {
 
         let page = self.page.as_ref();
         let cursor = self.cursor;
+        let selection = self.selection().filter(|(_, length)| *length > 1);
         let high = self.high;
+        let writable = space.writable;
         // The CPU that sees this space, for Show in Disassembly and watchpoints.
         let cpu = d
             .cpus
@@ -679,6 +1016,10 @@ impl Render for MemoryEditor {
                     .id(SharedString::from(format!("mem-{address:x}")))
                     .w(px(18.))
                     .flex_none()
+                    .when(
+                        selection.is_some_and(|(first, n)| address >= first && address - first < n),
+                        |d| d.bg(rgb(0x1f3a5c)),
+                    )
                     .when(at_cursor, |d| {
                         d.bg(if high { rgb(0x264f78) } else { rgb(0x3a6ea5) })
                     })
@@ -694,24 +1035,78 @@ impl Render for MemoryEditor {
                             .map(|b| format!("{b:02X}"))
                             .unwrap_or_else(|| "??".into()),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.cursor = Some(address);
-                        this.high = true;
-                        this.focus.focus(window, cx);
-                        cx.notify();
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            if e.modifiers.shift {
+                                this.extend_to(address as i64, cx);
+                            } else {
+                                this.move_cursor(address as i64, cx);
+                            }
+                            this.dragging = this.anchor.or(Some(address));
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            this.dragging = None;
+                        } else if let Some(from) = this.dragging
+                            && this.cursor != Some(address)
+                        {
+                            this.cursor = Some(address);
+                            this.anchor = (from != address).then_some(from);
+                            this.high = true;
+                            cx.notify();
+                        }
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, _, _, cx| {
-                            this.cursor = Some(address);
-                            this.high = true;
-                            cx.notify();
+                            // On the selection its menu is for all of it.
+                            if this
+                                .selection()
+                                .is_none_or(|(first, n)| address < first || address - first >= n)
+                            {
+                                this.move_cursor(address as i64, cx);
+                            }
                         }),
                     )
                     .context_menu({
                         let cpu = cpu.clone();
                         let space_id = space.id.clone();
+                        let editor = weak.clone();
                         move |menu, _, _| {
+                            // What the menu does to the bytes selected.
+                            let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                                let editor = editor.clone();
+                                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                    let _ = editor.update(cx, |this, cx| f(this, window, cx));
+                                }
+                            };
+                            let menu = menu
+                                .item(
+                                    PopupMenuItem::new("Copy")
+                                        .on_click(act(|this, _, cx| this.copy(false, cx))),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Copy as Text")
+                                        .on_click(act(|this, _, cx| this.copy(true, cx))),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Paste")
+                                        .disabled(!writable)
+                                        .on_click(act(|this, _, cx| this.paste(false, cx))),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Paste as Text")
+                                        .disabled(!writable)
+                                        .on_click(act(|this, _, cx| this.paste(true, cx))),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Fill...")
+                                        .disabled(!writable)
+                                        .on_click(act(|this, window, cx| this.fill(window, cx))),
+                                )
+                                .separator();
                             let text = format!("{:0digits$X}", base + address);
                             let code = cpu
                                 .as_ref()
@@ -735,6 +1130,18 @@ impl Render for MemoryEditor {
                                         window,
                                         cx,
                                     )
+                                }
+                            }))
+                            .item(PopupMenuItem::new("Save Address in Cheat Scanner").on_click({
+                                let space = space_id.clone();
+                                move |_, _, cx| {
+                                    let saved = super::saved_addresses::Saved::new(
+                                        space.clone(),
+                                        address,
+                                        super::scanner::ScanType::U32,
+                                        4,
+                                    );
+                                    super::saved_addresses::add(saved, cx);
                                 }
                             }))
                             .item(
@@ -816,17 +1223,6 @@ impl Render for MemoryEditor {
             .font_family(theme::MONO_FONT)
             .text_size(px(13.))
             .child(toolbar)
-            .when_some(self.problem.clone(), |d, p| {
-                d.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(4.))
-                        .text_color(rgb(0xf48771))
-                        .font_family(theme::UI_FONT)
-                        .text_size(px(12.))
-                        .child(p),
-                )
-            })
             .child(header)
             .child(
                 div()
@@ -864,8 +1260,23 @@ impl Render for MemoryEditor {
                     .border_color(theme::panel_border())
                     .font_family(theme::UI_FONT)
                     .text_size(px(12.))
-                    .text_color(theme::description_foreground())
+                    .text_color(if self.problem.is_some() && self.searching.is_none() {
+                        rgb(0xf48771)
+                    } else {
+                        theme::description_foreground()
+                    })
+                    // A message stays until the cursor moves.
                     .child(match self.cursor {
+                        _ if self.problem.is_some() => self.problem.clone().unwrap_or_default(),
+                        Some(_) if selection.is_some() => {
+                            let (first, n) = selection.unwrap_or_default();
+                            format!(
+                                "{:0digits$X} to {:0digits$X}: {} bytes (0x{n:X})",
+                                space.base + first,
+                                space.base + first + n - 1,
+                                super::map_views::thousands(n),
+                            )
+                        }
                         Some(c) => {
                             let values = self
                                 .page
@@ -1095,5 +1506,51 @@ mod tests {
     fn two_digits_make_the_byte_typed() {
         let high = with_digit(0xab, 1, true);
         assert_eq!((high, with_digit(high, 2, false)), (0x1b, 0x12));
+    }
+
+    #[gpui_kit::test]
+    fn copies_pastes_fills_and_undoes(cx: &mut gpui_kit::TestAppContext) {
+        let path = std::env::temp_dir().join(format!("cds-memory-{}.bin", std::process::id()));
+        std::fs::write(&path, (0..64).collect::<Vec<u8>>()).unwrap();
+        let file = || std::fs::read(&path).unwrap();
+        cx.update(gpui_kit::component::init);
+        let dump = cx.update(|cx| super::super::memory_dump::open(&path, None, "ee", cx).unwrap());
+        let (editor, cx) = cx.add_window_view(MemoryEditor::new);
+        editor.update(cx, |e, _| e.space = Some(dump.id));
+        let act = |cx: &mut gpui_kit::VisualTestContext,
+                   f: &dyn Fn(&mut MemoryEditor, &mut Context<MemoryEditor>)| {
+            editor.update(cx, |e, cx| f(e, cx));
+            cx.run_until_parked();
+        };
+        act(cx, &|e, cx| {
+            e.move_cursor(4, cx);
+            e.extend_to(7, cx);
+            e.copy(false, cx);
+        });
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "04 05 06 07"
+        );
+        act(cx, &|e, cx| {
+            e.move_cursor(32, cx);
+            e.paste(false, cx);
+        });
+        assert_eq!(file()[31..37], [31, 4, 5, 6, 7, 36]);
+        assert_eq!(editor.read_with(cx, |e, _| e.selection()), Some((32, 4)));
+        act(cx, &|e, cx| e.put(vec![0xff; 4], cx));
+        assert_eq!(file()[31..37], [31, 255, 255, 255, 255, 36]);
+        // Nothing is written past the end.
+        act(cx, &|e, cx| {
+            e.move_cursor(62, cx);
+            e.paste(false, cx);
+        });
+        assert_eq!(file()[60..], [60, 61, 62, 63]);
+        for _ in 0..2 {
+            act(cx, &|e, _| e.writes.unbounded_send(Job::Undo).unwrap());
+        }
+        assert_eq!(file(), (0..64).collect::<Vec<u8>>());
+        act(cx, &|e, _| e.writes.unbounded_send(Job::Redo).unwrap());
+        assert_eq!(file()[32..36], [4, 5, 6, 7]);
+        std::fs::remove_file(&path).unwrap();
     }
 }

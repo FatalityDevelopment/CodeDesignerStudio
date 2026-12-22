@@ -8,15 +8,15 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, Rgba, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window,
+    App, AppContext, ClickEvent, ClipboardItem, Context, Entity, Focusable, InteractiveElement,
+    IntoElement, ParentElement, PathPromptOptions, Render, Rgba, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
     component::{
         Sizable,
         button::Button,
         color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::FluentBuilder,
@@ -849,13 +849,83 @@ fn rgb_error() -> gpui_kit::Rgba {
     gpui_kit::rgb(0xf85149)
 }
 
-// ── Keyboard Shortcuts (`keybindingsEditor.tsx`, read-only as there) ───────────
+// ── Keyboard Shortcuts (`keybindingsEditor.tsx`, with VS Code's changing of keys) ──────────────────────────────
 
 pub const KEYBINDINGS_EDITOR: &str = "workbench.keybindings";
 
+/// The key being typed for a command.
+struct Recording {
+    command: SharedString,
+    label: SharedString,
+    /// The key it takes the place of; None adds one.
+    old: Option<String>,
+    /// One keystroke, or a chord's two.
+    strokes: Vec<String>,
+    _keys: Subscription,
+}
+
 pub struct KeybindingsEditor {
     search: Entity<InputState>,
+    recording: Option<Recording>,
+    problem: Option<String>,
     _subscription: Subscription,
+}
+
+impl KeybindingsEditor {
+    /// Takes every key typed until Enter (which sets it) or Escape, before anything else sees them.
+    fn record(
+        &mut self,
+        command: SharedString,
+        label: SharedString,
+        old: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        let keys = cx.intercept_keystrokes(move |event, _, cx| {
+            let taken = weak.update(cx, |this, cx| this.typed(&event.keystroke, cx));
+            if taken.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
+        self.problem = None;
+        self.recording = Some(Recording {
+            command,
+            label,
+            old,
+            strokes: Vec::new(),
+            _keys: keys,
+        });
+        cx.notify();
+    }
+
+    fn typed(&mut self, key: &gpui_kit::Keystroke, cx: &mut Context<Self>) -> bool {
+        // Another tab is in front: its keys are its own.
+        if !editors::is_active_resource(cx, "keybindings") {
+            self.recording = None;
+            return false;
+        }
+        let Some(r) = &mut self.recording else {
+            return false;
+        };
+        cx.notify();
+        match (key.key.as_str(), key.modifiers.modified()) {
+            ("escape", false) => self.recording = None,
+            ("enter", false) => {
+                if let Some(r) = self.recording.take().filter(|r| !r.strokes.is_empty()) {
+                    let new = r.strokes.join(" ");
+                    self.problem =
+                        keybindings::set_key(cx, &r.command, r.old.as_deref(), Some(&new)).err();
+                }
+            }
+            _ => {
+                if r.strokes.len() == 2 {
+                    r.strokes.clear();
+                }
+                r.strokes.push(keybindings::of_keystroke(key));
+            }
+        }
+        true
+    }
 }
 
 impl Render for KeybindingsEditor {
@@ -865,24 +935,22 @@ impl Render for KeybindingsEditor {
             .try_global::<keybindings::Keys>()
             .map(|k| k.by_command.clone())
             .unwrap_or_default();
-        let mut rows: Vec<(SharedString, Vec<String>, SharedString)> = commands::all(cx)
+        // A row for each key, and for each command without one.
+        let mut rows: Vec<(SharedString, Option<String>, SharedString)> = commands::all(cx)
             .into_iter()
             .filter(|c| !c.hidden)
-            .map(|c| {
-                (
-                    c.label(),
-                    keys.get(&c.id)
-                        .cloned()
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|k| keybindings::format(k))
-                        .collect::<Vec<String>>(),
-                    c.id.clone(),
-                )
+            .flat_map(|c| {
+                let keys = keys.get(&c.id).cloned().unwrap_or_default();
+                let none = keys.is_empty().then_some(None);
+                let (label, id) = (c.label(), c.id.clone());
+                none.into_iter()
+                    .chain(keys.into_iter().map(Some))
+                    .map(move |key| (label.clone(), key, id.clone()))
             })
-            .filter(|(label, k, id)| {
+            .filter(|(label, key, id)| {
+                let key = key.as_deref().map(keybindings::format).unwrap_or_default();
                 query.is_empty()
-                    || format!("{label} {id} {}", k.join(" "))
+                    || format!("{label} {id} {key}")
                         .to_lowercase()
                         .contains(&query)
             })
@@ -891,6 +959,7 @@ impl Render for KeybindingsEditor {
         let header = div()
             .h(px(28.))
             .flex()
+            .flex_none()
             .items_center()
             .px(px(20.))
             .text_color(theme::description_foreground())
@@ -898,19 +967,66 @@ impl Render for KeybindingsEditor {
             .border_b_1()
             .border_color(theme::widget_border())
             .child(div().w(relative(0.4)).child("Command"))
-            .child(div().w(relative(0.25)).child("Keybinding"))
+            .child(div().w(relative(0.2)).child("Keybinding"))
+            .child(div().w(relative(0.1)).child("Source"))
             .child(div().flex_1().child("Command ID"));
+        let recording = self.recording.as_ref().map(|r| {
+            let key = r.strokes.join(" ");
+            let others: Vec<_> = keybindings::commands_with(cx, &key)
+                .into_iter()
+                .filter(|c| *c != r.command)
+                .collect();
+            div()
+                .flex_none()
+                .mx(px(20.))
+                .mb(px(8.))
+                .p(px(12.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::widget_border())
+                .bg(theme::input_bg())
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(format!(
+                    "Press the keys for {}, then Enter. Escape cancels.",
+                    r.label
+                ))
+                .child(div().h(px(22.)).flex().when(!key.is_empty(), |d| {
+                    d.child(parts::kbd(keybindings::format(&key)))
+                }))
+                .when(!others.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::description_foreground())
+                            .child(format!("These keys also run {}", others.join(", "))),
+                    )
+                })
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(
                 div()
+                    .flex_none()
                     .px(px(20.))
                     .pt(px(12.))
                     .pb(px(8.))
                     .child(Input::new(&self.search)),
             )
+            .children(recording)
+            .when_some(self.problem.clone(), |d, p| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(20.))
+                        .pb(px(8.))
+                        .text_color(rgb_error())
+                        .child(format!("The shortcut was not changed: {p}")),
+                )
+            })
             .child(header)
             .child(
                 div()
@@ -918,8 +1034,11 @@ impl Render for KeybindingsEditor {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(rows.into_iter().enumerate().map(|(ix, (label, keys, id))| {
-                        let run = id.clone();
+                    .children(rows.into_iter().enumerate().map(|(ix, (label, key, id))| {
+                        let shown = key.as_deref().map(keybindings::format);
+                        let changed = keybindings::is_changed(cx, &id);
+                        let weak = cx.entity().downgrade();
+                        let (command, name, old) = (id.clone(), label.clone(), key.clone());
                         div()
                             .id(("keybinding-row", ix))
                             .h(px(24.))
@@ -932,14 +1051,23 @@ impl Render for KeybindingsEditor {
                                     .w(relative(0.4))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .child(label),
+                                    .child(label.clone()),
                             )
                             .child(
                                 div()
-                                    .w(relative(0.25))
+                                    .w(relative(0.2))
                                     .flex()
-                                    .gap(px(4.))
-                                    .children(keys.into_iter().map(parts::kbd)),
+                                    .children(shown.map(parts::kbd)),
+                            )
+                            .child(
+                                div()
+                                    .w(relative(0.1))
+                                    .text_color(theme::description_foreground())
+                                    .child(match (changed, key.is_some()) {
+                                        (true, _) => "User",
+                                        (false, true) => "Default",
+                                        (false, false) => "",
+                                    }),
                             )
                             .child(
                                 div()
@@ -947,17 +1075,77 @@ impl Render for KeybindingsEditor {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_color(theme::description_foreground())
-                                    .child(id),
+                                    .child(id.clone()),
                             )
-                            .on_click(move |event, window, cx| {
-                                // Double-click runs the command, as in the web build.
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                 if event.click_count() >= 2 {
-                                    commands::execute(run.clone(), window, cx);
+                                    this.record(command.clone(), name.clone(), old.clone(), cx);
                                 }
+                            }))
+                            .context_menu(move |menu, _, _| {
+                                key_menu(menu, &weak, &id, &label, key.as_deref(), changed)
                             })
                     })),
             )
     }
+}
+
+fn key_menu(
+    menu: PopupMenu,
+    editor: &WeakEntity<KeybindingsEditor>,
+    id: &SharedString,
+    label: &SharedString,
+    key: Option<&str>,
+    changed: bool,
+) -> PopupMenu {
+    let record = |old: Option<String>| {
+        let (editor, id, label) = (editor.clone(), id.clone(), label.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = editor.update(cx, |this, cx| {
+                this.record(id.clone(), label.clone(), old.clone(), cx)
+            });
+        }
+    };
+    let menu = match key {
+        Some(key) => {
+            let (editor, command, old) = (editor.clone(), id.clone(), key.to_owned());
+            menu.item(
+                PopupMenuItem::new("Change Keybinding…").on_click(record(Some(key.to_owned()))),
+            )
+            .item(PopupMenuItem::new("Add Keybinding…").on_click(record(None)))
+            .item(
+                PopupMenuItem::new("Remove Keybinding").on_click(move |_, _, cx| {
+                    let _ = editor.update(cx, |this, cx| {
+                        this.problem =
+                            keybindings::set_key(cx, &command, Some(old.as_str()), None).err();
+                        cx.notify();
+                    });
+                }),
+            )
+        }
+        None => menu.item(PopupMenuItem::new("Add Keybinding…").on_click(record(None))),
+    };
+    let (editor, command, copied, run) = (editor.clone(), id.clone(), id.clone(), id.clone());
+    menu.item(
+        PopupMenuItem::new("Reset Keybinding")
+            .disabled(!changed)
+            .on_click(move |_, _, cx| {
+                let _ = editor.update(cx, |this, cx| {
+                    this.problem = keybindings::reset(cx, &command).err();
+                    cx.notify();
+                });
+            }),
+    )
+    .separator()
+    .item(
+        PopupMenuItem::new("Copy Command ID").on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
+        }),
+    )
+    .item(
+        PopupMenuItem::new("Run Command")
+            .on_click(move |_, window, cx| commands::execute(run.clone(), window, cx)),
+    )
 }
 
 // ── Activation ───────────────────────────────────────────────────────────────
@@ -980,6 +1168,8 @@ pub fn activate(cx: &mut App) {
             let sub = cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify());
             KeybindingsEditor {
                 search,
+                recording: None,
+                problem: None,
                 _subscription: sub,
             }
         }))
@@ -1040,6 +1230,25 @@ pub fn activate(cx: &mut App) {
         )
         .category("Preferences"),
     );
+    commands::register(
+        cx,
+        Command::new(
+            "workbench.action.openGlobalKeybindingsFile",
+            "Open Keyboard Shortcuts (JSON)",
+            |window, cx| {
+                let path = keybindings::user_path();
+                if !path.exists() {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let start = "// Your keyboard shortcuts, over the default ones\n[\n]\n";
+                    let _ = std::fs::write(&path, start);
+                }
+                super::files::open_file(&path, true, window, cx);
+            },
+        )
+        .category("Preferences"),
+    );
     keybindings::register(
         cx,
         "ctrl+k ctrl+s",
@@ -1073,9 +1282,12 @@ pub fn activate(cx: &mut App) {
     );
 }
 
-/// Saving settings.json in the text editor applies it at once, as in the web build.
+/// Saving settings.json or keybindings.json in the text editor applies it at once, as in the web build.
 pub fn file_saved(path: &Path, cx: &mut App) {
     if path == configuration::settings_path() {
         configuration::reload(cx);
+    }
+    if path == keybindings::user_path() {
+        keybindings::load_user(cx);
     }
 }

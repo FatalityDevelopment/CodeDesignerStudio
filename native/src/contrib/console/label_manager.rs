@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use super::{
+    ai_labels::code_space,
     cdp,
     disassembly::{self, c, panel_border, tool, tool_button, toolbar_bg, widget_bg},
     label_sets::{
@@ -452,9 +453,10 @@ impl LabelManager {
 
     fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.form else { return };
+        let space = code_space(cx);
         let set_name = Self::set(cx)
             .map(|s| s.set_name)
-            .unwrap_or_else(|| DEFAULT_SET.into());
+            .unwrap_or_else(|| label_sets::default_set(&space));
         match self.entry_of(cx) {
             Err(problem) => self.problem = Some(problem),
             Ok(entry) => {
@@ -464,7 +466,7 @@ impl LabelManager {
                 if let Some(parent) = &entry.parent_address {
                     self.expanded.insert(parent.clone());
                 }
-                label_sets::put_entry(cx, &set_name, entry);
+                label_sets::put_entry_in(cx, &set_name, Some(&space), entry);
                 self.form = None;
                 self.problem = None;
             }
@@ -524,12 +526,14 @@ impl LabelManager {
         let space = Self::set(cx)
             .map(|s| s.space().to_owned())
             .unwrap_or_default();
-        disassembly::show(
-            if space == IOP_SPACE { "iop" } else { "ee" },
-            at,
-            window,
-            cx,
-        );
+        // The processor that runs from the set's space.
+        let cpu = target::description(cx).and_then(|d| {
+            let cpu = d.cpus.iter().find(|c| c.code_space == space);
+            cpu.or(d.cpus.first()).map(|c| c.id.clone())
+        });
+        if let Some(cpu) = cpu {
+            disassembly::show(&cpu, at, window, cx);
+        }
     }
 
     /// Reads the live values of the rows shown (and where their members are now).
@@ -609,8 +613,9 @@ impl LabelManager {
         quick_input::prompt(
             "New label set: its name (socom2-structs, ai-analysis…)",
             |name, _, cx| {
+                let space = code_space(cx);
                 if !name.trim().is_empty()
-                    && let Err(e) = label_sets::create_set(cx, name.trim())
+                    && let Err(e) = label_sets::create_set_in(cx, name.trim(), Some(&space))
                 {
                     output::log(cx, e);
                 }
@@ -773,7 +778,8 @@ impl Render for LabelManager {
         let space = set
             .as_ref()
             .map(|s| s.space().to_owned())
-            .unwrap_or_else(|| label_sets::EE_SPACE.into());
+            .unwrap_or_else(|| code_space(cx));
+        let main_space = code_space(cx);
         let connected = target::is_connected(cx);
         let paused = target::is_paused(cx);
         let pauses = target::console(cx).map(|c| c.pauses).unwrap_or(0);
@@ -852,7 +858,11 @@ impl Render for LabelManager {
                             if s.locked() { "🔒 " } else { "" },
                             s.set_name,
                             s.entries.len(),
-                            if s.space() == IOP_SPACE { " · IOP" } else { "" }
+                            match s.space() {
+                                s if s == main_space => String::new(),
+                                IOP_SPACE => " · IOP".into(),
+                                s => format!(" · {s}"),
+                            }
                         );
                         menu = menu.item(
                             PopupMenuItem::new(text).on_click(move |_, _, cx| label_sets::choose_set(cx, &name)),
