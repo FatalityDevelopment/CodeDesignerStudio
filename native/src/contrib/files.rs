@@ -291,6 +291,9 @@ const WATCH: std::time::Duration = std::time::Duration::from_secs(1);
 /// A larger binary file is not read again by itself (Revert File reads it).
 const WATCHED_BINARY: usize = 64 << 20;
 
+/// A larger file is read beside the UI, with "Loading…" shown meanwhile.
+const READ_AT_ONCE: u64 = 1 << 20;
+
 pub struct TextFileEditor {
     /// None for an untitled file until Save As gives it one.
     pub path: Option<PathBuf>,
@@ -305,6 +308,8 @@ pub struct TextFileEditor {
     /// A binary file's bytes, shown in the hex view until Open as Text.
     binary: Option<std::sync::Arc<Vec<u8>>>,
     error: Option<String>,
+    /// The file is still being read: there is nothing to show or save yet.
+    loading: bool,
     encoding: Encoding,
     /// None for an untitled file, and one that could not be opened.
     disk: Option<OnDisk>,
@@ -332,7 +337,12 @@ impl TextFileEditor {
     ) -> Self {
         let (mut text, mut encoding, mut binary) = (String::new(), Encoding::Utf8, None);
         let (mut disk, mut error) = (None, None);
+        let loading = path
+            .as_deref()
+            .and_then(stamp)
+            .is_some_and(|(_, size)| size > READ_AT_ONCE);
         match &path {
+            Some(_) if loading => {}
             Some(p) => match read_content(p) {
                 Ok(c) => {
                     (text, encoding, binary) = (c.text, c.encoding, c.binary);
@@ -386,12 +396,51 @@ impl TextFileEditor {
                 cx.notify();
             }
         });
+        if let Some(path) = path.clone().filter(|_| loading) {
+            let read = cx.background_executor().spawn({
+                let path = path.clone();
+                async move { read_content(&path) }
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let content = read.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.loading = false;
+                    match content {
+                        Ok(content) => this.show(content, window, cx),
+                        Err(e) => {
+                            this.error = Some(format!("Unable to open '{}': {e}", path.display()));
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
         let watch = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(WATCH).await;
-                if this
-                    .update_in(cx, |this, window, cx| this.follow_disk(window, cx))
-                    .is_err()
+                let Ok(watched) = this.update(cx, |this, _| this.watched()) else {
+                    break;
+                };
+                let Some((path, disk)) = watched else {
+                    continue;
+                };
+                // One that is gone or cannot be read now is tried again the next time.
+                let changed = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let now = stamp(&path);
+                        (now.is_some() && now != disk.stamp)
+                            .then(|| read_content(&path).ok())
+                            .flatten()
+                    })
+                    .await;
+                if let Some(content) = changed
+                    && this
+                        .update_in(cx, |this, window, cx| {
+                            this.follow_disk(disk, content, window, cx)
+                        })
+                        .is_err()
                 {
                     break;
                 }
@@ -407,6 +456,7 @@ impl TextFileEditor {
             options: None,
             binary,
             error,
+            loading,
             encoding,
             disk,
             _watch: watch,
@@ -491,7 +541,7 @@ impl TextFileEditor {
     /// read here, unless `force`.
     fn write(&mut self, path: &Path, force: bool, cx: &mut Context<Self>) -> Written {
         let own = self.path.as_deref() == Some(path);
-        if self.error.is_some() || (self.binary.is_some() && own) {
+        if self.loading || self.error.is_some() || (self.binary.is_some() && own) {
             return Written::Nothing;
         }
         let bytes = match &self.binary {
@@ -556,24 +606,31 @@ impl TextFileEditor {
         cx.notify();
     }
 
-    /// Shows changes another program (or Claude) made to the file, as VS Code does. Text typed here since is kept:
-    /// saving it then asks.
-    fn follow_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(disk)) = (self.path.clone(), self.disk) else {
-            return;
-        };
+    /// The file to look at for changes made outside, and what is known of it; None while there is nothing to follow.
+    fn watched(&self) -> Option<(PathBuf, OnDisk)> {
         let large = self
             .binary
             .as_ref()
             .is_some_and(|b| b.len() > WATCHED_BINARY);
-        let now = stamp(&path);
-        if self.dirty || large || now.is_none() || now == disk.stamp {
+        if self.dirty || large {
+            return None;
+        }
+        Some((self.path.clone()?, self.disk?))
+    }
+
+    /// Shows changes another program (or Claude) made to the file, as VS Code does. Text typed here since is kept:
+    /// saving it then asks. `content` was read while the file was known here as `disk`.
+    fn follow_disk(
+        &mut self,
+        disk: OnDisk,
+        content: Content,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Typed in, saved or read again meanwhile.
+        if self.dirty || self.disk != Some(disk) {
             return;
         }
-        // One that cannot be read now is tried again the next time.
-        let Ok(content) = read_content(&path) else {
-            return;
-        };
         if content.disk.hash == disk.hash {
             self.disk = Some(content.disk);
         } else {
@@ -610,6 +667,14 @@ impl Render for TextFileEditor {
                 s.set_line_number(options.line_numbers, window, cx);
                 s.set_folding(options.folding, window, cx);
             });
+        }
+        if self.loading {
+            return div()
+                .size_full()
+                .p(px(20.))
+                .text_color(crate::theme::description_foreground())
+                .child("Loading…")
+                .into_any_element();
         }
         if let Some(bytes) = self.binary.clone() {
             let notice = div()
@@ -888,50 +953,45 @@ fn pick_paths(
         .detach();
 }
 
+/// Files Quick Open lists at most.
+const MOST_FILES: usize = 20_000;
+
+/// The files under `root` with their paths from it, those nearest to it first.
+fn files_under(root: &Path, excluded: &[String]) -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    let mut folders = std::collections::VecDeque::from([root.to_owned()]);
+    while let Some(dir) = folders.pop_front() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !super::explorer::is_excluded(&name, excluded) {
+                    folders.push_back(path);
+                }
+                continue;
+            }
+            if files.len() >= MOST_FILES {
+                return files;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .map(|r| r.display().to_string())
+                .unwrap_or_default();
+            files.push((path, rel));
+        }
+    }
+    files
+}
+
 /// Quick Open (Ctrl+P): the folder's files, by name.
 fn quick_open(window: &mut Window, cx: &mut App) {
     use crate::{
         platform::commands::RunCommand,
         workbench::quick_input::{self, QuickPickItem},
     };
-    let mut items = Vec::new();
-    if let Some(root) = folder(cx) {
-        let excluded = super::explorer::excluded_names(cx);
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(read) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in read.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    if !super::explorer::is_excluded(&name, &excluded) {
-                        stack.push(path);
-                    }
-                } else if items.len() < 20_000 {
-                    let rel = path
-                        .strip_prefix(&root)
-                        .map(|r| r.display().to_string())
-                        .unwrap_or_default();
-                    items.push(QuickPickItem {
-                        keys: None,
-                        label: format!(
-                            "{name}    {}",
-                            rel.rsplit_once(['\\', '/']).map(|(d, _)| d).unwrap_or("")
-                        )
-                        .into(),
-                        keywords: vec![rel.into()],
-                        run: RunCommand::with_arg(
-                            "workbench.action.files.openPath",
-                            path.display().to_string(),
-                        ),
-                    });
-                }
-            }
-        }
-        items.sort_by(|a, b| a.label.cmp(&b.label));
-    }
     // Open editors come first, as in VS Code's "recently opened".
     let open: Vec<QuickPickItem> = workbench::read(cx, |wb, _| {
         wb.all_editors()
@@ -950,17 +1010,38 @@ fn quick_open(window: &mut Window, cx: &mut App) {
             .collect()
     })
     .unwrap_or_default();
-    let placeholder = if folder(cx).is_some() {
-        "Search files by name"
-    } else {
-        "Open a folder to search its files"
+    let Some(root) = folder(cx) else {
+        quick_input::show("Open a folder to search its files", open, window, cx);
+        return;
     };
-    quick_input::show(
-        placeholder,
-        open.into_iter().chain(items).collect(),
-        window,
-        cx,
-    );
+    // The folder may be large or on a slow disk: its files follow when they are found.
+    let pick = quick_input::show_while_loading("Search files by name", open, window, cx);
+    let excluded = super::explorer::excluded_names(cx);
+    let files = cx.background_executor().spawn(async move {
+        let mut items: Vec<QuickPickItem> = files_under(&root, &excluded)
+            .into_iter()
+            .map(|(path, rel)| {
+                let (dir, name) = rel.rsplit_once(['\\', '/']).unwrap_or(("", &rel));
+                QuickPickItem {
+                    keys: None,
+                    label: format!("{name}    {dir}").into(),
+                    run: RunCommand::with_arg(
+                        "workbench.action.files.openPath",
+                        path.display().to_string(),
+                    ),
+                    keywords: vec![rel.into()],
+                }
+            })
+            .collect();
+        items.sort_by(|a, b| a.label.cmp(&b.label));
+        items
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let items = files.await;
+            let _ = cx.update(|window, cx| pick.finish(items, window, cx));
+        })
+        .detach();
 }
 
 /// Runs one of the text editor's own actions in the active editor (Undo, Find, ...), for the Edit and Selection
@@ -1450,5 +1531,43 @@ mod tests {
         let written = editor.update(cx, |e, cx| e.write(&path, true, cx));
         assert_eq!(written, Written::Nothing);
         assert!(!path.exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_large_file_is_read_beside_the_ui(cx: &mut TestAppContext) {
+        let path = std::env::temp_dir().join(format!("cds-large-{}.txt", std::process::id()));
+        let text = "line\n".repeat(READ_AT_ONCE as usize / 5 + 1);
+        std::fs::write(&path, &text).unwrap();
+        cx.update(gpui_kit::init);
+        let file = path.clone();
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            TextFileEditor::new(Some(file), "large.txt".into(), window, cx)
+        });
+        // Saving now must not empty the file.
+        let early = editor.update(cx, |e, cx| e.loading.then(|| e.write(&path, true, cx)));
+        assert!(early.is_none_or(|w| w == Written::Nothing));
+        cx.run_until_parked();
+        editor.read_with(cx, |e, cx| {
+            assert!(!e.loading && !e.is_dirty());
+            assert_eq!(e.state.read(cx).value().len(), text.len());
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn lists_the_files_near_the_folder_first() {
+        let root = std::env::temp_dir().join(format!("cds-quick-open-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        for f in ["a/b/deep.txt", "a/mid.txt", "top.txt", "node_modules/no.js"] {
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        let found: Vec<String> = files_under(&root, &["node_modules".into()])
+            .into_iter()
+            .map(|(_, rel)| rel.replace('\\', "/"))
+            .collect();
+        assert_eq!(found, ["top.txt", "a/mid.txt", "a/b/deep.txt"]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

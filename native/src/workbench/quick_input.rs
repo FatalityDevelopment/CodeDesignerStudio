@@ -1,11 +1,12 @@
 //! Quick input (`web/src/workbench/QuickInput.tsx`): the command palette and Quick Open, a filtered list at the
 //! top of the window. It is gpui-component's command palette; each item runs a command through `RunCommand`.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, SharedString, Styled, Subscription, Window,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, SharedString, Styled, Subscription,
+    WeakEntity, Window,
     component::{
         command::{Command, CommandItem, CommandState},
         input::{Input, InputEvent, InputState},
@@ -37,6 +38,8 @@ enum Kind {
     Pick {
         state: Entity<CommandState>,
         items: Vec<QuickPickItem>,
+        /// The items the query leaves (their indexes, at most MAX_SHOWN), and that query.
+        shown: RefCell<Option<(String, Vec<usize>)>>,
     },
     Prompt {
         state: Entity<InputState>,
@@ -56,15 +59,87 @@ pub fn show(
     window: &mut Window,
     cx: &mut App,
 ) {
+    show_pick(placeholder, items, window, cx);
+}
+
+/// A quick pick that is shown, to add items found later.
+pub struct Pick(WeakEntity<CommandState>);
+
+/// As `show`, for a pick whose items are still being looked for: `Pick::finish` adds them.
+pub fn show_while_loading(
+    placeholder: impl Into<SharedString>,
+    items: Vec<QuickPickItem>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Pick {
+    let state = show_pick(placeholder, items, window, cx);
+    state.update(cx, |s, cx| s.set_loading(true, window, cx));
+    Pick(state.downgrade())
+}
+
+impl Pick {
+    /// Adds the items after those shown; nothing when the pick was closed meanwhile.
+    pub fn finish(self, more: Vec<QuickPickItem>, window: &mut Window, cx: &mut App) {
+        let Some(picked) = self.0.upgrade() else {
+            return;
+        };
+        picked.update(cx, |s, cx| s.set_loading(false, window, cx));
+        update(cx, |wb, cx| {
+            if let Some(QuickInput {
+                kind:
+                    Kind::Pick {
+                        state,
+                        items,
+                        shown,
+                    },
+                ..
+            }) = &mut wb.quick_input
+                && *state == picked
+            {
+                items.extend(more);
+                *shown.borrow_mut() = None;
+                cx.notify();
+            }
+        });
+    }
+}
+
+fn show_pick(
+    placeholder: impl Into<SharedString>,
+    items: Vec<QuickPickItem>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<CommandState> {
     let state = cx.new(|cx| CommandState::new(window, cx));
     state.update(cx, |s, cx| s.focus(window, cx));
+    let shown = state.clone();
     update(cx, |wb, cx| {
         wb.quick_input = Some(QuickInput {
-            kind: Kind::Pick { state, items },
+            kind: Kind::Pick {
+                state,
+                items,
+                shown: RefCell::default(),
+            },
             placeholder: placeholder.into(),
         });
         cx.notify();
     });
+    shown
+}
+
+/// The items the list takes at most: it goes through all of them each time it is drawn.
+const MAX_SHOWN: usize = 500;
+
+/// The first items `query` leaves, as the list itself filters them.
+fn matching(items: &[QuickPickItem], query: &str) -> Vec<usize> {
+    let has = |text: &SharedString| text.to_lowercase().contains(query);
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| query.is_empty() || has(&i.label) || i.keywords.iter().any(has))
+        .map(|(ix, _)| ix)
+        .take(MAX_SHOWN)
+        .collect()
 }
 
 /// Asks for a line of text (a new file's name); Enter submits, Escape or a click outside cancels.
@@ -149,15 +224,32 @@ impl QuickInput {
         // The palette's list fills the height it is given, so it gets one: the query row plus the matches, up to
         // fifteen rows (VS Code's quick input grows with its matches up to a limit, too).
         let height = match &self.kind {
-            Kind::Pick { state, .. } => {
-                let rows = state.read(cx).matched_count().clamp(1, MAX_ROWS) as f32;
+            Kind::Pick {
+                state,
+                items,
+                shown,
+            } => {
+                let query = state.read(cx).query(cx).trim().to_lowercase();
+                let mut shown = shown.borrow_mut();
+                if shown.as_ref().is_none_or(|(q, _)| *q != query) {
+                    let found = matching(items, &query);
+                    *shown = Some((query, found));
+                }
+                let count = shown.as_ref().map_or(0, |(_, found)| found.len());
+                let rows = count.clamp(1, MAX_ROWS) as f32;
                 Some(px(QUERY_HEIGHT + rows * ROW_HEIGHT + 8.))
             }
             Kind::Prompt { .. } => None,
         };
         let content: AnyElement = match &self.kind {
-            Kind::Pick { state, items } => {
-                let items = items.iter().map(|i| {
+            Kind::Pick {
+                state,
+                items,
+                shown,
+            } => {
+                let shown = shown.borrow();
+                let shown = shown.iter().flat_map(|(_, found)| found);
+                let items = shown.filter_map(|ix| items.get(*ix)).map(|i| {
                     let (label, keys) = (i.label.clone(), i.keys.clone());
                     CommandItem::new()
                         .label(i.label.clone())
@@ -236,5 +328,31 @@ impl QuickInput {
                     .child(content),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_items_by_label_and_keyword_and_shows_so_many() {
+        let item = |label: &str, keyword: &str| QuickPickItem {
+            label: label.to_owned().into(),
+            keys: None,
+            keywords: vec![keyword.to_owned().into()],
+            run: RunCommand::new("x"),
+        };
+        let mut items = vec![
+            item("Main.rs", "src/main.rs"),
+            item("lib.rs", "Core/lib.rs"),
+        ];
+        assert_eq!(matching(&items, "main"), [0]);
+        assert_eq!(matching(&items, "core/"), [1]);
+        assert_eq!(matching(&items, ""), [0, 1]);
+        items.extend((0..MAX_SHOWN).map(|i| item(&format!("f{i}"), "")));
+        items.push(item("last.txt", ""));
+        assert_eq!(matching(&items, "").len(), MAX_SHOWN);
+        assert_eq!(matching(&items, "last"), [items.len() - 1]);
     }
 }

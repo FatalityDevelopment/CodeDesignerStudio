@@ -152,14 +152,14 @@ impl HookWizard {
             }),
             cx.subscribe(&cave, |this, cave, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
-                    storage::set(STORED_CAVE, cave.read(cx).value().to_string());
+                    storage::set_soon(cx, STORED_CAVE, cave.read(cx).value().to_string());
                     this.watch = None;
                     this.edited(cx);
                 }
             }),
             cx.subscribe(&body, |this, body, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
-                    storage::set(STORED_BODY, body.read(cx).value().to_string());
+                    storage::set_soon(cx, STORED_BODY, body.read(cx).value().to_string());
                     this.edited(cx);
                 }
             }),

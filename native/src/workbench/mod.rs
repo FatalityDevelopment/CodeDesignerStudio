@@ -144,15 +144,26 @@ impl Workbench {
 
     /// Writes the layout to per-user storage (as `updateLayout` does in the web build).
     pub fn save_layout(&self) {
-        storage::set("layout.sideBarVisible", self.sidebar_visible);
-        storage::set("layout.panelVisible", self.panel_visible);
-        storage::set("layout.auxiliaryBarVisible", self.auxiliary_bar_visible);
-        storage::set("layout.auxiliaryBarContainer", self.auxiliary_bar_container);
-        storage::set("layout.auxiliaryBarWidth", self.auxiliary_bar_width as f64);
-        storage::set("layout.sideBarContainer", self.sidebar_container);
-        storage::set("layout.panelContainer", self.panel_container);
-        storage::set("layout.sideBarWidth", self.sidebar_width as f64);
-        storage::set("layout.panelHeight", self.panel_height as f64);
+        storage::set_all([
+            ("layout.sideBarVisible", self.sidebar_visible.into()),
+            ("layout.panelVisible", self.panel_visible.into()),
+            (
+                "layout.auxiliaryBarVisible",
+                self.auxiliary_bar_visible.into(),
+            ),
+            (
+                "layout.auxiliaryBarContainer",
+                self.auxiliary_bar_container.into(),
+            ),
+            (
+                "layout.auxiliaryBarWidth",
+                f64::from(self.auxiliary_bar_width).into(),
+            ),
+            ("layout.sideBarContainer", self.sidebar_container.into()),
+            ("layout.panelContainer", self.panel_container.into()),
+            ("layout.sideBarWidth", f64::from(self.sidebar_width).into()),
+            ("layout.panelHeight", f64::from(self.panel_height).into()),
+        ]);
     }
 
     pub fn show_sidebar_container(&mut self, id: &'static str, cx: &mut Context<Self>) {

@@ -454,6 +454,9 @@ pub struct Disassembly {
     history: Vec<u64>,
     problem: Option<String>,
     loads: u64,
+    /// While a read scrolling asked for is on its way: the lines to scroll by once it is here.
+    scrolling: Option<isize>,
+    wheel: crate::workbench::parts::Wheel,
     seen_pauses: u64,
     hints: Hints,
     show_regs: bool,
@@ -538,6 +541,8 @@ impl Disassembly {
             history: Vec::new(),
             problem: None,
             loads: 0,
+            scrolling: None,
+            wheel: Default::default(),
             seen_pauses: u64::MAX,
             hints,
             show_regs: stored("regs", "on") == "on",
@@ -588,9 +593,13 @@ impl Disassembly {
         (cpu.address_bits as usize).div_ceil(4).max(4)
     }
 
-    fn load(&mut self, address: u64, before: u32, cx: &mut Context<Self>) {
-        let Some(cpu) = self.cpu(cx) else { return };
+    /// Reads the lines from `before` lines above `address`; whether a read was started.
+    fn load(&mut self, address: u64, before: u32, cx: &mut Context<Self>) -> bool {
+        let Some(cpu) = self.cpu(cx) else {
+            return false;
+        };
         self.loads += 1;
+        self.scrolling = None;
         let mine = self.loads;
         let weak = cx.entity().downgrade();
         let hints = if has_capability(cx, "code.hints", Some(&cpu.id)) {
@@ -611,7 +620,7 @@ impl Disassembly {
         };
         // A memory dump's lines are answered by memory_dump.rs; the rest by the emulator.
         let Some(task) = super::memory_dump::disassemble(cx, request) else {
-            return;
+            return false;
         };
         cx.spawn(async move |_, cx| {
             let reply = match task.await {
@@ -620,6 +629,7 @@ impl Disassembly {
                     let _ = weak.update(cx, |this, cx| {
                         if mine == this.loads {
                             this.problem = Some(super::cdp::describe(&status));
+                            this.scrolling = None;
                             cx.notify();
                         }
                     });
@@ -628,6 +638,7 @@ impl Disassembly {
                 Err(e) => {
                     let _ = weak.update(cx, |this, cx| {
                         if mine == this.loads {
+                            this.scrolling = None;
                             this.problem = Some(e);
                             cx.notify();
                         }
@@ -652,11 +663,15 @@ impl Disassembly {
                         .lines
                         .is_empty()
                         .then(|| "Nothing can be read here.".to_owned());
+                    if let Some(more) = this.scrolling.take() {
+                        this.scroll(more, cx);
+                    }
                     cx.notify();
                 });
             }
         })
         .detach();
+        true
     }
 
     fn go_to(&mut self, address: u64, cx: &mut Context<Self>) {
@@ -684,15 +699,31 @@ impl Disassembly {
         cx.notify();
     }
 
+    /// Scrolls by lines. Where the lines end up is known once they are read: more scrolling meanwhile waits for it.
     fn scroll(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(more) = &mut self.scrolling {
+            *more += delta;
+            return;
+        }
         let Some(top) = self.top else { return };
-        if delta > 0 {
+        let mut left = 0;
+        let started = if delta > 0 {
             let ix = (delta as usize).min(self.lines.len().saturating_sub(1));
-            if let Some(line) = self.lines.get(ix) {
-                self.load(line.address, 0, cx);
+            // Further than the lines read reach: on from there, unless there is nothing further.
+            if ix > 0 {
+                left = delta - ix as isize;
+            }
+            match self.lines.get(ix).map(|l| l.address) {
+                Some(address) => self.load(address, 0, cx),
+                None => false,
             }
         } else if delta < 0 {
-            self.load(top, delta.unsigned_abs() as u32, cx);
+            self.load(top, delta.unsigned_abs() as u32, cx)
+        } else {
+            false
+        };
+        if started {
+            self.scrolling = Some(left);
         }
     }
 
@@ -1091,18 +1122,10 @@ impl Disassembly {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let delta = f32::from(event.delta.pixel_delta(px(ROW)).y);
-        // Three lines a wheel notch, as the web build's.
-        let lines = if delta < 0. {
-            3
-        } else if delta > 0. {
-            -3
-        } else {
-            0
-        };
+        let lines = self.wheel.rows(event, ROW);
         if lines != 0 {
             self.follow = false;
-            self.scroll(lines, cx);
+            self.scroll(lines as isize, cx);
         }
     }
 
@@ -1434,8 +1457,8 @@ impl Render for Disassembly {
                 match (pc, self.top) {
                     (Some(pc), _) if !visible(pc) => self.load(pc, (rows / 3) as u32, cx),
                     (_, Some(top)) => self.load(top, 0, cx),
-                    _ => {}
-                }
+                    _ => false,
+                };
             }
         }
         let pauses = target::console(cx).map(|c| c.pauses).unwrap_or(0);
