@@ -908,6 +908,59 @@ pub fn summary(cx: &App) -> String {
     line
 }
 
+/// What the emulator is playing, for Discord's presence (`contrib/presence`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NowPlaying {
+    /// The console's id ("ps2") and name ("PlayStation 2").
+    pub console_id: String,
+    pub console: String,
+    /// The emulator's own name ("Ps2Emulator"), when it gave one.
+    pub emulator: Option<String>,
+    /// The game: its title, else its title in the pack's game list, else its serial.
+    pub game: Option<String>,
+    /// A public https link to the game's box cover (the pack's cover source).
+    pub cover: Option<String>,
+}
+
+/// What the connected emulator plays; None while none is connected (or only memory dumps are open).
+pub fn now_playing(cx: &App) -> Option<NowPlaying> {
+    let c = target::console(cx)?;
+    if c.state != State::Connected {
+        return None;
+    }
+    let d = c.description.as_ref()?;
+    let system = d.system.as_ref()?;
+    if system.id.is_empty() || system.id == "dumps" {
+        return None;
+    }
+    let console = crate::contrib::packs::for_console(&system.id)
+        .and_then(|p| p.manifest["console"]["name"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| system.name.clone());
+    let serial = d
+        .game
+        .as_ref()
+        .map(|g| g.serial.trim().to_owned())
+        .unwrap_or_default();
+    let game = d
+        .game
+        .as_ref()
+        .map(|g| g.title.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .or_else(|| game_art::known_game(&system.id, &serial).map(|g| g.title.clone()))
+        .or_else(|| (!serial.is_empty()).then(|| serial.clone()));
+    Some(NowPlaying {
+        console_id: system.id.clone(),
+        console,
+        emulator: c
+            .hello
+            .as_ref()
+            .map(|h| h.emulator_name.trim().to_owned())
+            .filter(|n| !n.is_empty()),
+        game,
+        cover: game_art::public_cover(&system.id, &serial),
+    })
+}
+
 /// Shows the game once an emulator connects, as the web build does.
 pub fn open_game_on_connect(cx: &mut App) {
     cx.defer(|cx| {

@@ -168,6 +168,93 @@ fn pack_console(system: &str) -> Option<(String, String)> {
     ))
 }
 
+/// The serials a cover source has pictures for, and how many of a serial's first characters name its game (the rest
+/// are its release: version, region). A pack names one (`console.coverIndex`) when its source keeps covers by release
+/// (Xbox discs by XMID), as the web build's `CoverIndex`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoverIndex {
+    pub game: usize,
+    pub serials: Vec<String>,
+}
+
+fn parse_cover_index(bytes: &[u8]) -> Option<CoverIndex> {
+    let data: Value = serde_json::from_slice(bytes).ok()?;
+    Some(CoverIndex {
+        game: data["game"].as_u64().unwrap_or(0) as usize,
+        serials: data["serials"]
+            .as_array()?
+            .iter()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect(),
+    })
+}
+
+/// A console's cover index, read from its pack once; None when the pack names none (or it does not read).
+fn cover_index(system: &str) -> Option<&'static CoverIndex> {
+    static INDEXES: OnceLock<std::sync::Mutex<HashMap<String, Option<&'static CoverIndex>>>> =
+        OnceLock::new();
+    let indexes = INDEXES.get_or_init(Default::default);
+    if let Some(index) = indexes.lock().unwrap().get(system) {
+        return *index;
+    }
+    let index = crate::contrib::packs::for_console(system).and_then(|pack| {
+        let file = pack.manifest["console"]["coverIndex"].as_str()?;
+        let bytes = crate::contrib::packs::read_file(&pack, file)?;
+        parse_cover_index(&bytes).map(|i| &*Box::leak(Box::new(i)))
+    });
+    indexes.lock().unwrap().insert(system.to_owned(), index);
+    index
+}
+
+/// The serial of the cover to show for `serial` from a source with `index`: its own when the source has it, else
+/// another release of the same game, one for the same region (the serial's last character) first. None when the
+/// source has none of the game.
+pub fn cover_serial_in(index: &CoverIndex, serial: &str) -> Option<String> {
+    if index.serials.iter().any(|s| s == serial) {
+        return Some(serial.to_owned());
+    }
+    let game: String = serial.chars().take(index.game).collect();
+    let releases: Vec<&String> = index
+        .serials
+        .iter()
+        .filter(|s| s.chars().take(index.game).collect::<String>() == game)
+        .collect();
+    releases
+        .iter()
+        .find(|s| s.chars().last() == serial.chars().last())
+        .or(releases.first())
+        .map(|s| (*s).clone())
+}
+
+/// The pack's cover URL for a game (through its cover index when it has one); None when the source has no cover.
+fn pack_cover_url(system: &str, covers: &str, serial: &str) -> Option<String> {
+    if covers.is_empty() || serial.is_empty() {
+        return None;
+    }
+    let pack = crate::contrib::packs::for_console(system);
+    let indexed = pack
+        .as_ref()
+        .is_some_and(|p| p.manifest["console"]["coverIndex"].as_str().is_some());
+    let cover = if indexed {
+        cover_serial_in(cover_index(system)?, serial)?
+    } else {
+        serial.to_owned()
+    };
+    Some(cover_url(covers, &cover))
+}
+
+/// The game's box cover as a public https link a picture can be fetched from by anyone (Discord's presence shows it
+/// by link): the console pack's cover source, as the web build's `publicCover`.
+pub fn public_cover(system: &str, serial: &str) -> Option<String> {
+    if serial.trim().is_empty() {
+        return None;
+    }
+    let (_, covers) = pack_console(system)?;
+    let url = pack_cover_url(system, &covers, &normalize_serial(serial))?;
+    // Discord takes image links of up to 256 characters.
+    (url.starts_with("https://") && url.len() <= 256).then_some(url)
+}
+
 /// A cover source's URL for `serial`: {serial} is the serial, {serial:N} its first N characters.
 fn cover_url(template: &str, serial: &str) -> String {
     let mut out = String::new();
@@ -261,8 +348,8 @@ fn sources(cx: &App, game: &Game) -> Vec<Source> {
             title: game.title.split_whitespace().collect::<Vec<_>>().join(" "),
         });
     }
-    if !covers.is_empty() {
-        out.push(Source::Url(cover_url(&covers, &serial)));
+    if let Some(url) = pack_cover_url(&game.system, &covers, &serial) {
+        out.push(Source::Url(url));
     }
     out
 }
@@ -786,6 +873,41 @@ mod tests {
         let g = known_game("ps2", "scus_972.75").expect("in the list");
         assert!(!g.title.is_empty());
         assert!(known_game("nds", "SCUS-97275").is_none());
+    }
+
+    #[test]
+    fn finds_a_release_with_a_cover() {
+        let index = CoverIndex {
+            game: 5,
+            serials: vec!["AC00101A".into(), "AC00102E".into(), "AC00203J".into()],
+        };
+        assert_eq!(
+            cover_serial_in(&index, "AC00101A").as_deref(),
+            Some("AC00101A")
+        );
+        // Another version of the game, for the same region first.
+        assert_eq!(
+            cover_serial_in(&index, "AC00105E").as_deref(),
+            Some("AC00102E")
+        );
+        assert_eq!(
+            cover_serial_in(&index, "AC00105J").as_deref(),
+            Some("AC00101A")
+        );
+        assert_eq!(cover_serial_in(&index, "AC00301A"), None);
+    }
+
+    #[test]
+    fn links_xbox_covers_through_the_packs_index() {
+        let index = cover_index("xbox").expect("the Xbox pack names covers.json");
+        assert_eq!(index.game, 5);
+        let url = public_cover("xbox", "AC00101A").expect("a cover");
+        assert_eq!(
+            url,
+            "https://raw.githubusercontent.com/MobCat/MobCats-original-xbox-game-list/main/thumbnail/AC/AC00101A.jpg"
+        );
+        assert!(public_cover("xbox", "ZZ99999Z").is_none());
+        assert!(public_cover("ps2", "SCUS-97275").is_some_and(|u| u.ends_with("/SCUS-97275.jpg")));
     }
 
     #[test]
