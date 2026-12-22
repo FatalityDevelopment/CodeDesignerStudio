@@ -729,6 +729,13 @@
               "order": 31,
               "description": "The APACHE00.ZDB unpatched consoles download. Empty: <data folder>\\patch\\APACHE00.ZDB."
             },
+            "ps2Online.svoPatchFile": {
+              "type": "string",
+              "default": "",
+              "path": "file",
+              "order": 31,
+              "description": "SOCOM: Combined Assault's update (TRIDENT0.ZDB), offered on its online community's Patch Download page. Empty: <data folder>\\patch\\TRIDENT0.ZDB."
+            },
             "ps2Online.universePatchUrl": {
               "type": "string",
               "default": "http://192.0.2.1:80/_socom2-prod/currentpatch/",
