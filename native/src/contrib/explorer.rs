@@ -5,12 +5,13 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px, relative,
+    AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, Entity, Global, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    WeakEntity, Window, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::files;
@@ -46,10 +47,26 @@ struct Entry {
     is_dir: bool,
 }
 
+/// How often the folders shown are looked at for changes made elsewhere.
+const LOOK: Duration = Duration::from_secs(2);
+
+/// When something was last added to, removed from or renamed in a folder; None when it is gone.
+fn changed_at(folder: &Path) -> Option<SystemTime> {
+    std::fs::metadata(folder).and_then(|m| m.modified()).ok()
+}
+
+/// The folders of those read at these times that are not as they were.
+fn stale(read: Vec<(PathBuf, Option<SystemTime>)>) -> Vec<PathBuf> {
+    read.into_iter()
+        .filter(|(path, at)| changed_at(path) != *at)
+        .map(|(path, _)| path)
+        .collect()
+}
+
 pub struct ExplorerTree {
     root: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
-    children: HashMap<PathBuf, Vec<Entry>>,
+    children: HashMap<PathBuf, (Option<SystemTime>, Vec<Entry>)>,
     selected: Option<PathBuf>,
     excluded: Vec<String>,
 }
@@ -61,12 +78,15 @@ fn tree(cx: &mut App) -> Entity<ExplorerTree> {
     if let Some(t) = cx.try_global::<Tree>() {
         return t.0.clone();
     }
-    let entity = cx.new(|_| ExplorerTree {
-        root: None,
-        expanded: HashSet::new(),
-        children: HashMap::new(),
-        selected: None,
-        excluded: Vec::new(),
+    let entity = cx.new(|cx| {
+        cx.spawn(ExplorerTree::follow_disk).detach();
+        ExplorerTree {
+            root: None,
+            expanded: HashSet::new(),
+            children: HashMap::new(),
+            selected: None,
+            excluded: Vec::new(),
+        }
     });
     cx.set_global(Tree(entity.clone()));
     entity
@@ -115,11 +135,36 @@ fn read_dir(path: &Path, excluded: &[String]) -> Vec<Entry> {
 }
 
 impl ExplorerTree {
+    /// Reads the folders again that change on disk: what a build, git or Claude adds and removes shows by itself.
+    async fn follow_disk(this: WeakEntity<Self>, cx: &mut AsyncApp) {
+        loop {
+            cx.background_executor().timer(LOOK).await;
+            let Ok(read) = this.update(cx, |this, _| {
+                let read = this.children.iter();
+                read.map(|(path, (at, _))| (path.clone(), *at)).collect()
+            }) else {
+                return;
+            };
+            let stale = cx.background_executor().spawn(async { stale(read) }).await;
+            if stale.is_empty() {
+                continue;
+            }
+            let _ = this.update(cx, |this, cx| {
+                for path in stale {
+                    this.children.remove(&path);
+                }
+                cx.notify();
+            });
+        }
+    }
+
     fn children(&mut self, path: &Path) -> &[Entry] {
         let excluded = &self.excluded;
-        self.children
-            .entry(path.to_path_buf())
-            .or_insert_with(|| read_dir(path, excluded))
+        let (_, entries) = self.children.entry(path.to_path_buf()).or_insert_with(|| {
+            // The time first: what changes while it is read is seen the next time.
+            (changed_at(path), read_dir(path, excluded))
+        });
+        entries
     }
 
     /// The visible rows: (depth, path, name, is_dir).
@@ -503,4 +548,33 @@ fn new_entry(is_dir: bool, window: &mut Window, cx: &mut App) {
         window,
         cx,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn shows_what_is_added_to_a_folder_elsewhere(cx: &mut gpui_kit::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("cds-explorer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        let tree = cx.update(tree);
+        let names = |cx: &mut gpui_kit::TestAppContext| {
+            tree.update(cx, |t, _| {
+                let rows = t.rows().into_iter();
+                rows.map(|r| r.2.to_string()).collect::<Vec<_>>()
+            })
+        };
+        cx.update(|cx| set_root(Some(dir.clone()), cx));
+        assert_eq!(names(cx), ["a.txt"]);
+        // A folder's time is only as fine as the disk's clock.
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(dir.join("b.txt"), "").unwrap();
+        assert_eq!(names(cx), ["a.txt"]);
+        cx.executor().advance_clock(LOOK);
+        cx.run_until_parked();
+        assert_eq!(names(cx), ["a.txt", "b.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

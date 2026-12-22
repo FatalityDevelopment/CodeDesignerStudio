@@ -9,6 +9,7 @@ mod ai_code;
 mod ai_labels;
 mod ai_progress;
 mod ai_studio;
+mod breakpoints;
 mod bridge;
 pub mod cdp;
 mod cds_language;
@@ -47,9 +48,11 @@ mod map_views;
 mod memory;
 mod memory_diff;
 mod memory_dump;
+mod memory_edits;
 mod mod_menu;
 mod mod_menu_builder;
 mod run_info;
+mod saved_addresses;
 mod scanner;
 mod setup;
 mod signature_view;
@@ -66,6 +69,7 @@ mod workspace_editor;
 
 use std::rc::Rc;
 
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::{
     AnyElement, App, AppContext, Focusable, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
@@ -679,6 +683,8 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
     let rows = c.breakpoints.iter().map(|b| {
         let id = b.id;
         let enabled = b.enabled;
+        let details = breakpoints::details(b);
+        let edited = b.clone();
         let kind = pb::BreakpointKind::try_from(b.kind)
             .map(|k| {
                 k.as_str_name()
@@ -727,7 +733,17 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
                     .text_color(theme::description_foreground())
                     .child(format!("{} {kind}", b.cpu)),
             )
-            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.))
+                    .text_color(theme::description_foreground())
+                    .child(details),
+            )
             .when(b.hits > 0, |d| {
                 d.child(
                     div()
@@ -742,6 +758,12 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
                     .group_hover(group, |s| s.visible())
                     .on_click(move |_, _, cx| target::remove_breakpoint(id, cx)),
             )
+            .context_menu(move |menu, _, cx| {
+                breakpoints::edit_items(menu, &edited, cx).item(
+                    PopupMenuItem::new("Remove Breakpoint")
+                        .on_click(move |_, _, cx| target::remove_breakpoint(id, cx)),
+                )
+            })
     });
     div()
         .flex()

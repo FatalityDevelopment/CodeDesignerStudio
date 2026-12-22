@@ -1136,6 +1136,7 @@ dependencies = [
  "futures",
  "gilrs",
  "gpui-kit",
+ "ignore",
  "image",
  "prost",
  "protox",

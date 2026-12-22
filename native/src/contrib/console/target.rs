@@ -15,6 +15,7 @@ use std::{
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{App, AsyncApp, Global};
 
+use super::breakpoints::Kept;
 use super::cdp::{self, Cdp, pb};
 use crate::platform::output;
 
@@ -57,6 +58,7 @@ pub struct Console {
     /// The values before the last read, to show which changed.
     pub registers_previous: HashMap<String, HashMap<String, pb::Value>>,
     pub breakpoints: Vec<pb::Breakpoint>,
+    breakpoints_of: Kept,
     /// The loaded modules, in load order (with the "modules" capability).
     pub modules: Vec<pb::Module>,
     /// Counts pauses (and steps), so views refresh what they read on each.
@@ -80,6 +82,7 @@ impl Console {
         self.registers.clear();
         self.registers_previous.clear();
         self.breakpoints.clear();
+        self.breakpoints_of = Kept::None;
         self.modules.clear();
     }
 
@@ -137,7 +140,8 @@ pub fn is_paused(cx: &App) -> bool {
     console(cx).is_some_and(|c| c.paused.is_some())
 }
 
-fn generation(cx: &App) -> u64 {
+/// Counts the connections made: another number is another emulator (or the same one started again).
+pub fn generation(cx: &App) -> u64 {
     console(cx).map(|c| c.generation).unwrap_or(0)
 }
 
@@ -633,13 +637,7 @@ fn on_event(event: pb::Event, cx: &mut App) {
                 log(cx, format!("{source}{line}"));
             }
         }
-        Some(Kind::BreakpointLogged(logged)) => log(
-            cx,
-            format!(
-                "[breakpoint {}] {} at {:08x}: {}",
-                logged.breakpoint_id, logged.cpu, logged.pc, logged.message
-            ),
-        ),
+        Some(Kind::BreakpointLogged(logged)) => log(cx, super::breakpoints::log_line(&logged)),
         _ => {}
     }
 }
@@ -656,6 +654,8 @@ pub fn refresh_description(cx: &mut App) {
             refresh_registers(cx);
             refresh_modules(cx);
             super::label_sets::follow_game(cx);
+            super::breakpoints::follow_game(cx);
+            super::saved_addresses::follow_game(cx);
             super::labels::refresh_symbols(cx);
         },
     );
@@ -770,8 +770,24 @@ pub fn refresh_breakpoints(cx: &mut App) {
                 .list(pb::ListBreakpointsRequest {})
                 .await
         },
-        |r, cx| update(cx, |c| c.breakpoints = r.breakpoints),
+        |r, cx| {
+            let expressions = has_capability(cx, "breakpoints.condition");
+            update(cx, |c| {
+                super::breakpoints::save(&c.breakpoints_of, &r.breakpoints, expressions);
+                c.breakpoints = r.breakpoints;
+            })
+        },
     );
+}
+
+pub fn kept_breakpoints(cx: &App) -> Kept {
+    console(cx)
+        .map(|c| c.breakpoints_of.clone())
+        .unwrap_or_default()
+}
+
+pub fn keep_breakpoints(kept: Kept, cx: &mut App) {
+    update(cx, |c| c.breakpoints_of = kept);
 }
 
 // ── Execution ────────────────────────────────────────────────────────────────

@@ -138,10 +138,10 @@ impl AddressEditor {
         let current = format!("{} {}", line.mnemonic, line.operands)
             .trim()
             .to_owned();
-        let can_label = cpu.code_space == label_sets::EE_SPACE;
-        let key = label_key(cx, label_sets::EE_SPACE, address);
+        let can_label = !cpu.code_space.is_empty();
+        let key = label_key(cx, &cpu.code_space, address);
         let own = can_label
-            .then(|| label_sets::user_label_at(cx, label_sets::EE_SPACE, key))
+            .then(|| label_sets::user_label_at(cx, &cpu.code_space, key))
             .flatten();
         let bytes_text = edit_bytes_text(&line.bytes, cpu.big_endian, &cpu.isa);
         let instruction =
@@ -151,7 +151,7 @@ impl AddressEditor {
             InputState::new(window, cx).placeholder(if can_label {
                 "Label name (empty: none)"
             } else {
-                "Labels are kept for EE addresses"
+                "No labels for this processor"
             })
         });
         let comment =
@@ -385,8 +385,9 @@ impl AddressEditor {
         if self.can_label {
             let name = self.label.read(cx).value().to_string();
             let comment = self.comment.read(cx).value().to_string();
-            let key = label_key(cx, label_sets::EE_SPACE, self.address);
-            let own = label_sets::user_label_at(cx, label_sets::EE_SPACE, key);
+            let space = self.cpu.code_space.clone();
+            let key = label_key(cx, &space, self.address);
+            let own = label_sets::user_label_at(cx, &space, key);
             let unchanged = own.as_ref().map(|e| e.name.as_str()).unwrap_or("") == name.trim()
                 && own
                     .as_ref()
@@ -394,13 +395,8 @@ impl AddressEditor {
                     .unwrap_or("")
                     == comment.trim();
             if !unchanged
-                && let Err(e) = label_sets::set_user_label_and_comment(
-                    cx,
-                    label_sets::EE_SPACE,
-                    key,
-                    &name,
-                    &comment,
-                )
+                && let Err(e) =
+                    label_sets::set_user_label_and_comment(cx, &space, key, &name, &comment)
             {
                 self.status = Some((e, true));
                 self.tab = Tab::Edit;

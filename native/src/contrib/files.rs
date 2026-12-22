@@ -126,6 +126,32 @@ pub fn open_as_text(path: &Path, window: &mut Window, cx: &mut App) {
     editors::open_editor(file_input(path, cx), true, window, cx);
 }
 
+/// Opens a file as text with the cursor at a line and column (both from 0): a match Find in Files found.
+pub fn open_at(
+    path: &Path,
+    line: u32,
+    column: u32,
+    pinned: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    editors::open_editor(file_input(path, cx), pinned, window, cx);
+    if let Some(editor) = active_text_editor(cx) {
+        let at = gpui_kit::component::input::Position {
+            line,
+            character: column,
+        };
+        editor.update(cx, |e, cx| {
+            if e.loading {
+                e.go_to = Some(at);
+            } else {
+                e.state
+                    .update(cx, |s, cx| s.set_cursor_position(at, window, cx));
+            }
+        });
+    }
+}
+
 /// Tree-sitter language for a file, by extension (`plaintext` when none fits).
 fn language_for(path: Option<&Path>) -> &'static str {
     let ext = path
@@ -310,6 +336,8 @@ pub struct TextFileEditor {
     error: Option<String>,
     /// The file is still being read: there is nothing to show or save yet.
     loading: bool,
+    /// Where the cursor goes once it is read.
+    go_to: Option<gpui_kit::component::input::Position>,
     encoding: Encoding,
     /// None for an untitled file, and one that could not be opened.
     disk: Option<OnDisk>,
@@ -457,6 +485,7 @@ impl TextFileEditor {
             binary,
             error,
             loading,
+            go_to: None,
             encoding,
             disk,
             _watch: watch,
@@ -597,8 +626,9 @@ impl TextFileEditor {
         self.disk = Some(content.disk);
         self.error = None;
         self.dirty = false;
+        let go_to = self.go_to.take();
         self.state.update(cx, |s, cx| {
-            let cursor = s.cursor_position();
+            let cursor = go_to.unwrap_or_else(|| s.cursor_position());
             s.set_value(content.text, window, cx);
             s.set_cursor_position(cursor, window, cx);
         });

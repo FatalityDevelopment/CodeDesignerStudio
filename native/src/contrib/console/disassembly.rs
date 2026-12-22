@@ -1101,12 +1101,10 @@ impl Disassembly {
             }
             "backspace" if plain => self.back(cx),
             "n" if plain && self.selected.is_some() => {
-                // Labels are the EE's: the same address of another processor is another place.
-                let labelled = self
-                    .cpu(cx)
-                    .is_some_and(|c| c.code_space == label_sets::EE_SPACE);
-                if let Some(address) = self.selected.filter(|_| labelled) {
-                    window.defer(cx, move |window, cx| edit_label(address, window, cx));
+                // The same address of another processor is another place.
+                let space = self.cpu(cx).map(|c| c.code_space.clone());
+                if let (Some(address), Some(space)) = (self.selected, space) {
+                    window.defer(cx, move |window, cx| edit_label(space, address, window, cx));
                 }
             }
             "left" if ks.modifiers.alt => self.back(cx),
@@ -1237,14 +1235,14 @@ struct RowLabels {
 }
 
 /// Names an address (your label, in the set labels go in), or removes your name for it (Add / Rename Label, N).
-fn edit_label(address: u64, window: &mut Window, cx: &mut App) {
+fn edit_label(space: String, address: u64, window: &mut Window, cx: &mut App) {
     // Kept where the label index keys it (an address's mirrors share its label).
     let address = target::description(cx)
-        .map(|d| label_address(d, label_sets::EE_SPACE, address))
+        .map(|d| label_address(d, &space, address))
         .unwrap_or(address);
-    let own = label_sets::user_label_at(cx, label_sets::EE_SPACE, address);
+    let own = label_sets::user_label_at(cx, &space, address);
     let shown = labels::labels(cx)
-        .and_then(|l| l.at(label_sets::EE_SPACE, address))
+        .and_then(|l| l.at(&space, address))
         .map(|l| l.label.name.clone());
     let title = format!(
         "{} at 0x{address:08X}{}",
@@ -1267,7 +1265,7 @@ fn edit_label(address: u64, window: &mut Window, cx: &mut App) {
         placeholder,
         own.map(|e| e.name).unwrap_or_default(),
         move |name, _, cx| {
-            if let Err(e) = label_sets::set_user_label(cx, label_sets::EE_SPACE, address, &name) {
+            if let Err(e) = label_sets::set_user_label(cx, &space, address, &name) {
                 crate::platform::output::log(cx, e);
             }
         },
@@ -2137,7 +2135,7 @@ impl Disassembly {
                 }
             })
             .collect();
-        let can_label = cpu.code_space == label_sets::EE_SPACE;
+        let can_label = !cpu.code_space.is_empty();
         let selected = self.selected;
         let matches: Vec<u64> = self
             .search_state
@@ -2413,11 +2411,13 @@ impl Disassembly {
                     cx.notify();
                 }))
                 .context_menu(move |menu, _, cx| {
-                    let has_bp = target::breakpoint_at(cx, &cpu_menu, address).is_some();
+                    let bp = target::breakpoint_at(cx, &cpu_menu, address);
+                    let has_bp = bp.is_some();
                     let (cpu_a, cpu_b) = (cpu_menu.clone(), cpu_menu.clone());
                     let (weak_a, weak_b, weak_c, weak_d) =
                         (weak.clone(), weak.clone(), weak.clone(), weak.clone());
                     let (space, text) = (space.clone(), line_text.clone());
+                    let label_space = space.clone();
                     menu.item(
                         PopupMenuItem::new(if has_bp {
                             "Remove Breakpoint"
@@ -2428,6 +2428,10 @@ impl Disassembly {
                             target::toggle_breakpoint(cpu_a.clone(), address, cx)
                         }),
                     )
+                    .map(|menu| match &bp {
+                        Some(b) => super::breakpoints::edit_items(menu, b, cx).separator(),
+                        None => menu,
+                    })
                     .item(
                         PopupMenuItem::new("Run to Here")
                             .disabled(!can_run_to)
@@ -2514,7 +2518,9 @@ impl Disassembly {
                             "Add Label…"
                         })
                         .disabled(!can_label)
-                        .on_click(move |_, window, cx| edit_label(address, window, cx)),
+                        .on_click(move |_, window, cx| {
+                            edit_label(label_space.clone(), address, window, cx)
+                        }),
                     )
                     .item(PopupMenuItem::new("Add to Label Manager…").on_click(
                         move |_, window, cx| super::label_manager::show(Some(address), window, cx),
@@ -2843,6 +2849,8 @@ impl Disassembly {
                     })
                     .unwrap_or_default();
                 let execute = kind == "execute";
+                let details = super::breakpoints::details(&b);
+                let edited = b.clone();
                 let address = b.address.as_ref().map(|a| a.address).unwrap_or(0);
                 let weak = cx.entity().downgrade();
                 div()
@@ -2897,6 +2905,12 @@ impl Disassembly {
                                 div()
                                     .text_color(theme::description_foreground())
                                     .child(b.cpu.clone()),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_color(theme::description_foreground())
+                                    .child(details),
                             ),
                     )
                     .child(
@@ -2915,6 +2929,12 @@ impl Disassembly {
                         if e.click_count() >= 2 && execute {
                             let _ = weak.update(cx, |this, cx| this.go_to(address, cx));
                         }
+                    })
+                    .context_menu(move |menu, _, cx| {
+                        super::breakpoints::edit_items(menu, &edited, cx).item(
+                            PopupMenuItem::new("Remove Breakpoint")
+                                .on_click(move |_, _, cx| target::remove_breakpoint(id, cx)),
+                        )
                     })
             })
             .collect();
