@@ -255,7 +255,9 @@ fn app_servers(cx: &App) -> Option<String> {
             json!({
                 "command": exe.to_string_lossy(),
                 "args": ["--mcp-studio", "--port", server.port.to_string()],
-                "env": { "CDS_STUDIO_TOKEN": server.token },
+                // Claude Code fills it in from its own environment (session.rs): on its command line every program
+                // on this machine could read it.
+                "env": { ui_control::TOKEN_ENV: format!("${{{}}}", ui_control::TOKEN_ENV) },
             }),
         );
     }
@@ -3712,6 +3714,7 @@ pub fn activate(cx: &mut App) {
         manager::create(window, cx)
     });
     contributions::register_editor_type(cx, tab::CHAT_TAB, |_, window, cx| tab::create(window, cx));
+    accounts::protect_saved(cx);
     contributions::register_editor_type(cx, accounts::ACCOUNTS, |_, window, cx| {
         let view = cx.new(|cx| accounts::AccountsEditor::new(window, cx));
         contributions::EditorInstance::new(view)

@@ -608,7 +608,7 @@ impl McpEditor {
                 kind: "stdio".into(),
                 command: exe.display().to_string(),
                 args: vec!["--mcp-studio".into(), "--port".into(), server.port.to_string()],
-                env: HashMap::from([("CDS_STUDIO_TOKEN".into(), server.token.clone())]),
+                env: HashMap::from([(super::ui_control::TOKEN_ENV.into(), server.token.clone())]),
                 url: String::new(),
                 description: Some(
                     "Code Designer Studio itself: the AI reads the screen, clicks, types, runs commands and opens editors, and works with \

@@ -105,6 +105,14 @@ pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
     args
 }
 
+/// Cuts a text to about its last `max` bytes, between two characters.
+fn keep_end(text: &mut String, max: usize) {
+    if text.len() > max {
+        let from = text.ceil_char_boundary(text.len() - max);
+        text.drain(..from);
+    }
+}
+
 /// What an "Always allow" covers: a shell command exactly, any other tool by name.
 pub fn permission_key(tool: &str, input: &Value) -> String {
     match input.get("command").and_then(Value::as_str) {
@@ -587,6 +595,9 @@ impl ChatSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(server) = super::ui_control::server(cx) {
+            command.env(super::ui_control::TOKEN_ENV, &server.token);
+        }
         match auth {
             super::accounts::Auth::ApiKey(key) => {
                 command.env("ANTHROPIC_API_KEY", key);
@@ -642,10 +653,7 @@ impl ChatSession {
                 }
                 if let Ok(mut e) = errors.lock() {
                     e.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    let len = e.len();
-                    if len > 4000 {
-                        e.drain(..len - 4000);
-                    }
+                    keep_end(&mut e, 4000);
                 }
             }
         });
@@ -682,6 +690,9 @@ impl ChatSession {
             return;
         };
         let code = code.or_else(|| p.child.wait().ok().and_then(|s| s.code()));
+        self.transcript.settle();
+        cx.emit(Changed);
+        cx.notify();
         if self.busy {
             let detail: String = self
                 .stderr
@@ -722,6 +733,7 @@ impl ChatSession {
         if let Some(mut p) = self.process.take() {
             let _ = p.child.kill();
             let _ = p.child.wait();
+            self.transcript.settle();
         }
     }
 
@@ -776,7 +788,14 @@ impl ChatSession {
                 }
                 return;
             }
-            Some("control_cancel_request") => return,
+            Some("control_cancel_request") => {
+                if let Some(id) = line.get("request_id").and_then(Value::as_str) {
+                    self.transcript.withdraw(id);
+                    cx.emit(Changed);
+                    cx.notify();
+                }
+                return;
+            }
             Some("result") if lost_conversation(&line) && self.transcript.session_id.is_some() => {
                 // Claude Code no longer has the conversation this chat resumes (it keeps them by folder and account,
                 // and may have removed it): the message goes again in a new one instead of every turn failing.
@@ -1478,5 +1497,14 @@ mod tests {
         assert_eq!(permission_key("Edit", &json!({"file_path": "a"})), "Edit");
         assert!(is_chat_id(&new_id()));
         assert!(!is_chat_id("../x"));
+    }
+
+    #[test]
+    fn a_long_error_output_is_cut_between_characters() {
+        let mut text = "é".repeat(5);
+        keep_end(&mut text, 5);
+        assert_eq!(text, "éé");
+        keep_end(&mut text, 5);
+        assert_eq!(text, "éé");
     }
 }

@@ -113,7 +113,7 @@ sense for PCSX2; here each feature is rebuilt cleanly against the emulators' own
   `debug-commands.json` (bots, lobby tools, memory pokes, mod installers) as cards, each run in a new terminal with
   one click; search, categories, add, edit, import and export. Scripts reach the game through the Code Designer
   Bridge (`127.0.0.1:8765`, Code Designer's PCSX2 bridge protocol), which Studio serves for the emulator it is
-  connected to, so they run unchanged.
+  connected to, so they run unchanged. Settings → Console: Code Designer Bridge turns it off.
 - **Console Setup** (gear in the Run side bar or the Game view), built from what the emulator describes:
   - **Controllers:** each port's device, and every control bound to a key or a gamepad button/stick (click, then
     press). A live test lights up as you press. Bindings are kept per console and port; the defaults fit every pad.
