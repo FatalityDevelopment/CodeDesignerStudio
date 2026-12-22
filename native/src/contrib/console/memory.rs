@@ -106,6 +106,7 @@ pub struct MemoryEditor {
     seen_pauses: u64,
     seen_request: u64,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    wheel: parts::Wheel,
     writes: mpsc::UnboundedSender<Write>,
     _writer: Task<()>,
     _live: Option<Task<()>>,
@@ -275,6 +276,7 @@ impl MemoryEditor {
             seen_pauses: u64::MAX,
             seen_request: 0,
             bounds: Rc::new(Cell::new(None)),
+            wheel: Default::default(),
             writes,
             _writer: writer,
             _live: None,
@@ -454,8 +456,7 @@ impl MemoryEditor {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let delta = f32::from(event.delta.pixel_delta(px(ROW)).y);
-        let rows = -(delta / ROW).round() as i64;
+        let rows = self.wheel.rows(event, ROW);
         if rows != 0 {
             self.scroll_rows(rows, cx);
         }

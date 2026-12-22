@@ -58,7 +58,7 @@ impl CheatsPanel {
         });
         let subscription = cx.subscribe(&input, |_, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
-                storage::set("cheatsView.text", input.read(cx).value().to_string());
+                storage::set_soon(cx, "cheatsView.text", input.read(cx).value().to_string());
             }
         });
         Self {

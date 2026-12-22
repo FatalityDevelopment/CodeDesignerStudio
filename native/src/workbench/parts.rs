@@ -1009,3 +1009,40 @@ pub fn list_row(id: impl Into<ElementId>, selected: bool, focused: bool) -> Stat
         .when(focused, |d| d.bg(theme::list_active_selection()))
         .hover(|s| s.bg(theme::list_hover()))
 }
+
+/// The wheel over a view that scrolls by whole rows. A touchpad scrolls a few pixels at a time: what is less than a row
+/// is kept for the next.
+#[derive(Default)]
+pub struct Wheel(f32);
+
+impl Wheel {
+    /// The rows to move, down as positive (a wheel notch is as many as Windows is set to).
+    pub fn rows(&mut self, event: &gpui_kit::ScrollEvent, row: f32) -> i64 {
+        self.add(f32::from(event.delta.pixel_delta(px(row)).y) / row)
+    }
+
+    fn add(&mut self, rows: f32) -> i64 {
+        // Turning round starts afresh.
+        if self.0 * rows < 0. {
+            self.0 = 0.;
+        }
+        self.0 += rows;
+        let whole = self.0.trunc();
+        self.0 -= whole;
+        -whole as i64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_scrolls_add_up_to_rows() {
+        let mut w = Wheel::default();
+        assert_eq!(w.add(-3.), 3);
+        assert_eq!([w.add(-0.5), w.add(-0.25), w.add(-0.5)], [0, 0, 1]);
+        // The quarter row left over does not hold up the other way.
+        assert_eq!(w.add(1.), -1);
+    }
+}

@@ -48,6 +48,7 @@ pub struct Console {
     pub hello: Option<pb::HelloReply>,
     pub description: Option<pb::TargetDescription>,
     /// The description the views see: the target's with the open memory dumps added (memory_dump.rs).
+    /// The description with the open memory dumps added; None without any.
     merged: Option<pb::TargetDescription>,
     /// Where the target is paused (from Session events and calls); None while it runs.
     pub paused: Option<pb::PauseInfo>,
@@ -96,7 +97,10 @@ fn update<R>(cx: &mut App, f: impl FnOnce(&mut Console) -> R) -> R {
     let dumps = super::memory_dump::list(cx);
     let c = cx.default_global::<Console>();
     let r = f(c);
-    c.merged = super::memory_dump::merge(c.description.as_ref(), &dumps);
+    // With register maps a description is large: it is only copied when there is something to add.
+    c.merged = (!dumps.is_empty())
+        .then(|| super::memory_dump::merge(c.description.as_ref(), &dumps))
+        .flatten();
     cx.refresh_windows();
     r
 }
@@ -984,7 +988,8 @@ pub fn toggle_breakpoint(cpu: String, address: u64, cx: &mut App) {
 
 /// The target's description with the open memory dumps' CPUs and spaces (only those while none is connected).
 pub fn description(cx: &App) -> Option<&pb::TargetDescription> {
-    console(cx)?.merged.as_ref()
+    let c = console(cx)?;
+    c.merged.as_ref().or(c.description.as_ref())
 }
 
 #[cfg(test)]
