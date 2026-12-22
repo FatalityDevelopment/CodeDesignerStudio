@@ -378,6 +378,54 @@ impl Transcript {
         }
     }
 
+    /// Ends what a turn left open, when it or Claude Code ended: a tool still running was interrupted, and a request
+    /// left unanswered is moot.
+    pub fn settle(&mut self) {
+        let stale: Vec<ChatItem> = self
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    ChatItem::Tool {
+                        status: ToolStatus::Running,
+                        ..
+                    } | ChatItem::Permission {
+                        status: Answer::Pending,
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .collect();
+        for mut item in stale {
+            match &mut item {
+                ChatItem::Tool { status, result, .. } => {
+                    *status = ToolStatus::Error;
+                    result.get_or_insert_with(|| "Stopped.".into());
+                }
+                ChatItem::Permission { status, .. } => *status = Answer::Denied,
+                _ => {}
+            }
+            self.upsert(item);
+        }
+    }
+
+    /// Claude Code no longer waits for this request's answer: its card takes none.
+    pub fn withdraw(&mut self, request_id: &str) {
+        if let Some(ChatItem::Permission {
+            status: Answer::Pending,
+            ..
+        }) = self.get(request_id)
+            && let Some(mut item) = self.get(request_id).cloned()
+        {
+            if let ChatItem::Permission { status, .. } = &mut item {
+                *status = Answer::Denied;
+            }
+            self.upsert(item);
+        }
+    }
+
     /// One line of CLI output. Control requests are the session's business.
     pub fn ingest(&mut self, line: &Value) {
         let parent = line
@@ -619,38 +667,7 @@ impl Transcript {
             }
             Some("result") => {
                 self.session_id = s(line, "session_id").or(self.session_id.take());
-                // A tool still running when the turn ends was interrupted; a request left unanswered is moot.
-                let stale: Vec<ChatItem> = self
-                    .items
-                    .iter()
-                    .filter_map(|item| match item {
-                        ChatItem::Tool {
-                            status: ToolStatus::Running,
-                            ..
-                        } => {
-                            let mut item = item.clone();
-                            if let ChatItem::Tool { status, result, .. } = &mut item {
-                                *status = ToolStatus::Error;
-                                result.get_or_insert_with(|| "Stopped.".into());
-                            }
-                            Some(item)
-                        }
-                        ChatItem::Permission {
-                            status: Answer::Pending,
-                            ..
-                        } => {
-                            let mut item = item.clone();
-                            if let ChatItem::Permission { status, .. } = &mut item {
-                                *status = Answer::Denied;
-                            }
-                            Some(item)
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                for item in stale {
-                    self.upsert(item);
-                }
+                self.settle();
                 let is_error = line
                     .get("is_error")
                     .and_then(Value::as_bool)
@@ -870,5 +887,28 @@ mod tests {
             Some(edits),
             "kept as it was"
         );
+    }
+
+    #[test]
+    fn requests_nobody_waits_for_take_no_answer() {
+        let mut t = Transcript::default();
+        let ask = |id: &str| ChatItem::Permission {
+            id: id.into(),
+            tool_name: "Bash".into(),
+            input: json!({}),
+            status: Answer::Pending,
+        };
+        let status = |t: &Transcript, id: &str| match t.get(id) {
+            Some(ChatItem::Permission { status, .. }) => *status,
+            _ => panic!("no card"),
+        };
+        t.upsert(ask("r1"));
+        t.upsert(ask("r2"));
+        t.withdraw("r1");
+        t.withdraw("unknown");
+        assert!(status(&t, "r1") == Answer::Denied && status(&t, "r2") == Answer::Pending);
+        // Claude Code ended.
+        t.settle();
+        assert!(status(&t, "r2") == Answer::Denied);
     }
 }

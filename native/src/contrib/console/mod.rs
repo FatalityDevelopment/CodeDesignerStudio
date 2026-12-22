@@ -1353,10 +1353,7 @@ pub fn activate(cx: &mut App) {
         (
             Command::new("console.stop", "Stop", |_, cx| target::shutdown(cx))
                 .category("Run")
-                .enabled(|cx| {
-                    target::console(cx)
-                        .is_some_and(|c| matches!(c.state, State::Connected | State::Launching))
-                }),
+                .enabled(|cx| target::console(cx).is_some_and(target::Console::can_stop)),
             &["shift+f5"],
             Some(MenuEntry::new("run", "1_debug", 3., "console.stop").title("Stop")),
         ),

@@ -22,6 +22,9 @@ use crate::platform::output;
 pub const OUTPUT_CHANNEL: &str = "Emulator";
 const PORT_FILE_WAIT: Duration = Duration::from_secs(30);
 const SAVE_CARDS_WAIT: Duration = Duration::from_secs(5);
+/// How long after its events end the emulator is asked whether it is still there, and how long it has to answer.
+const EVENTS_AGAIN: Duration = Duration::from_millis(500);
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum State {
@@ -65,6 +68,25 @@ pub struct Console {
 }
 
 impl Global for Console {}
+
+impl Console {
+    /// Drops the connection and everything read over it.
+    fn forget_target(&mut self) {
+        self.cdp = None;
+        self.hello = None;
+        self.description = None;
+        self.paused = None;
+        self.registers.clear();
+        self.registers_previous.clear();
+        self.breakpoints.clear();
+        self.modules.clear();
+    }
+
+    /// Whether there is something to stop: a connection, or an emulator that was started and never answered.
+    pub fn can_stop(&self) -> bool {
+        matches!(self.state, State::Connected | State::Launching) || self.child.is_some()
+    }
+}
 
 pub fn console(cx: &App) -> Option<&Console> {
     cx.try_global::<Console>()
@@ -269,16 +291,11 @@ fn start(launch: Launch, cx: &mut App) {
                         ),
                     );
                     if super::target::generation(cx) == generation {
-                        update(cx, |c| {
-                            c.state = State::Exited;
-                            c.cdp = None;
-                            c.child = None;
-                            c.description = None;
-                            c.paused = None;
-                            c.error = code
-                                .filter(|c| *c != 0)
-                                .map(|c| format!("The emulator exited with code {c}."));
-                        });
+                        let error = code
+                            .filter(|c| *c != 0)
+                            .map(|c| format!("The emulator exited with code {c}."));
+                        over(State::Exited, error, cx);
+                        update(cx, |c| c.child = None);
                     }
                 }
             });
@@ -296,30 +313,43 @@ fn start(launch: Launch, cx: &mut App) {
         c.port_file = Some(port_file.clone());
     });
 
-    // Wait for the port file, then connect.
+    // Wait for the port file, then connect. After a while it is said to be missing, but one that comes late (a slow
+    // disk) is still taken while the emulator runs.
     cx.spawn(async move |cx: &mut AsyncApp| {
         let deadline = std::time::Instant::now() + PORT_FILE_WAIT;
-        while std::time::Instant::now() < deadline {
-            cx.background_executor().timer(Duration::from_millis(200)).await;
+        let mut late = false;
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
             let still = cx.update(|cx| {
-                super::target::generation(cx) == generation && console(cx).is_some_and(|c| c.state == State::Launching)
+                console(cx).is_some_and(|c| {
+                    c.generation == generation
+                        && c.child.is_some()
+                        && matches!(c.state, State::Launching | State::Error)
+                })
             });
             if !still {
                 return;
             }
-            if let Some(port) = std::fs::read_to_string(&port_file).ok().as_deref().and_then(read_port) {
+            if let Some(port) = std::fs::read_to_string(&port_file)
+                .ok()
+                .as_deref()
+                .and_then(read_port)
+            {
                 cx.update(|cx| connect(format!("127.0.0.1:{port}"), name, true, generation, cx));
                 return;
             }
-        }
-        cx.update(|cx| {
-            if super::target::generation(cx) == generation {
-                update(cx, |c| {
-                    c.state = State::Error;
-                    c.error = Some("The emulator did not report a debug port within 30 seconds (does the configuration pass ${portFile}?).".into());
+            if !late && std::time::Instant::now() >= deadline {
+                late = true;
+                cx.update(|cx| {
+                    update(cx, |c| {
+                        c.state = State::Error;
+                        c.error = Some("The emulator did not report a debug port within 30 seconds (does the configuration pass ${portFile}?). It is still running: Stop ends it.".into());
+                    });
                 });
             }
-        });
+        }
     })
     .detach();
 }
@@ -358,6 +388,7 @@ fn connect(address: String, name: String, launched: bool, generation: u64, cx: &
                     );
                     update(cx, |c| {
                         c.state = State::Connected;
+                        c.error = None;
                         c.name = name;
                         c.address = Some(address);
                         c.launched = launched;
@@ -459,14 +490,8 @@ pub fn stop(cx: &mut App) {
     super::input_mix::reset(cx);
     let (child, port_file) = update(cx, |c| {
         c.generation += 1;
-        c.cdp = None;
         c.state = State::Idle;
-        c.description = None;
-        c.paused = None;
-        c.registers.clear();
-        c.breakpoints.clear();
-        c.modules.clear();
-        c.hello = None;
+        c.forget_target();
         (c.child.take(), c.port_file.take())
     });
     if let Some(child) = child
@@ -481,38 +506,98 @@ pub fn stop(cx: &mut App) {
 
 // ── Events and state ─────────────────────────────────────────────────────────
 
+/// Follows the target's events for as long as the connection lasts. When they end, the emulator is asked whether it
+/// is still there: it is followed again, or the connection is over.
 fn follow_events(cdp: Cdp, generation: u64, cx: &mut App) {
-    let (tx, mut rx) = mpsc::unbounded::<pb::Event>();
-    cdp::spawn(async move {
-        let Ok(reply) = cdp
-            .session_client()
-            .events(pb::EventsRequest { after: 0 })
-            .await
-        else {
-            return;
-        };
-        let mut stream = reply.into_inner();
-        while let Ok(Some(event)) = stream.message().await {
-            if tx.unbounded_send(event).is_err() {
-                break;
-            }
-        }
-    });
     cx.spawn(async move |cx: &mut AsyncApp| {
-        while let Some(event) = rx.next().await {
-            let alive = cx.update(|cx| {
-                if super::target::generation(cx) != generation {
+        loop {
+            let (tx, mut rx) = mpsc::unbounded::<pb::Event>();
+            let client = cdp.clone();
+            let stream = cdp::run(async move {
+                let request = pb::EventsRequest { after: 0 };
+                let mut stream = client.session_client().events(request).await?.into_inner();
+                while let Some(event) = stream.message().await? {
+                    if tx.unbounded_send(event).is_err() {
+                        break;
+                    }
+                }
+                Ok::<_, tonic::Status>(())
+            });
+            while let Some(event) = rx.next().await {
+                let alive = cx.update(|cx| {
+                    let alive = super::target::generation(cx) == generation;
+                    if alive {
+                        on_event(event, cx);
+                    }
+                    alive
+                });
+                if !alive {
+                    return;
+                }
+            }
+            if let Ok(Err(e)) = stream.await
+                && e.code() == tonic::Code::Unimplemented
+            {
+                cx.update(|cx| {
+                    log(
+                        cx,
+                        "[error] This emulator sends no events: refresh by hand.",
+                    )
+                });
+                return;
+            }
+            // A launched emulator that ended is noticed by its exit, which says more.
+            cx.background_executor().timer(EVENTS_AGAIN).await;
+            let connected = |cx: &App| {
+                console(cx)
+                    .is_some_and(|c| c.generation == generation && c.state == State::Connected)
+            };
+            if !cx.update(|cx| connected(cx)) {
+                return;
+            }
+            let client = cdp.clone();
+            let status =
+                cdp::run(async move { client.session_client().status(pb::StatusRequest {}).await });
+            let timer = cx.background_executor().timer(ANSWER_WAIT);
+            let answered = matches!(
+                futures::future::select(Box::pin(status), Box::pin(timer)).await,
+                futures::future::Either::Left((Ok(Ok(_)), _))
+            );
+            let goes_on = cx.update(|cx| {
+                if !connected(cx) {
                     return false;
                 }
-                on_event(event, cx);
-                true
+                if answered {
+                    // What happened between the two streams.
+                    refresh_description(cx);
+                    refresh_status(cx);
+                    refresh_breakpoints(cx);
+                } else {
+                    log(cx, "[error] The connection to the emulator was lost.");
+                    over(
+                        State::Error,
+                        Some("The connection to the emulator was lost.".into()),
+                        cx,
+                    );
+                }
+                answered
             });
-            if !alive {
-                break;
+            if !goes_on {
+                return;
             }
         }
     })
     .detach();
+}
+
+/// The connection ended by itself: nothing of the target is left to show.
+fn over(state: State, error: Option<String>, cx: &mut App) {
+    super::input_mix::reset(cx);
+    update(cx, |c| {
+        c.state = state;
+        c.error = error;
+        c.forget_target();
+    });
 }
 
 fn on_event(event: pb::Event, cx: &mut App) {
