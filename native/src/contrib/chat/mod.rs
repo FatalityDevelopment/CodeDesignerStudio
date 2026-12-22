@@ -93,6 +93,12 @@ fn session(cx: &mut App) -> Entity<ChatSession> {
     session
 }
 
+/// Whether Claude is working in the open chat (Discord's presence says so).
+pub fn is_busy(cx: &App) -> bool {
+    cx.try_global::<Chat>()
+        .is_some_and(|c| c.session.read(cx).busy)
+}
+
 /// A chat tab's view, so it follows the chat opened (the side bar's is `Chat::view`).
 fn add_view(view: &Entity<ChatView>, cx: &mut App) {
     session(cx);

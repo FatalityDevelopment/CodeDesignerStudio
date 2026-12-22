@@ -1323,7 +1323,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(sections[0].settings.len(), 12);
-        assert_eq!(sections[1].settings.len(), 30);
+        assert_eq!(sections[1].settings.len(), 31);
         assert!(find("ps2Emulator.path").common);
         assert!(matches!(find("ps2Emulator.renderer").kind, Kind::Enum(ref v) if v.len() == 3));
         assert_eq!(
