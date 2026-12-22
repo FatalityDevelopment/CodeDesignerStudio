@@ -573,10 +573,18 @@ pub fn run_cds_json(program: &str, source: &str, dir: Option<&Path>) -> Result<V
     let mut child = command
         .spawn()
         .map_err(|e| format!("The CDS compiler ({program}) could not start: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(source.as_bytes());
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    // Written beside the reading: with both on one thread, a long script and a compiler that already answers would
+    // wait for each other.
+    let stdin = child.stdin.take();
+    let out = std::thread::scope(|threads| {
+        threads.spawn(move || {
+            if let Some(mut stdin) = stdin {
+                let _ = stdin.write_all(source.as_bytes());
+            }
+        });
+        child.wait_with_output()
+    })
+    .map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let text = stdout.trim();
     if text.starts_with('{')
@@ -858,6 +866,16 @@ fn compile_key(cx: &App, source: &str) -> String {
     )
 }
 
+/// Whether a script includes others: what it compiles to changes with them, so a compile done before is not reused.
+fn has_includes(source: &str) -> bool {
+    source.lines().any(|l| {
+        let l = l.trim_start();
+        l.get(..7)
+            .is_some_and(|w| w.eq_ignore_ascii_case("include"))
+            && l[7..].trim_start().starts_with('"')
+    })
+}
+
 /// A compile already done for this source, if any.
 pub fn compiled(cx: &App, source: &str) -> Option<CdsResult> {
     cx.try_global::<Lists>()?
@@ -884,7 +902,9 @@ pub fn compile(cx: &mut App, source: String, done: impl FnOnce(CdsResult, &mut A
         return;
     }
     let key = compile_key(cx, &source);
-    if let Some(r) = cx.default_global::<Lists>().compiled.get(&key).cloned() {
+    if !has_includes(&source)
+        && let Some(r) = cx.default_global::<Lists>().compiled.get(&key).cloned()
+    {
         done(r, cx);
         return;
     }
@@ -1225,5 +1245,13 @@ mod tests {
         assert_eq!(p.codes.len(), 1);
         assert!(p.errors);
         assert_eq!(p.diagnostics[0].line, 3);
+    }
+
+    #[test]
+    fn scripts_with_includes_are_told_apart() {
+        assert!(has_includes("address $1000\n  Include \"lib/io.cds\"\nnop"));
+        assert!(!has_includes(
+            "// see include \"x\"\nincluded = 1\ninclude\né"
+        ));
     }
 }

@@ -2,7 +2,8 @@
 //! use, as one screen. Claude subscriptions (Claude Code's own sign-in and added accounts, each signed in on its own
 //! in a configuration folder of its own), an Anthropic API key, a GitHub token for private emulator releases, and
 //! whether OpenAI's Codex CLI is there. Kept where the web build keeps them (`%APPDATA%\CodeDesignerStudio\
-//! accounts.json`, `claude-accounts\<id>`), so both builds see the same accounts. Secrets are only shown masked.
+//! accounts.json`, `claude-accounts\<id>`), so both builds see the same accounts, except for the key and the token: those are
+//! encrypted for the Windows user (`base::secret`), which the web build cannot read. Secrets are only shown masked.
 
 use std::{
     path::{Path, PathBuf},
@@ -22,7 +23,10 @@ use serde_json::{Value, json};
 
 use super::session::find_claude_cli;
 use crate::{
-    base::icons::{self, Glyph, icon},
+    base::{
+        icons::{self, Glyph, icon},
+        secret,
+    },
     platform::{configuration, dialogs, output},
     theme,
     workbench::quick_input,
@@ -53,19 +57,93 @@ fn load() -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn save(data: &Value) {
-    let empty = data.get("anthropicApiKey").is_none()
-        && data.get("githubToken").is_none()
+fn save(data: &Value) -> std::io::Result<()> {
+    let empty = SECRETS
+        .iter()
+        .all(|f| data.get(f).is_none() && data.get(protected(f)).is_none())
         && data
             .get("claudeAccounts")
             .and_then(Value::as_array)
             .is_none_or(|a| a.is_empty());
     if empty {
-        let _ = std::fs::remove_file(accounts_file());
-        return;
+        return match std::fs::remove_file(accounts_file()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
     }
-    let _ = std::fs::create_dir_all(data_dir());
-    let _ = crate::base::safe_file::write(&accounts_file(), data.to_string().as_bytes());
+    std::fs::create_dir_all(data_dir())?;
+    crate::base::safe_file::write(&accounts_file(), data.to_string().as_bytes())
+}
+
+const API_KEY: &str = "anthropicApiKey";
+const GITHUB_TOKEN: &str = "githubToken";
+const SECRETS: [&str; 2] = [API_KEY, GITHUB_TOKEN];
+
+/// The field a secret is kept in once encrypted.
+fn protected(field: &str) -> String {
+    format!("{field}Protected")
+}
+
+/// A secret as the file has it.
+#[derive(Clone, Debug, PartialEq)]
+enum Secret {
+    Missing,
+    /// Encrypted for another user or machine, or damaged.
+    Unreadable,
+    Is(String),
+}
+
+fn secret_in(data: &Value, field: &str) -> Secret {
+    if let Some(kept) = data.get(protected(field)).and_then(Value::as_str) {
+        return secret::unprotect(kept).map_or(Secret::Unreadable, Secret::Is);
+    }
+    // As older builds and the web build wrote it.
+    match data.get(field).and_then(Value::as_str) {
+        Some(plain) => Secret::Is(plain.to_owned()),
+        None => Secret::Missing,
+    }
+}
+
+/// Puts a secret in, encrypted; as it is only where the system cannot encrypt.
+fn put_secret(data: &mut Value, field: &str, value: Option<&str>) {
+    let Some(o) = data.as_object_mut() else {
+        return;
+    };
+    o.remove(field);
+    o.remove(&protected(field));
+    if let Some(value) = value {
+        match secret::protect(value) {
+            Some(kept) => o.insert(protected(field), Value::String(kept)),
+            None => o.insert(field.to_owned(), Value::String(value.to_owned())),
+        };
+    }
+}
+
+/// Encrypts the secrets still in plain text; whether anything changed.
+fn protect_plain(data: &mut Value) -> bool {
+    let mut changed = false;
+    for field in SECRETS {
+        if data.get(protected(field)).is_none()
+            && let Some(plain) = data.get(field).and_then(Value::as_str).map(str::to_owned)
+        {
+            put_secret(data, field, Some(&plain));
+            changed |= data.get(field).is_none();
+        }
+    }
+    changed
+}
+
+/// Encrypts what an older build left in accounts.json in plain text.
+pub fn protect_saved(cx: &mut App) {
+    let mut data = load();
+    if protect_plain(&mut data)
+        && let Err(e) = save(&data)
+    {
+        output::log(
+            cx,
+            format!("The saved keys could not be encrypted in accounts.json: {e}"),
+        );
+    }
 }
 
 /// `sk-ant-api03-…abcd`: enough to recognise the key, not to use it.
@@ -86,6 +164,15 @@ pub fn mask(key: &str) -> String {
     }
 }
 
+/// A kept secret as the page shows it.
+fn shown(secret: Secret) -> Option<String> {
+    match secret {
+        Secret::Missing => None,
+        Secret::Unreadable => Some("cannot be read: enter it again".into()),
+        Secret::Is(key) => Some(mask(&key)),
+    }
+}
+
 pub fn is_plausible_anthropic_key(key: &str) -> bool {
     let k = key.trim();
     k.strip_prefix("sk-ant-").is_some_and(|rest| {
@@ -96,24 +183,10 @@ pub fn is_plausible_anthropic_key(key: &str) -> bool {
     })
 }
 
-pub fn anthropic_key() -> Option<String> {
-    load()
-        .get("anthropicApiKey")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-}
-
-fn set_secret(field: &str, value: Option<&str>) {
+fn set_secret(field: &str, value: Option<&str>) -> Result<(), String> {
     let mut data = load();
-    match value {
-        Some(v) => data[field] = Value::String(v.trim().to_owned()),
-        None => {
-            if let Some(o) = data.as_object_mut() {
-                o.remove(field);
-            }
-        }
-    }
-    save(&data);
+    put_secret(&mut data, field, value.map(str::trim));
+    save(&data).map_err(|e| format!("accounts.json could not be saved: {e}"))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,7 +216,7 @@ pub fn added_accounts() -> Vec<AddedAccount> {
         .unwrap_or_default()
 }
 
-fn set_added(accounts: &[AddedAccount]) {
+fn set_added(accounts: &[AddedAccount]) -> std::io::Result<()> {
     let mut data = load();
     data["claudeAccounts"] = Value::Array(
         accounts
@@ -151,7 +224,7 @@ fn set_added(accounts: &[AddedAccount]) {
             .map(|a| json!({ "id": a.id, "label": a.label }))
             .collect(),
     );
-    save(&data);
+    save(&data)
 }
 
 /// How the chat signs in, from `chat.claude.account`: Claude Code's own sign-in, an added account's folder, or the
@@ -165,9 +238,11 @@ pub enum Auth {
 pub fn chat_auth(cx: &App) -> Result<Auth, String> {
     let chosen = configuration::get_string(cx, "chat.claude.account").to_string();
     if chosen == "apiKey" {
-        return anthropic_key()
-            .map(Auth::ApiKey)
-            .ok_or_else(|| "No Anthropic API key is set. Add one in Accounts, or switch the chat to your Claude subscription.".into());
+        return match secret_in(&load(), API_KEY) {
+            Secret::Is(key) => Ok(Auth::ApiKey(key)),
+            Secret::Missing => Err("No Anthropic API key is set. Add one in Accounts, or switch the chat to your Claude subscription.".into()),
+            Secret::Unreadable => Err("The saved Anthropic API key cannot be read (it was saved by another Windows user or on another PC). Enter it again in Accounts.".into()),
+        };
     }
     if let Some(id) = chosen.strip_prefix("claude:")
         && added_accounts().iter().any(|a| a.id == id)
@@ -240,7 +315,7 @@ pub fn add_account(label: &str) -> Result<AddedAccount, String> {
     let account = AddedAccount { id, label: name };
     let mut all = added_accounts();
     all.push(account.clone());
-    set_added(&all);
+    set_added(&all).map_err(|e| format!("accounts.json could not be saved: {e}"))?;
     Ok(account)
 }
 
@@ -249,7 +324,7 @@ fn rename_account(id: &str, label: &str) {
     if let Some(a) = all.iter_mut().find(|a| a.id == id) {
         a.label = label.trim().chars().take(60).collect();
     }
-    set_added(&all);
+    let _ = set_added(&all);
 }
 
 /// Forgets an account and deletes its folder; the shared folders are junctions, removed without what they point at.
@@ -257,7 +332,7 @@ fn remove_account(id: &str) {
     if id.len() != 8 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         return;
     }
-    set_added(
+    let _ = set_added(
         &added_accounts()
             .into_iter()
             .filter(|a| a.id != id)
@@ -421,11 +496,8 @@ fn read_snapshot(explicit: Option<PathBuf>) -> Snapshot {
     Snapshot {
         claude: claude_status(explicit.as_deref(), None),
         added,
-        key: data
-            .get("anthropicApiKey")
-            .and_then(Value::as_str)
-            .map(mask),
-        github: data.get("githubToken").and_then(Value::as_str).map(mask),
+        key: shown(secret_in(&data, API_KEY)),
+        github: shown(secret_in(&data, GITHUB_TOKEN)),
         gh_cli,
         codex: on_path("codex"),
     }
@@ -520,7 +592,11 @@ impl AccountsEditor {
             cx.notify();
             return;
         }
-        set_secret("anthropicApiKey", Some(&key));
+        if let Err(e) = set_secret(API_KEY, Some(&key)) {
+            self.problem = Some(e);
+            cx.notify();
+            return;
+        }
         self.key_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.problem = None;
@@ -533,7 +609,12 @@ impl AccountsEditor {
         if token.is_empty() {
             return;
         }
-        set_secret("githubToken", Some(&token));
+        if let Err(e) = set_secret(GITHUB_TOKEN, Some(&token)) {
+            self.problem = Some(e);
+            cx.notify();
+            return;
+        }
+        self.problem = None;
         self.github_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         output::log(cx, "The GitHub token is saved on this machine.");
@@ -679,8 +760,12 @@ impl AccountsEditor {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                set_secret(field, None);
-                if field == "anthropicApiKey"
+                if let Err(e) = set_secret(field, None) {
+                    this.problem = Some(e);
+                    cx.notify();
+                    return;
+                }
+                if field == API_KEY
                     && configuration::get_string(cx, "chat.claude.account") == "apiKey"
                 {
                     configuration::update(cx, "chat.claude.account", json!("subscription"));
@@ -1052,7 +1137,7 @@ impl Render for AccountsEditor {
                     .gap(px(10.))
                     .child(mono(masked.clone()))
                     .child(button("remove-key", "Remove", false).on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
-                        Self::remove_secret("anthropicApiKey", "API key", window, cx)
+                        Self::remove_secret(API_KEY, "API key", window, cx)
                     })))
                     .child(use_for("key", "apiKey".into(), "the API key".into(), cx))
                     .into_any_element(),
@@ -1082,7 +1167,7 @@ impl Render for AccountsEditor {
                     .gap(px(10.))
                     .child(mono(masked.clone()))
                     .child(button("remove-github", "Remove", false).on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
-                        Self::remove_secret("githubToken", "GitHub token", window, cx)
+                        Self::remove_secret(GITHUB_TOKEN, "GitHub token", window, cx)
                     })))
                     .into_any_element(),
                 None => div()
@@ -1136,5 +1221,24 @@ mod tests {
         assert!(!is_plausible_anthropic_key(
             "ghp_abcdefghijklmnopqrstuvwxyz"
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plain_secrets_are_encrypted_and_still_read() {
+        let mut data = json!({
+            "anthropicApiKey": "sk-ant-1", "claudeAccounts": [{"id": "a", "label": "Work"}],
+        });
+        assert!(protect_plain(&mut data));
+        assert!(!data.to_string().contains("sk-ant-1"));
+        assert_eq!(secret_in(&data, API_KEY), Secret::Is("sk-ant-1".into()));
+        assert_eq!(secret_in(&data, GITHUB_TOKEN), Secret::Missing);
+        assert_eq!(data["claudeAccounts"][0]["label"], "Work");
+        // Nothing left to do.
+        assert!(!protect_plain(&mut data));
+        put_secret(&mut data, API_KEY, None);
+        assert_eq!(secret_in(&data, API_KEY), Secret::Missing);
+        data["githubTokenProtected"] = json!("00ff");
+        assert_eq!(secret_in(&data, GITHUB_TOKEN), Secret::Unreadable);
     }
 }
