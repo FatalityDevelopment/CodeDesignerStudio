@@ -586,12 +586,7 @@ pub fn choose_set(cx: &mut App, set_name: &str) {
     cx.refresh_windows();
 }
 
-/// Makes a new, empty set and makes it the one labels go in.
-pub fn create_set(cx: &mut App, set_name: &str) -> Result<(), String> {
-    create_set_in(cx, set_name, None)
-}
-
-/// As `create_set`, for `space` (None: the EE's).
+/// Makes a new, empty set for `space` (None: the EE's) and makes it the one labels go in.
 pub fn create_set_in(cx: &mut App, set_name: &str, space: Option<&str>) -> Result<(), String> {
     if sets(cx).is_some_and(|s| s.sets.iter().any(|x| x.set_name == set_name)) {
         return Err(format!("There is already a set named {set_name}."));
@@ -657,29 +652,35 @@ pub fn import_set(cx: &mut App, text: &str, fallback_name: &str) -> Result<Strin
     Ok(name)
 }
 
-/// The set Add Label writes to: the chosen one when it is yours and the EE's, else "user".
-fn writable_set_name(cx: &App) -> String {
-    let Some(s) = sets(cx) else {
-        return DEFAULT_SET.into();
-    };
-    s.sets
-        .iter()
-        .find(|x| x.set_name == s.active && !x.locked() && x.space() == EE_SPACE)
+/// The set a label in `space` goes in when the chosen one is not for it: "user" for the EE, "user (arm9)" for others,
+/// as a set is for one space.
+pub fn default_set(space: &str) -> String {
+    match space {
+        EE_SPACE => DEFAULT_SET.into(),
+        _ => format!("{DEFAULT_SET} ({space})"),
+    }
+}
+
+/// The set Add Label writes to: the chosen one when it is yours and for `space`, else the space's own.
+fn writable_set_name(cx: &App, space: &str) -> String {
+    sets(cx)
+        .and_then(|s| {
+            s.sets
+                .iter()
+                .find(|x| x.set_name == s.active && !x.locked() && x.space() == space)
+        })
         .map(|x| x.set_name.clone())
-        .unwrap_or_else(|| DEFAULT_SET.into())
+        .unwrap_or_else(|| default_set(space))
 }
 
 /// Your label at an address in the set labels go in, if you gave one.
 pub fn user_label_at(cx: &App, space: &str, address: u64) -> Option<LabelEntry> {
-    if space != EE_SPACE {
-        return None;
-    }
     let key = hex_address(address);
-    let name = writable_set_name(cx);
+    let name = writable_set_name(cx, space);
     sets(cx)?
         .sets
         .iter()
-        .find(|s| s.set_name == name)?
+        .find(|s| s.set_name == name && s.space() == space)?
         .entries
         .iter()
         .find(|e| e.parent_address.is_none() && e.address.eq_ignore_ascii_case(&key))
@@ -720,14 +721,14 @@ fn put_user_label(
     name: &str,
     comment: Option<Option<String>>,
 ) -> Result<(), String> {
-    if space != EE_SPACE {
-        return Err("Labels are kept for EE addresses.".into());
+    if space.is_empty() {
+        return Err("This processor's memory is not known, so its labels cannot be kept.".into());
     }
     if name.trim().contains(char::is_whitespace) {
         return Err("A label is one word: no spaces.".into());
     }
     follow_game(cx);
-    let set = writable_set_name(cx);
+    let set = writable_set_name(cx, space);
     let existing = user_label_at(cx, space, address);
     if name.trim().is_empty() {
         if let Some(e) = existing {
@@ -745,7 +746,7 @@ fn put_user_label(
     if let Some(comment) = comment {
         entry.comment = comment;
     }
-    put_entry(cx, &set, entry);
+    put_entry_in(cx, &set, Some(space), entry);
     Ok(())
 }
 
@@ -1113,5 +1114,23 @@ mod tests {
         };
         assert_eq!(format_live(&(-5i32).to_le_bytes(), &s32), "-5");
         assert_eq!(string_of(b"hi\0x"), Some("hi".into()));
+    }
+
+    #[gpui_kit::test]
+    fn each_processors_labels_are_its_own(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            let name = |space: &str, cx: &App| user_label_at(cx, space, 0x100).map(|e| e.name);
+            set_user_label(cx, EE_SPACE, 0x100, "main").unwrap();
+            set_user_label(cx, "arm9", 0x100, "start").unwrap();
+            assert_eq!(name(EE_SPACE, cx).as_deref(), Some("main"));
+            assert_eq!(name("arm9", cx).as_deref(), Some("start"));
+            assert_eq!(name("arm7", cx), None);
+            // A set chosen for one processor takes no labels of another.
+            create_set_in(cx, "mine", Some("arm9")).unwrap();
+            set_user_label(cx, "arm9", 0x200, "loop").unwrap();
+            set_user_label(cx, EE_SPACE, 0x200, "draw").unwrap();
+            assert_eq!(entry_at(cx, "arm9", 0x200).unwrap().1, "mine");
+            assert_eq!(entry_at(cx, EE_SPACE, 0x200).unwrap().1, DEFAULT_SET);
+        });
     }
 }

@@ -454,6 +454,9 @@ pub struct Disassembly {
     history: Vec<u64>,
     problem: Option<String>,
     loads: u64,
+    /// While a read scrolling asked for is on its way: the lines to scroll by once it is here.
+    scrolling: Option<isize>,
+    wheel: crate::workbench::parts::Wheel,
     seen_pauses: u64,
     hints: Hints,
     show_regs: bool,
@@ -538,6 +541,8 @@ impl Disassembly {
             history: Vec::new(),
             problem: None,
             loads: 0,
+            scrolling: None,
+            wheel: Default::default(),
             seen_pauses: u64::MAX,
             hints,
             show_regs: stored("regs", "on") == "on",
@@ -588,9 +593,13 @@ impl Disassembly {
         (cpu.address_bits as usize).div_ceil(4).max(4)
     }
 
-    fn load(&mut self, address: u64, before: u32, cx: &mut Context<Self>) {
-        let Some(cpu) = self.cpu(cx) else { return };
+    /// Reads the lines from `before` lines above `address`; whether a read was started.
+    fn load(&mut self, address: u64, before: u32, cx: &mut Context<Self>) -> bool {
+        let Some(cpu) = self.cpu(cx) else {
+            return false;
+        };
         self.loads += 1;
+        self.scrolling = None;
         let mine = self.loads;
         let weak = cx.entity().downgrade();
         let hints = if has_capability(cx, "code.hints", Some(&cpu.id)) {
@@ -611,7 +620,7 @@ impl Disassembly {
         };
         // A memory dump's lines are answered by memory_dump.rs; the rest by the emulator.
         let Some(task) = super::memory_dump::disassemble(cx, request) else {
-            return;
+            return false;
         };
         cx.spawn(async move |_, cx| {
             let reply = match task.await {
@@ -620,6 +629,7 @@ impl Disassembly {
                     let _ = weak.update(cx, |this, cx| {
                         if mine == this.loads {
                             this.problem = Some(super::cdp::describe(&status));
+                            this.scrolling = None;
                             cx.notify();
                         }
                     });
@@ -628,6 +638,7 @@ impl Disassembly {
                 Err(e) => {
                     let _ = weak.update(cx, |this, cx| {
                         if mine == this.loads {
+                            this.scrolling = None;
                             this.problem = Some(e);
                             cx.notify();
                         }
@@ -652,11 +663,15 @@ impl Disassembly {
                         .lines
                         .is_empty()
                         .then(|| "Nothing can be read here.".to_owned());
+                    if let Some(more) = this.scrolling.take() {
+                        this.scroll(more, cx);
+                    }
                     cx.notify();
                 });
             }
         })
         .detach();
+        true
     }
 
     fn go_to(&mut self, address: u64, cx: &mut Context<Self>) {
@@ -684,15 +699,31 @@ impl Disassembly {
         cx.notify();
     }
 
+    /// Scrolls by lines. Where the lines end up is known once they are read: more scrolling meanwhile waits for it.
     fn scroll(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(more) = &mut self.scrolling {
+            *more += delta;
+            return;
+        }
         let Some(top) = self.top else { return };
-        if delta > 0 {
+        let mut left = 0;
+        let started = if delta > 0 {
             let ix = (delta as usize).min(self.lines.len().saturating_sub(1));
-            if let Some(line) = self.lines.get(ix) {
-                self.load(line.address, 0, cx);
+            // Further than the lines read reach: on from there, unless there is nothing further.
+            if ix > 0 {
+                left = delta - ix as isize;
+            }
+            match self.lines.get(ix).map(|l| l.address) {
+                Some(address) => self.load(address, 0, cx),
+                None => false,
             }
         } else if delta < 0 {
-            self.load(top, delta.unsigned_abs() as u32, cx);
+            self.load(top, delta.unsigned_abs() as u32, cx)
+        } else {
+            false
+        };
+        if started {
+            self.scrolling = Some(left);
         }
     }
 
@@ -1070,12 +1101,10 @@ impl Disassembly {
             }
             "backspace" if plain => self.back(cx),
             "n" if plain && self.selected.is_some() => {
-                // Labels are the EE's: the same address of another processor is another place.
-                let labelled = self
-                    .cpu(cx)
-                    .is_some_and(|c| c.code_space == label_sets::EE_SPACE);
-                if let Some(address) = self.selected.filter(|_| labelled) {
-                    window.defer(cx, move |window, cx| edit_label(address, window, cx));
+                // The same address of another processor is another place.
+                let space = self.cpu(cx).map(|c| c.code_space.clone());
+                if let (Some(address), Some(space)) = (self.selected, space) {
+                    window.defer(cx, move |window, cx| edit_label(space, address, window, cx));
                 }
             }
             "left" if ks.modifiers.alt => self.back(cx),
@@ -1091,18 +1120,10 @@ impl Disassembly {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let delta = f32::from(event.delta.pixel_delta(px(ROW)).y);
-        // Three lines a wheel notch, as the web build's.
-        let lines = if delta < 0. {
-            3
-        } else if delta > 0. {
-            -3
-        } else {
-            0
-        };
+        let lines = self.wheel.rows(event, ROW);
         if lines != 0 {
             self.follow = false;
-            self.scroll(lines, cx);
+            self.scroll(lines as isize, cx);
         }
     }
 
@@ -1214,14 +1235,14 @@ struct RowLabels {
 }
 
 /// Names an address (your label, in the set labels go in), or removes your name for it (Add / Rename Label, N).
-fn edit_label(address: u64, window: &mut Window, cx: &mut App) {
+fn edit_label(space: String, address: u64, window: &mut Window, cx: &mut App) {
     // Kept where the label index keys it (an address's mirrors share its label).
     let address = target::description(cx)
-        .map(|d| label_address(d, label_sets::EE_SPACE, address))
+        .map(|d| label_address(d, &space, address))
         .unwrap_or(address);
-    let own = label_sets::user_label_at(cx, label_sets::EE_SPACE, address);
+    let own = label_sets::user_label_at(cx, &space, address);
     let shown = labels::labels(cx)
-        .and_then(|l| l.at(label_sets::EE_SPACE, address))
+        .and_then(|l| l.at(&space, address))
         .map(|l| l.label.name.clone());
     let title = format!(
         "{} at 0x{address:08X}{}",
@@ -1244,7 +1265,7 @@ fn edit_label(address: u64, window: &mut Window, cx: &mut App) {
         placeholder,
         own.map(|e| e.name).unwrap_or_default(),
         move |name, _, cx| {
-            if let Err(e) = label_sets::set_user_label(cx, label_sets::EE_SPACE, address, &name) {
+            if let Err(e) = label_sets::set_user_label(cx, &space, address, &name) {
                 crate::platform::output::log(cx, e);
             }
         },
@@ -1434,8 +1455,8 @@ impl Render for Disassembly {
                 match (pc, self.top) {
                     (Some(pc), _) if !visible(pc) => self.load(pc, (rows / 3) as u32, cx),
                     (_, Some(top)) => self.load(top, 0, cx),
-                    _ => {}
-                }
+                    _ => false,
+                };
             }
         }
         let pauses = target::console(cx).map(|c| c.pauses).unwrap_or(0);
@@ -2114,7 +2135,7 @@ impl Disassembly {
                 }
             })
             .collect();
-        let can_label = cpu.code_space == label_sets::EE_SPACE;
+        let can_label = !cpu.code_space.is_empty();
         let selected = self.selected;
         let matches: Vec<u64> = self
             .search_state
@@ -2390,11 +2411,13 @@ impl Disassembly {
                     cx.notify();
                 }))
                 .context_menu(move |menu, _, cx| {
-                    let has_bp = target::breakpoint_at(cx, &cpu_menu, address).is_some();
+                    let bp = target::breakpoint_at(cx, &cpu_menu, address);
+                    let has_bp = bp.is_some();
                     let (cpu_a, cpu_b) = (cpu_menu.clone(), cpu_menu.clone());
                     let (weak_a, weak_b, weak_c, weak_d) =
                         (weak.clone(), weak.clone(), weak.clone(), weak.clone());
                     let (space, text) = (space.clone(), line_text.clone());
+                    let label_space = space.clone();
                     menu.item(
                         PopupMenuItem::new(if has_bp {
                             "Remove Breakpoint"
@@ -2405,6 +2428,10 @@ impl Disassembly {
                             target::toggle_breakpoint(cpu_a.clone(), address, cx)
                         }),
                     )
+                    .map(|menu| match &bp {
+                        Some(b) => super::breakpoints::edit_items(menu, b, cx).separator(),
+                        None => menu,
+                    })
                     .item(
                         PopupMenuItem::new("Run to Here")
                             .disabled(!can_run_to)
@@ -2491,7 +2518,9 @@ impl Disassembly {
                             "Add Label…"
                         })
                         .disabled(!can_label)
-                        .on_click(move |_, window, cx| edit_label(address, window, cx)),
+                        .on_click(move |_, window, cx| {
+                            edit_label(label_space.clone(), address, window, cx)
+                        }),
                     )
                     .item(PopupMenuItem::new("Add to Label Manager…").on_click(
                         move |_, window, cx| super::label_manager::show(Some(address), window, cx),
@@ -2820,6 +2849,8 @@ impl Disassembly {
                     })
                     .unwrap_or_default();
                 let execute = kind == "execute";
+                let details = super::breakpoints::details(&b);
+                let edited = b.clone();
                 let address = b.address.as_ref().map(|a| a.address).unwrap_or(0);
                 let weak = cx.entity().downgrade();
                 div()
@@ -2874,6 +2905,12 @@ impl Disassembly {
                                 div()
                                     .text_color(theme::description_foreground())
                                     .child(b.cpu.clone()),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_color(theme::description_foreground())
+                                    .child(details),
                             ),
                     )
                     .child(
@@ -2892,6 +2929,12 @@ impl Disassembly {
                         if e.click_count() >= 2 && execute {
                             let _ = weak.update(cx, |this, cx| this.go_to(address, cx));
                         }
+                    })
+                    .context_menu(move |menu, _, cx| {
+                        super::breakpoints::edit_items(menu, &edited, cx).item(
+                            PopupMenuItem::new("Remove Breakpoint")
+                                .on_click(move |_, _, cx| target::remove_breakpoint(id, cx)),
+                        )
                     })
             })
             .collect();

@@ -8,7 +8,8 @@ use alacritty_terminal::{
     event::{Event as TermEvent, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
     grid::Scroll,
-    index::Line,
+    index::{Column, Line, Point as Place, Side},
+    selection::{Selection, SelectionType},
     sync::FairMutex,
     term::{Config, Term, TermMode, cell::Flags, test::TermSize},
     tty,
@@ -16,10 +17,11 @@ use alacritty_terminal::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight,
-    Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Render, Rgba, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    StyledText, TextRun, Window, canvas, div, font, px, rgb,
+    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, TextRun, Window, canvas, div,
+    font, px, rgb,
 };
 
 use crate::{
@@ -127,6 +129,9 @@ pub struct TerminalInstance {
     cell_width: f32,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     exited: bool,
+    wheel: parts::Wheel,
+    /// The mouse is selecting: it went down here.
+    selecting: bool,
 }
 
 type Started = (
@@ -168,6 +173,19 @@ fn start(id: usize, profile: &Profile, cwd: Option<PathBuf>) -> std::io::Result<
     Ok((term, sender, rx))
 }
 
+/// The cell at `x`, `y` (in cells from the top left), and which half of it, of a terminal scrolled back `offset`
+/// lines. A mouse outside is at the nearest cell.
+fn cell_at(x: f32, y: f32, (cols, lines): (usize, usize), offset: usize) -> (Place, Side) {
+    let column = (x.max(0.) as usize).min(cols - 1);
+    let line = (y.max(0.) as usize).min(lines - 1) as i32 - offset as i32;
+    let side = if x - column as f32 >= 0.5 {
+        Side::Right
+    } else {
+        Side::Left
+    };
+    (Place::new(Line(line), Column(column)), side)
+}
+
 impl TerminalInstance {
     fn new(id: usize, title: &'static str, started: Started, cx: &mut Context<Self>) -> Self {
         let (term, sender, mut rx) = started;
@@ -201,7 +219,88 @@ impl TerminalInstance {
             cell_width: 8.,
             bounds: Rc::new(Cell::new(None)),
             exited: false,
+            wheel: Default::default(),
+            selecting: false,
         }
+    }
+
+    /// The cell under the mouse (as scrolled), and which half of it.
+    fn place(&self, at: Point<Pixels>, cx: &App) -> Option<(Place, Side)> {
+        let bounds = self.bounds.get()?;
+        let x = f32::from(at.x - bounds.origin.x) / self.cell_width;
+        let y = f32::from(at.y - bounds.origin.y) / line_height(cx);
+        let offset = self.term.lock().grid().display_offset();
+        Some(cell_at(x, y, self.size, offset))
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        if let Some((place, side)) = self.place(e.position, cx) {
+            let mut term = self.term.lock();
+            match (&mut term.selection, e.modifiers.shift) {
+                (Some(selection), true) => selection.update(place, side),
+                (selection, _) => {
+                    let kind = match e.click_count {
+                        1 => SelectionType::Simple,
+                        2 => SelectionType::Semantic,
+                        _ => SelectionType::Lines,
+                    };
+                    *selection = Some(Selection::new(kind, place, side));
+                }
+            }
+            drop(term);
+            self.selecting = true;
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.selecting = false;
+        } else if self.selecting
+            && let Some((place, side)) = self.place(e.position, cx)
+        {
+            if let Some(selection) = &mut self.term.lock().selection {
+                selection.update(place, side);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The selected text; None when nothing is.
+    fn selected(&self) -> Option<String> {
+        self.term
+            .lock()
+            .selection_to_string()
+            .filter(|t| !t.is_empty())
+    }
+
+    /// Copies the selected text and lets it go; false when nothing is selected.
+    fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.selected() else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.term.lock().selection = None;
+        cx.notify();
+        true
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        let data = if bracketed {
+            // The end marker inside the text would end the paste early, and run the rest.
+            format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', ""))
+        } else {
+            text
+        };
+        self.term.lock().selection = None;
+        self.write(data.into_bytes());
+        cx.notify();
     }
 
     fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -282,22 +381,27 @@ impl TerminalInstance {
             "pageup" => Some(b"\x1b[5~".to_vec()),
             "pagedown" => Some(b"\x1b[6~".to_vec()),
             "delete" => Some(b"\x1b[3~".to_vec()),
-            "insert" => Some(b"\x1b[2~".to_vec()),
-            "v" if m.control => {
-                // Ctrl+V pastes, as in VS Code's terminal on Windows.
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-                    let text = text.replace("\r\n", "\r").replace('\n', "\r");
-                    let data = if bracketed {
-                        format!("\x1b[200~{text}\x1b[201~")
-                    } else {
-                        text
-                    };
-                    self.write(data.into_bytes());
-                }
+            // As VS Code's terminal on Windows: Ctrl+C copies what is selected, else it interrupts.
+            "c" if m.control && !m.alt && (self.copy(cx) || m.shift) => {
                 cx.stop_propagation();
                 return;
             }
+            "insert" if m.control => {
+                self.copy(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "v" if m.control => {
+                self.paste(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "insert" if m.shift => {
+                self.paste(cx);
+                cx.stop_propagation();
+                return;
+            }
+            "insert" => Some(b"\x1b[2~".to_vec()),
             key if m.control && key.len() == 1 => {
                 let c = key.as_bytes()[0];
                 match c {
@@ -339,7 +443,11 @@ impl TerminalInstance {
         };
         if let Some(bytes) = bytes {
             // Typing scrolls back to the prompt, as in VS Code.
-            self.term.lock().scroll_display(Scroll::Bottom);
+            {
+                let mut term = self.term.lock();
+                term.scroll_display(Scroll::Bottom);
+                term.selection = None;
+            }
             self.write(bytes);
             cx.stop_propagation();
             cx.notify();
@@ -347,10 +455,9 @@ impl TerminalInstance {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let delta = f32::from(event.delta.pixel_delta(px(LINE_HEIGHT)).y);
-        let lines = (delta / LINE_HEIGHT).round() as i32;
+        let lines = self.wheel.rows(event, LINE_HEIGHT) as i32;
         if lines != 0 {
-            self.term.lock().scroll_display(Scroll::Delta(lines));
+            self.term.lock().scroll_display(Scroll::Delta(-lines));
             cx.notify();
         }
     }
@@ -451,6 +558,7 @@ impl Render for TerminalInstance {
             cursor = content.cursor;
             display_offset = content.display_offset;
             let colors = content.colors;
+            let selection = content.selection;
             let mut current_line: Option<Line> = None;
             for indexed in content.display_iter {
                 if current_line != Some(indexed.point.line) {
@@ -464,6 +572,9 @@ impl Render for TerminalInstance {
                 let (mut fg, mut bg) = (color(cell.fg, colors), color(cell.bg, colors));
                 if cell.flags.contains(Flags::INVERSE) {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+                if selection.is_some_and(|s| s.contains(indexed.point)) {
+                    bg = rgb(0x264f78);
                 }
                 let at_cursor = focused
                     && display_offset == 0
@@ -513,11 +624,16 @@ impl Render for TerminalInstance {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            // terminal.integrated.rightClickBehavior's default on Windows: copy what is selected, else paste.
             .on_mouse_down(
-                MouseButton::Left,
+                MouseButton::Right,
                 cx.listener(|this, _, window, cx| {
                     this.focus.focus(window, cx);
-                    cx.notify();
+                    if !this.copy(cx) {
+                        this.paste(cx);
+                    }
                 }),
             )
             .relative()
@@ -873,6 +989,34 @@ pub fn activate(cx: &mut App) {
     );
     commands::register(
         cx,
+        Command::new(
+            "workbench.action.terminal.copySelection",
+            "Copy Selection",
+            |_, cx| {
+                if let Some(t) = active(cx) {
+                    t.update(cx, |t, cx| t.copy(cx));
+                }
+            },
+        )
+        .category("Terminal")
+        .enabled(|cx| active(cx).is_some_and(|t| t.read(cx).selected().is_some())),
+    );
+    commands::register(
+        cx,
+        Command::new(
+            "workbench.action.terminal.paste",
+            "Paste into Active Terminal",
+            |_, cx| {
+                if let Some(t) = active(cx) {
+                    t.update(cx, |t, cx| t.paste(cx));
+                }
+            },
+        )
+        .category("Terminal")
+        .enabled(has_terminal),
+    );
+    commands::register(
+        cx,
         Command::new("workbench.action.terminal.clear", "Clear", |_, cx| {
             if let Some(t) = active(cx) {
                 t.update(cx, |t, cx| {
@@ -962,4 +1106,22 @@ pub fn activate(cx: &mut App) {
         )
         .title("Terminal"),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_cell_under_the_mouse() {
+        let at = |x, y, offset| {
+            let (p, side) = cell_at(x, y, (80, 24), offset);
+            (p.line.0, p.column.0, side == Side::Right)
+        };
+        assert_eq!(at(3.2, 1.9, 0), (1, 3, false));
+        assert_eq!(at(3.6, 1.9, 10), (-9, 3, true));
+        // Outside: the nearest cell.
+        assert_eq!(at(-5., -1., 0), (0, 0, false));
+        assert_eq!(at(200., 99., 0), (23, 79, true));
+    }
 }

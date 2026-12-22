@@ -36,7 +36,7 @@ fn writable(cx: &mut App, named: Option<String>) -> Result<String, String> {
     let all = sets(cx);
     let name = named.unwrap_or_else(|| match label_sets::active_set(cx) {
         Some(s) if !s.locked() => s.set_name.clone(),
-        _ => label_sets::DEFAULT_SET.into(),
+        _ => label_sets::default_set(&code_space(cx)),
     });
     match all.iter().find(|s| s.set_name == name) {
         Some(s) if s.locked() => Err(format!(
