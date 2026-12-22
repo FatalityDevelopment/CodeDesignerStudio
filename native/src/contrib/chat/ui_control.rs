@@ -6,7 +6,7 @@
 
 use std::{
     hash::{BuildHasher, Hasher},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     time::Duration,
 };
@@ -30,6 +30,11 @@ use crate::{
 const CHANNEL: &str = "Claude";
 /// The call studio.rs makes for the tools features registered (`platform::ai_tools`), as `tools/list` entries.
 pub const TOOL_LIST: &str = "studio_tools_list";
+
+/// The environment variable the studio MCP server gets the token in.
+pub const TOKEN_ENV: &str = "CDS_STUDIO_TOKEN";
+/// The longest call read: a program without the token must not fill the memory.
+const LONGEST_CALL: u64 = 16 << 20;
 
 /// Where the app listens, and the token a call must carry.
 pub struct Server {
@@ -123,7 +128,10 @@ pub fn start(cx: &mut App) {
             let (tx, token) = (tx.clone(), token.clone());
             std::thread::spawn(move || {
                 let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                if BufReader::new((&stream).take(LONGEST_CALL))
+                    .read_line(&mut line)
+                    .is_err()
+                {
                     return;
                 }
                 let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
