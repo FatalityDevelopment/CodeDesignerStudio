@@ -1,5 +1,5 @@
 //! The studio MCP server (`server/src/mcp/studio.ts`), built into the app: Claude Code starts this same executable
-//! as `--mcp-studio --port N --token T` for every chat, and it serves MCP over stdio (newline-delimited JSON-RPC),
+//! as `--mcp-studio --port N` for every chat (the token in its environment), and it serves MCP over stdio (newline-delimited JSON-RPC),
 //! passing each tool call to the running app over loopback (ui_control.rs), which carries it out in the window
 //! the user is looking at and answers what happened. Nothing here touches the window itself.
 
@@ -332,7 +332,7 @@ pub fn handle(message: &Value, port: u16, token: &str) -> Option<Value> {
     }
 }
 
-/// `--mcp-studio --port N --token T`: serves MCP on stdin/stdout until stdin closes. True when asked to.
+/// `--mcp-studio --port N`: serves MCP on stdin/stdout until stdin closes. True when asked to.
 pub fn serve_if_asked() -> bool {
     let args: Vec<String> = std::env::args().collect();
     if !args.iter().any(|a| a == "--mcp-studio") {
@@ -346,10 +346,7 @@ pub fn serve_if_asked() -> bool {
     };
     let port: u16 = after("--port").and_then(|p| p.parse().ok()).unwrap_or(0);
     // The token comes in the environment, so other programs listing processes do not see it.
-    let token = std::env::var("CDS_STUDIO_TOKEN")
-        .ok()
-        .or_else(|| after("--token"))
-        .unwrap_or_default();
+    let token = std::env::var(super::ui_control::TOKEN_ENV).unwrap_or_default();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {

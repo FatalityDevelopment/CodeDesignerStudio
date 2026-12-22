@@ -13,24 +13,34 @@
 //! Designer's.
 
 use std::{
-    io::{BufRead, BufReader, Write},
-    net::{TcpListener, TcpStream},
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::Duration,
 };
 
 use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
 };
-use gpui_kit::{App, AsyncApp};
+use gpui_kit::{App, AsyncApp, Global};
 use serde_json::{Value, json};
 
 use super::{
     cdp::{self, Cdp, pb},
     cheats, target,
 };
-use crate::base::base64;
+use crate::{base::base64, platform::configuration};
 
 pub const PORT: u16 = 8765;
+/// Whether the bridge runs.
+pub const SETTING: &str = "console.codeDesignerBridge";
+/// The longest request read: all of EE RAM as hex, and some.
+const LONGEST_LINE: u64 = 72 << 20;
 const EE_RAM: u64 = 32 << 20;
 /// Bytes a single read asks the emulator for.
 const CHUNK: u64 = 4 << 20;
@@ -43,10 +53,42 @@ struct Target {
     compiler: Option<String>,
 }
 
-/// Starts the bridge; a port already taken (Code Designer's own bridge running) leaves it off, said in Output.
-pub fn start(cx: &mut App) {
-    let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
-        Ok(l) => l,
+/// The bridge while it listens.
+struct Bridge {
+    address: SocketAddr,
+    running: Arc<AtomicBool>,
+    accepting: JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct Current(Option<Bridge>);
+impl Global for Current {}
+
+/// Starts the bridge, and stops and starts it as its setting changes.
+pub fn register(cx: &mut App) {
+    configuration::on_change(cx, |key, cx| {
+        if key == SETTING {
+            apply(cx);
+        }
+    });
+    apply(cx);
+}
+
+fn apply(cx: &mut App) {
+    let wanted = configuration::get_bool(cx, SETTING);
+    let current = &mut cx.default_global::<Current>().0;
+    if wanted == current.is_some() {
+        return;
+    }
+    if let Some(bridge) = current.take() {
+        bridge.stop();
+        target::log(cx, "Code Designer Bridge stopped.");
+        return;
+    }
+    let (tx, mut rx) = mpsc::unbounded::<oneshot::Sender<Target>>();
+    // A port already taken (Code Designer's own bridge running) leaves it off.
+    let bridge = match Bridge::listen(PORT, tx) {
+        Ok(b) => b,
         Err(e) => {
             target::log(
                 cx,
@@ -55,13 +97,7 @@ pub fn start(cx: &mut App) {
             return;
         }
     };
-    let (tx, mut rx) = mpsc::unbounded::<oneshot::Sender<Target>>();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let tx = tx.clone();
-            std::thread::spawn(move || serve(stream, tx));
-        }
-    });
+    cx.default_global::<Current>().0 = Some(bridge);
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(reply) = rx.next().await {
             let snapshot = cx.update(|cx| Target {
@@ -74,22 +110,81 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
-fn serve(stream: TcpStream, tx: mpsc::UnboundedSender<oneshot::Sender<Target>>) {
+impl Bridge {
+    fn listen(
+        port: u16,
+        tx: mpsc::UnboundedSender<oneshot::Sender<Target>>,
+    ) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", port))?;
+        let address = listener.local_addr()?;
+        let running = Arc::new(AtomicBool::new(true));
+        let on = running.clone();
+        let accepting = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if !on.load(Ordering::SeqCst) {
+                    break;
+                }
+                let (tx, on) = (tx.clone(), on.clone());
+                std::thread::spawn(move || serve(stream, tx, &on));
+            }
+        });
+        Ok(Self {
+            address,
+            running,
+            accepting,
+        })
+    }
+
+    /// Takes no more connections, and answers nothing more on those open.
+    fn stop(self) {
+        self.running.store(false, Ordering::SeqCst);
+        // The listener waits for a connection: this one ends it, and the port is free once its thread is done.
+        if TcpStream::connect_timeout(&self.address, Duration::from_secs(1)).is_ok() {
+            let _ = self.accepting.join();
+        }
+    }
+}
+
+/// The next line; None at the end, or when it is too long or no text.
+fn next_line(reader: &mut impl BufRead) -> Option<String> {
+    let mut line = Vec::new();
+    let read = reader
+        .take(LONGEST_LINE)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    if read == 0 || (read as u64 == LONGEST_LINE && line.last() != Some(&b'\n')) {
+        return None;
+    }
+    String::from_utf8(line).ok()
+}
+
+fn serve(
+    stream: TcpStream,
+    tx: mpsc::UnboundedSender<oneshot::Sender<Target>>,
+    running: &AtomicBool,
+) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
-    for line in BufReader::new(stream).lines() {
-        let Ok(line) = line else { return };
+    let mut reader = BufReader::new(stream);
+    while let Some(line) = next_line(&mut reader) {
+        if !running.load(Ordering::SeqCst) {
+            return;
+        }
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
+        let mut is_request = true;
         let (command, result) = match serde_json::from_str::<Value>(line) {
             Ok(request) => {
                 let command = text(&request, "Command").to_uppercase();
                 (command, answer(&request, &tx))
             }
-            Err(e) => (String::new(), Err(format!("Not a JSON request: {e}"))),
+            Err(e) => {
+                is_request = false;
+                (String::new(), Err(format!("Not a JSON request: {e}")))
+            }
         };
         let reply = match result {
             Ok(Value::Object(mut fields)) => {
@@ -101,7 +196,9 @@ fn serve(stream: TcpStream, tx: mpsc::UnboundedSender<oneshot::Sender<Target>>) 
                 json!({"Success": false, "Command": command, "Error": message, "Message": message})
             }
         };
-        if writeln!(writer, "{reply}").is_err() {
+        // A web page can make the browser send an HTTP request here, with a bridge request as its body: what does not
+        // speak the protocol from its first line on is not listened to.
+        if writeln!(writer, "{reply}").is_err() || !is_request {
             return;
         }
     }
@@ -388,5 +485,57 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded();
         let err = answer(&json!({"Command": "READMEM", "Region": "iop"}), &tx).unwrap_err();
         assert!(err.contains("Only the EE"));
+    }
+
+    /// Sends `text` to a bridge with no emulator; the answers until it closes, or as many as `answers`.
+    fn ask(bridge: &Bridge, text: &str, answers: usize) -> Vec<Value> {
+        let mut stream = TcpStream::connect(bridge.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(text.as_bytes()).unwrap();
+        BufReader::new(stream)
+            .lines()
+            .map_while(Result::ok)
+            .take(answers)
+            .map(|l| serde_json::from_str(&l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_web_pages_request_is_not_carried_out() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let bridge = Bridge::listen(0, tx).unwrap();
+        let answers = ask(
+            &bridge,
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n{\"Command\":\"PAUSE\"}\n",
+            9,
+        );
+        // Told once that it is no request, then closed; the emulator was never asked for.
+        assert!(answers.len() <= 1);
+        assert!(rx.try_recv().is_err());
+        bridge.stop();
+    }
+
+    #[test]
+    fn answers_several_requests_and_frees_its_port_when_stopped() {
+        let (tx, _rx) = mpsc::unbounded();
+        let bridge = Bridge::listen(0, tx.clone()).unwrap();
+        let answers = ask(
+            &bridge,
+            "{\"Command\":\"one\"}\n\n{\"Command\":\"two\"}\n",
+            2,
+        );
+        assert_eq!(answers[0]["Command"], "ONE");
+        assert_eq!(answers[1]["Command"], "TWO");
+        let port = bridge.address.port();
+        bridge.stop();
+        Bridge::listen(port, tx).unwrap().stop();
+    }
+
+    #[test]
+    fn a_line_without_an_end_is_not_read_for_ever() {
+        let mut endless = BufReader::new(std::io::repeat(b'x'));
+        assert_eq!(next_line(&mut endless), None);
     }
 }

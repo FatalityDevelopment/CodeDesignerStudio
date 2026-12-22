@@ -595,6 +595,9 @@ impl ChatSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(server) = super::ui_control::server(cx) {
+            command.env(super::ui_control::TOKEN_ENV, &server.token);
+        }
         match auth {
             super::accounts::Auth::ApiKey(key) => {
                 command.env("ANTHROPIC_API_KEY", key);

@@ -142,7 +142,14 @@ fn register_settings(cx: &mut App) {
                 json!(true),
                 "When a breakpoint, watchpoint, exception or Run to Cursor stops the emulator, bring Disassembly forward at the program counter of the CPU that stopped, following it.",
             )
-            .order(5)],
+            .order(5),
+            Setting::new(
+                bridge::SETTING,
+                Kind::Boolean,
+                json!(true),
+                "Serve the connected emulator to Code Designer's scripts (Debug Commands, the Mods folder) on 127.0.0.1:8765. Any program on this PC can use it to read and write the emulator's memory: turn it off when you run no scripts.",
+            )
+            .order(6)],
         },
     );
 }
@@ -1041,7 +1048,7 @@ pub fn activate(cx: &mut App) {
     ai_progress::register(cx);
     ai_studio::register(cx);
     data_formats::register(cx);
-    bridge::start(cx);
+    bridge::register(cx);
     contributions::register_editor_type(cx, disassembly::DISASSEMBLY, |_, window, cx| {
         let view = cx.new(|cx| disassembly::Disassembly::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
