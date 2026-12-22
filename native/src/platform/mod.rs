@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod ai_tools;
 pub mod cheats;
+pub mod closing;
 pub mod code_colors;
 pub mod commands;
 pub mod configuration;

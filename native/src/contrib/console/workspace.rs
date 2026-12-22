@@ -371,7 +371,8 @@ pub fn read(path: &Path) -> Result<Workspace, Vec<String>> {
 }
 
 pub fn write(path: &Path, w: &Workspace, cx: &mut App) -> Result<(), String> {
-    std::fs::write(path, serialize(w)).map_err(|e| e.to_string())?;
+    crate::base::safe_file::write_quick(path, serialize(w).as_bytes())
+        .map_err(|e| e.to_string())?;
     if active(cx).is_some_and(|(p, _)| p == path) {
         cx.set_global(Active(Some((path.to_owned(), w.clone()))));
         cx.refresh_windows();

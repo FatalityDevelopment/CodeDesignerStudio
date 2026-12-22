@@ -18,7 +18,7 @@ use gpui_kit::{
 use crate::{
     base::{
         icons::{self, Glyph},
-        storage,
+        safe_file, storage,
     },
     platform::{
         commands::{self, Command},
@@ -193,6 +193,104 @@ fn editor_options(cx: &App) -> EditorOptions {
     }
 }
 
+/// How a file's bytes are its text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Encoding {
+    Utf8,
+    /// Not UTF-8 (Latin-1, Shift-JIS, a binary file opened as text): each byte is the character of its number, so
+    /// saving writes the same bytes again.
+    Bytes,
+}
+
+fn decode(bytes: Vec<u8>) -> (String, Encoding) {
+    match String::from_utf8(bytes) {
+        Ok(text) => (text, Encoding::Utf8),
+        Err(e) => (
+            e.as_bytes().iter().map(|b| char::from(*b)).collect(),
+            Encoding::Bytes,
+        ),
+    }
+}
+
+/// The bytes to save, or None when the text has a character the encoding has none for.
+fn encode(text: &str, encoding: Encoding) -> Option<Vec<u8>> {
+    match encoding {
+        Encoding::Utf8 => Some(text.as_bytes().to_vec()),
+        Encoding::Bytes => text.chars().map(|c| u8::try_from(c).ok()).collect(),
+    }
+}
+
+/// A file as this editor last read or wrote it, to tell when another program changed it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OnDisk {
+    stamp: Option<(std::time::SystemTime, u64)>,
+    hash: u64,
+}
+
+fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// A file's content as the editor shows it.
+struct Content {
+    text: String,
+    encoding: Encoding,
+    binary: Option<std::sync::Arc<Vec<u8>>>,
+    disk: OnDisk,
+}
+
+fn read_content(path: &Path) -> std::io::Result<Content> {
+    // Before reading: a change made meanwhile is then noticed.
+    let stamp = stamp(path);
+    let bytes = std::fs::read(path)?;
+    let disk = OnDisk {
+        stamp,
+        hash: hash(&bytes),
+    };
+    // A NUL in the first 8000 bytes means binary, as VS Code decides: those files show in the hex view.
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Ok(Content {
+            text: String::new(),
+            encoding: Encoding::Bytes,
+            binary: Some(std::sync::Arc::new(bytes)),
+            disk,
+        });
+    }
+    let (text, encoding) = decode(bytes);
+    Ok(Content {
+        text,
+        encoding,
+        binary: None,
+        disk,
+    })
+}
+
+/// How a save went.
+#[derive(Clone, Debug, PartialEq)]
+enum Written {
+    Saved,
+    /// Nothing to save: the file is shown as bytes, or could not be opened.
+    Nothing,
+    /// Another program changed the file since it was read here.
+    Changed,
+    /// The text has characters the file's encoding has none for.
+    Unencodable,
+    Failed(String),
+}
+
+/// How often an open file is looked at for changes made outside.
+const WATCH: std::time::Duration = std::time::Duration::from_secs(1);
+/// A larger binary file is not read again by itself (Revert File reads it).
+const WATCHED_BINARY: usize = 64 << 20;
+
 pub struct TextFileEditor {
     /// None for an untitled file until Save As gives it one.
     pub path: Option<PathBuf>,
@@ -207,9 +305,13 @@ pub struct TextFileEditor {
     /// A binary file's bytes, shown in the hex view until Open as Text.
     binary: Option<std::sync::Arc<Vec<u8>>>,
     error: Option<String>,
+    encoding: Encoding,
+    /// None for an untitled file, and one that could not be opened.
+    disk: Option<OnDisk>,
     /// A registered language's checker (Code Designer Script), run a moment after typing stops.
     check: Option<crate::platform::contributions::TextCheck>,
     checking: Option<gpui_kit::Task<()>>,
+    _watch: gpui_kit::Task<()>,
     _subscription: Subscription,
 }
 
@@ -228,28 +330,24 @@ impl TextFileEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // A NUL in the first 8000 bytes means binary, as VS Code decides: those files show in the hex view.
-        let (text, binary, error) = match &path {
-            Some(p) => match std::fs::read(p) {
-                Ok(bytes) if bytes.iter().take(8000).any(|b| *b == 0) => {
-                    (String::new(), Some(std::sync::Arc::new(bytes)), None)
+        let (mut text, mut encoding, mut binary) = (String::new(), Encoding::Utf8, None);
+        let (mut disk, mut error) = (None, None);
+        match &path {
+            Some(p) => match read_content(p) {
+                Ok(c) => {
+                    (text, encoding, binary) = (c.text, c.encoding, c.binary);
+                    disk = Some(c.disk);
                 }
-                Ok(bytes) => (String::from_utf8_lossy(&bytes).into_owned(), None, None),
-                Err(e) => (
-                    String::new(),
-                    None,
-                    Some(format!("Unable to open '{}': {e}", p.display())),
-                ),
+                Err(e) => error = Some(format!("Unable to open '{}': {e}", p.display())),
             },
-            None => (
-                cx.default_global::<Workspace>()
+            None => {
+                text = cx
+                    .default_global::<Workspace>()
                     .untitled_text
                     .remove(&resource)
-                    .unwrap_or_default(),
-                None,
-                None,
-            ),
-        };
+                    .unwrap_or_default();
+            }
+        }
         // An untitled editor that starts with text is unsaved work.
         let dirty = path.is_none() && !text.is_empty();
         let registered = path
@@ -288,6 +386,17 @@ impl TextFileEditor {
                 cx.notify();
             }
         });
+        let watch = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(WATCH).await;
+                if this
+                    .update_in(cx, |this, window, cx| this.follow_disk(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         Self {
             path,
             resource,
@@ -298,6 +407,9 @@ impl TextFileEditor {
             options: None,
             binary,
             error,
+            encoding,
+            disk,
+            _watch: watch,
             check: registered.and_then(|l| l.check.clone()),
             checking: None,
             _subscription: subscription,
@@ -375,32 +487,97 @@ impl TextFileEditor {
         self.dirty
     }
 
-    fn write(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
-        let text = self.state.read(cx).value();
-        match std::fs::write(path, text.as_bytes()) {
-            Ok(()) => {
-                self.dirty = false;
-                cx.notify();
-                true
-            }
-            Err(e) => {
-                output::log(
-                    cx,
-                    format!("[error] Failed to save '{}': {e}", path.display()),
-                );
-                false
+    /// Writes the text to `path`. The editor's own file is left alone when another program changed it since it was
+    /// read here, unless `force`.
+    fn write(&mut self, path: &Path, force: bool, cx: &mut Context<Self>) -> Written {
+        let own = self.path.as_deref() == Some(path);
+        if self.error.is_some() || (self.binary.is_some() && own) {
+            return Written::Nothing;
+        }
+        let bytes = match &self.binary {
+            // Save As: a copy of the file.
+            Some(bytes) => bytes.to_vec(),
+            None => match encode(&self.state.read(cx).value(), self.encoding) {
+                Some(bytes) => bytes,
+                None => return Written::Unencodable,
+            },
+        };
+        if own
+            && !force
+            && let Some(disk) = self.disk
+        {
+            match std::fs::read(path) {
+                Ok(now) if hash(&now) != disk.hash && now != bytes => return Written::Changed,
+                Ok(_) => {}
+                // Deleted since: it is written again.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Written::Failed(e.to_string()),
             }
         }
+        if let Err(e) = safe_file::write(path, &bytes) {
+            return Written::Failed(e.to_string());
+        }
+        self.disk = Some(OnDisk {
+            stamp: stamp(path),
+            hash: hash(&bytes),
+        });
+        self.dirty = false;
+        cx.notify();
+        Written::Saved
     }
 
+    /// Reads the file again, dropping what was typed.
     pub fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.path.clone() else {
             return;
         };
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            self.state.update(cx, |s, cx| s.set_value(text, window, cx));
-            self.dirty = false;
-            cx.notify();
+        match read_content(&path) {
+            Ok(content) => self.show(content, window, cx),
+            Err(e) => output::log(
+                cx,
+                format!("[error] Unable to read '{}': {e}", path.display()),
+            ),
+        }
+    }
+
+    /// Shows what the file holds now, with the cursor where it was.
+    fn show(&mut self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
+        self.encoding = content.encoding;
+        self.binary = content.binary;
+        self.disk = Some(content.disk);
+        self.error = None;
+        self.dirty = false;
+        self.state.update(cx, |s, cx| {
+            let cursor = s.cursor_position();
+            s.set_value(content.text, window, cx);
+            s.set_cursor_position(cursor, window, cx);
+        });
+        self.schedule_check(cx);
+        cx.notify();
+    }
+
+    /// Shows changes another program (or Claude) made to the file, as VS Code does. Text typed here since is kept:
+    /// saving it then asks.
+    fn follow_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(disk)) = (self.path.clone(), self.disk) else {
+            return;
+        };
+        let large = self
+            .binary
+            .as_ref()
+            .is_some_and(|b| b.len() > WATCHED_BINARY);
+        let now = stamp(&path);
+        if self.dirty || large || now.is_none() || now == disk.stamp {
+            return;
+        }
+        // One that cannot be read now is tried again the next time.
+        let Ok(content) = read_content(&path) else {
+            return;
+        };
+        if content.disk.hash == disk.hash {
+            self.disk = Some(content.disk);
+        } else {
+            self.show(content, window, cx);
         }
     }
 }
@@ -454,7 +631,8 @@ impl Render for TextFileEditor {
                         .child("Open as Text")
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(bytes) = this.binary.take() {
-                                let text = String::from_utf8_lossy(&bytes).into_owned();
+                                let (text, encoding) = decode(bytes.to_vec());
+                                this.encoding = encoding;
                                 this.state.update(cx, |s, cx| s.set_value(text, window, cx));
                                 cx.notify();
                             }
@@ -504,18 +682,11 @@ pub fn active_text_editor(cx: &App) -> Option<Entity<TextFileEditor>> {
     .flatten()
 }
 
-/// Saves `editor`; an untitled one asks where (Save As). `then` runs after a successful save.
+/// Saves `editor`; an untitled one asks where (Save As).
 fn save(editor: Entity<TextFileEditor>, save_as: bool, window: &mut Window, cx: &mut App) {
     let path = editor.read(cx).path.clone();
     match path {
-        Some(path) if !save_as => {
-            if editor.update(cx, |e, cx| e.write(&path, cx)) {
-                output::log(cx, format!("Saved {}", path.display()));
-                super::settings::file_saved(&path, cx);
-                tell_language(&editor, &path, cx);
-            }
-            editors::update_title(window, cx);
-        }
+        Some(path) if !save_as => save_to(editor, path, false, window, cx),
         current => {
             let dir = current
                 .as_ref()
@@ -537,29 +708,95 @@ fn save(editor: Entity<TextFileEditor>, save_as: bool, window: &mut Window, cx: 
                     let Ok(Ok(Some(path))) = answer.await else {
                         return;
                     };
-                    let _ = cx.update(|window, cx| {
-                        let old = editor.read(cx).resource.clone();
-                        let ok = editor.update(cx, |e, cx| {
-                            let ok = e.write(&path, cx);
-                            if ok {
-                                e.path = Some(path.clone());
-                                e.resource = path.display().to_string().into();
-                            }
-                            ok
-                        });
-                        if ok {
-                            output::log(cx, format!("Saved {}", path.display()));
-                            tell_language(&editor, &path, cx);
-                            let input = file_input(&path, cx);
-                            editors::retarget(&old, input, cx);
-                            super::explorer::refresh(cx);
-                            editors::update_title(window, cx);
-                        }
-                    });
+                    // The dialog asked about replacing a file that is there.
+                    let _ = cx.update(|window, cx| save_to(editor, path, true, window, cx));
                 })
                 .detach();
         }
     }
+}
+
+/// Writes `editor` to `path` (its own file, or the one Save As picked); asks when it cannot be written as it is.
+fn save_to(
+    editor: Entity<TextFileEditor>,
+    path: PathBuf,
+    force: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let (message, detail, buttons): (String, String, &[&str]) =
+        match editor.update(cx, |e, cx| e.write(&path, force, cx)) {
+            Written::Saved => return saved(&editor, &path, window, cx),
+            Written::Nothing => return,
+            Written::Changed => (
+                format!("{name} was changed by another program since you opened it."),
+                "Overwrite replaces those changes with your text. Reload from Disk drops what you typed."
+                    .into(),
+                &["Overwrite", "Reload from Disk", "Cancel"],
+            ),
+            Written::Unencodable => (
+                format!("{name} is not UTF-8, and your text has characters its encoding cannot hold."),
+                "Saved as UTF-8, its other accented or Japanese characters are written differently than before, which \
+                 programs reading the file may not expect."
+                    .into(),
+                &["Save as UTF-8", "Cancel"],
+            ),
+            Written::Failed(e) => {
+                output::log(
+                    cx,
+                    format!("[error] Failed to save '{}': {e}", path.display()),
+                );
+                (format!("{name} was not saved."), e, &["OK"])
+            }
+        };
+    let answer = crate::platform::dialogs::prompt(
+        window,
+        cx,
+        gpui_kit::PromptLevel::Warning,
+        &message,
+        Some(&detail),
+        buttons,
+    );
+    let button = |ix: usize| buttons.get(ix).copied().unwrap_or_default();
+    let answer = async move { answer.await.map(button).unwrap_or_default() };
+    window
+        .spawn(cx, async move |cx| {
+            let chosen = answer.await;
+            let _ = cx.update(|window, cx| match chosen {
+                "Overwrite" => save_to(editor, path, true, window, cx),
+                "Reload from Disk" => {
+                    editor.update(cx, |e, cx| e.revert(window, cx));
+                    editors::update_title(window, cx);
+                }
+                "Save as UTF-8" => {
+                    editor.update(cx, |e, _| e.encoding = Encoding::Utf8);
+                    save_to(editor, path, force, window, cx);
+                }
+                _ => {}
+            });
+        })
+        .detach();
+}
+
+/// What follows a save: the tab takes a new file's name, and the settings and the file's language hear of it.
+fn saved(editor: &Entity<TextFileEditor>, path: &Path, window: &mut Window, cx: &mut App) {
+    output::log(cx, format!("Saved {}", path.display()));
+    if editor.read(cx).path.as_deref() != Some(path) {
+        let old = editor.update(cx, |e, _| {
+            e.path = Some(path.to_owned());
+            std::mem::replace(&mut e.resource, path.display().to_string().into())
+        });
+        let input = file_input(path, cx);
+        editors::retarget(&old, input, cx);
+        super::explorer::refresh(cx);
+    }
+    super::settings::file_saved(path, cx);
+    tell_language(editor, path, cx);
+    editors::update_title(window, cx);
 }
 
 /// Tells the file's language it was saved (a .cds file is applied to the running game when Live Patch is on).
@@ -1097,8 +1334,8 @@ mod tests {
             "typing makes it dirty"
         );
 
-        let saved = cx.update(|_, cx| editor.update(cx, |e, cx| e.write(&path, cx)));
-        assert!(saved);
+        let saved = cx.update(|_, cx| editor.update(cx, |e, cx| e.write(&path, false, cx)));
+        assert_eq!(saved, Written::Saved);
         assert!(
             !editor.read_with(cx, |e, _| e.is_dirty()),
             "saving makes it clean"
@@ -1108,5 +1345,110 @@ mod tests {
             "the typed text is on disk"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file with `bytes`, open in an editor.
+    fn opened<'a>(
+        name: &str,
+        bytes: &[u8],
+        cx: &'a mut TestAppContext,
+    ) -> (
+        PathBuf,
+        Entity<TextFileEditor>,
+        &'a mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let path =
+            std::env::temp_dir().join(format!("cds-native-files-{}-{name}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let file = path.clone();
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let resource = file.display().to_string().into();
+            TextFileEditor::new(Some(file.clone()), resource, window, cx)
+        });
+        cx.update(|window, cx| {
+            let state = editor.read(cx).state.clone();
+            state.update(cx, |s, cx| s.focus(window, cx));
+        });
+        cx.run_until_parked();
+        (path, editor, cx)
+    }
+
+    #[gpui_kit::test]
+    fn saving_a_binary_file_leaves_it_alone(cx: &mut TestAppContext) {
+        let bytes = b"\x7fELF\0\x01\x02\xff";
+        let (path, editor, cx) = opened("game.elf", bytes, cx);
+        cx.update(|window, cx| save(editor.clone(), false, window, cx));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        // Save As copies it.
+        let copy = path.with_extension("copy");
+        let written = editor.update(cx, |e, cx| e.write(&copy, true, cx));
+        assert_eq!(written, Written::Saved);
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(copy);
+    }
+
+    #[gpui_kit::test]
+    fn text_that_is_not_utf8_keeps_its_bytes(cx: &mut TestAppContext) {
+        let (path, editor, cx) = opened("latin.txt", b" caf\xe9 \x83\x5c\r\n", cx);
+        cx.simulate_input("x");
+        let write = |cx: &mut gpui_kit::VisualTestContext| {
+            editor.update(cx, |e, cx| e.write(&path, false, cx))
+        };
+        assert_eq!(write(cx), Written::Saved);
+        assert_eq!(std::fs::read(&path).unwrap(), b"x caf\xe9 \x83\x5c\r\n");
+        cx.simulate_input("\u{3042}");
+        assert_eq!(write(cx), Written::Unencodable);
+        assert_eq!(std::fs::read(&path).unwrap(), b"x caf\xe9 \x83\x5c\r\n");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[gpui_kit::test]
+    fn another_programs_changes_are_shown_or_asked_about(cx: &mut TestAppContext) {
+        let (path, editor, cx) = opened("shared.txt", b"old", cx);
+        let text = |cx: &mut gpui_kit::VisualTestContext| {
+            editor.read_with(cx, |e, cx| e.state.read(cx).value().to_string())
+        };
+        // Nothing typed here: the new text is shown.
+        std::fs::write(&path, "claude's edit").unwrap();
+        cx.executor().advance_clock(WATCH * 2);
+        cx.run_until_parked();
+        assert_eq!(text(cx), "claude's edit");
+        assert!(!editor.read_with(cx, |e, _| e.is_dirty()));
+
+        // Typed here too: what was typed stays, and saving asks first.
+        cx.simulate_input("mine ");
+        std::fs::write(&path, "claude's second edit").unwrap();
+        cx.executor().advance_clock(WATCH * 2);
+        cx.run_until_parked();
+        assert_eq!(text(cx), "mine claude's edit");
+        cx.update(|window, cx| save(editor.clone(), false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "claude's second edit"
+        );
+        cx.simulate_prompt_answer("Overwrite");
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "mine claude's edit"
+        );
+        assert!(!editor.read_with(cx, |e, _| e.is_dirty()));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[gpui_kit::test]
+    fn a_file_that_could_not_be_opened_is_not_written(cx: &mut TestAppContext) {
+        let (path, _, cx) = opened("missing.txt", b"", cx);
+        std::fs::remove_file(&path).unwrap();
+        let file = path.clone();
+        let editor = cx.update(|window, cx| {
+            cx.new(|cx| TextFileEditor::new(Some(file), "missing".into(), window, cx))
+        });
+        let written = editor.update(cx, |e, cx| e.write(&path, true, cx));
+        assert_eq!(written, Written::Nothing);
+        assert!(!path.exists());
     }
 }

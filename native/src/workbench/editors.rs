@@ -246,58 +246,184 @@ pub fn group_editor_count(cx: &App) -> usize {
 /// Closes the tab at `ix` of `group`. A dirty editor asks Save / Don't Save / Cancel first, as VS Code does,
 /// unless another group still shows it.
 pub fn close_editor(group: usize, ix: usize, window: &mut Window, cx: &mut App) {
-    let Some((title, dirty, save, elsewhere)) = read(cx, |wb, cx| {
-        let e = wb.groups.get(group)?.editors.get(ix)?;
-        let elsewhere = wb.groups.iter().enumerate().any(|(g, grp)| {
-            grp.editors
-                .iter()
-                .enumerate()
-                .any(|(i, o)| (g, i) != (group, ix) && same(&o.input, &e.input))
-        });
-        Some((
-            e.input.title.clone(),
-            e.is_dirty(cx),
-            e.instance.save.clone(),
-            elsewhere,
-        ))
+    let input = read(cx, |wb, _| {
+        Some(wb.groups.get(group)?.editors.get(ix)?.input.clone())
     })
-    .flatten() else {
-        return;
-    };
-    if !dirty || elsewhere {
-        remove(group, ix, window, cx);
+    .flatten();
+    if let Some(input) = input {
+        close_each(vec![(group, input)], window, cx);
+    }
+}
+
+/// Where an editor is now: in `group` when it still is there, else in any (tabs move while a question is open).
+fn position(group: usize, input: &EditorInput, cx: &App) -> Option<(usize, usize)> {
+    read(cx, |wb, _| {
+        let place = |g: usize| {
+            let editors = &wb.groups.get(g)?.editors;
+            Some((g, editors.iter().position(|e| same(&e.input, input))?))
+        };
+        place(group).or_else(|| (0..wb.groups.len()).find_map(place))
+    })
+    .flatten()
+}
+
+/// Whether closing the tab would lose edits: it is dirty, and no other group shows it.
+fn loses_edits(group: usize, ix: usize, cx: &App) -> bool {
+    read(cx, |wb, cx| {
+        let Some(e) = wb.groups.get(group).and_then(|g| g.editors.get(ix)) else {
+            return false;
+        };
+        let shown = wb.all_editors().filter(|o| same(&o.input, &e.input));
+        e.is_dirty(cx) && shown.count() == 1
+    })
+    .unwrap_or(false)
+}
+
+/// Closes the editors, those with nothing to lose at once, then asks about the others one after another. Cancel (or
+/// a save that did not happen) leaves the rest open.
+fn close_each(list: Vec<(usize, EditorInput)>, window: &mut Window, cx: &mut App) {
+    let mut asking = Vec::new();
+    for (group, input) in list {
+        match position(group, &input, cx) {
+            Some((g, ix)) if loses_edits(g, ix, cx) => asking.push((group, input)),
+            Some((g, ix)) => remove(g, ix, window, cx),
+            None => {}
+        }
+    }
+    if asking.is_empty() {
         return;
     }
+    window
+        .spawn(cx, async move |cx| {
+            for (group, input) in asking {
+                let answer = cx.update(|window, cx| {
+                    let (g, ix) = position(group, &input, cx)?;
+                    if !loses_edits(g, ix, cx) {
+                        remove(g, ix, window, cx);
+                        return None;
+                    }
+                    activate(g, ix, window, cx);
+                    Some(crate::platform::dialogs::prompt(
+                        window,
+                        cx,
+                        PromptLevel::Warning,
+                        &format!(
+                            "Do you want to save the changes you made to {}?",
+                            input.title
+                        ),
+                        Some("Your changes will be lost if you don't save them."),
+                        &["Save", "Don't Save", "Cancel"],
+                    ))
+                });
+                let Ok(answer) = answer else { return };
+                let Some(answer) = answer else { continue };
+                let choice = answer.await;
+                let go_on = cx.update(|window, cx| {
+                    if !matches!(choice, Ok(0 | 1)) {
+                        return false;
+                    }
+                    let Some((g, ix)) = position(group, &input, cx) else {
+                        return true;
+                    };
+                    if choice == Ok(0) {
+                        let save = read(cx, |wb, _| wb.groups[g].editors[ix].instance.save.clone());
+                        if let Some(save) = save.flatten() {
+                            save(window, cx);
+                        }
+                        // Save As is asking where, or it could not be saved.
+                        if loses_edits(g, ix, cx) {
+                            return false;
+                        }
+                    }
+                    remove(g, ix, window, cx);
+                    true
+                });
+                if !go_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+}
+
+/// Set while Close Window asks or waits, so closing again does not ask twice.
+#[derive(Default)]
+struct ClosingWindow(bool);
+
+impl gpui_kit::Global for ClosingWindow {}
+
+/// Closes the window (its close button, Alt+F4, the taskbar): asks about unsaved edits first, then lets the features
+/// finish what must not be cut short.
+pub fn close_window(window: &mut Window, cx: &mut App) {
+    if std::mem::replace(&mut cx.default_global::<ClosingWindow>().0, true) {
+        return;
+    }
+    let mut unsaved: Vec<String> = Vec::new();
+    read(cx, |wb, cx| {
+        for e in wb.all_editors().filter(|e| e.is_dirty(cx)) {
+            let title = e.input.title.to_string();
+            if !unsaved.contains(&title) {
+                unsaved.push(title);
+            }
+        }
+    });
+    if unsaved.is_empty() {
+        finish_closing(window, cx);
+        return;
+    }
+    let (message, save) = match &unsaved[..] {
+        [one] => (
+            format!("Do you want to save the changes you made to {one}?"),
+            "Save",
+        ),
+        _ => (
+            format!(
+                "Do you want to save the changes to the following {} files?",
+                unsaved.len()
+            ),
+            "Save All",
+        ),
+    };
+    let lost = "Your changes will be lost if you don't save them.";
+    let detail = match unsaved.len() {
+        1 => lost.to_owned(),
+        _ => format!("{}\n\n{lost}", unsaved.join("\n")),
+    };
     let answer = crate::platform::dialogs::prompt(
         window,
         cx,
         PromptLevel::Warning,
-        &format!("Do you want to save the changes you made to {title}?"),
-        Some("Your changes will be lost if you don't save them."),
-        &["Save", "Don't Save", "Cancel"],
+        &message,
+        Some(&detail),
+        &[save, "Don't Save", "Cancel"],
     );
     window
         .spawn(cx, async move |cx| {
-            let Ok(choice) = answer.await else { return };
-            let _ = cx.update(|window, cx| match choice {
-                0 => {
-                    if let Some(save) = save {
-                        save(window, cx);
-                    }
-                    let still_dirty = read(cx, |wb, cx| {
-                        wb.groups
-                            .get(group)
-                            .and_then(|g| g.editors.get(ix))
-                            .is_some_and(|e| e.is_dirty(cx))
-                    })
-                    .unwrap_or(false);
-                    if !still_dirty {
-                        remove(group, ix, window, cx);
-                    }
+            let choice = answer.await;
+            let _ = cx.update(|window, cx| {
+                if choice == Ok(0) {
+                    save_all(window, cx);
                 }
-                1 => remove(group, ix, window, cx),
-                _ => {}
+                // A file still unsaved (Save As is asking where, or it failed) keeps the window open.
+                if choice == Ok(1) || (choice == Ok(0) && !any_dirty(cx)) {
+                    finish_closing(window, cx);
+                } else {
+                    cx.default_global::<ClosingWindow>().0 = false;
+                }
             });
+        })
+        .detach();
+}
+
+fn finish_closing(window: &mut Window, cx: &mut App) {
+    let Some(work) = crate::platform::closing::start(cx) else {
+        window.remove_window();
+        return;
+    };
+    window
+        .spawn(cx, async move |cx| {
+            work.await;
+            let _ = cx.update(|window, _| window.remove_window());
         })
         .detach();
 }
@@ -428,24 +554,29 @@ pub fn close_active_editor(window: &mut Window, cx: &mut App) {
 
 /// Closes the active group's editors (and so the group, when another remains).
 pub fn close_group(window: &mut Window, cx: &mut App) {
-    let (g, count) =
-        read(cx, |wb, _| (wb.active_group, wb.group().editors.len())).unwrap_or((0, 0));
-    for ix in (0..count).rev() {
-        close_editor(g, ix, window, cx);
-    }
+    let list = read(cx, |wb, _| {
+        let g = wb.active_group;
+        let editors = wb.group().editors.iter().rev();
+        editors.map(|e| (g, e.input.clone())).collect()
+    });
+    close_each(list.unwrap_or_default(), window, cx);
 }
 
-/// Closes every editor in every group (right to left, so indexes hold while dirty ones ask).
+/// Closes every editor in every group (right to left: a group that goes away moves only those already closed).
 pub fn close_all_editors(window: &mut Window, cx: &mut App) {
-    let counts: Vec<usize> = read(cx, |wb, _| {
-        wb.groups.iter().map(|g| g.editors.len()).collect()
-    })
-    .unwrap_or_default();
-    for (g, count) in counts.into_iter().enumerate().rev() {
-        for ix in (0..count).rev() {
-            close_editor(g, ix, window, cx);
-        }
-    }
+    let list = read(cx, |wb, _| {
+        let groups = wb.groups.iter().enumerate().rev();
+        groups
+            .flat_map(|(g, group)| {
+                group
+                    .editors
+                    .iter()
+                    .rev()
+                    .map(move |e| (g, e.input.clone()))
+            })
+            .collect()
+    });
+    close_each(list.unwrap_or_default(), window, cx);
 }
 
 pub fn cycle_editor(delta: isize, window: &mut Window, cx: &mut App) {

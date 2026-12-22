@@ -42,11 +42,37 @@ enum Busy {
     Check,
 }
 
+/// The cheat the fields hold: its list's file, its place there, and what it says (None: the list has none there).
+/// Its place changes when something else (the chat, the Cheats view) adds or removes cheats.
+#[derive(Clone, Debug, PartialEq)]
+struct Loaded {
+    file: String,
+    index: usize,
+    cheat: Option<Cheat>,
+}
+
+impl Loaded {
+    /// Where its cheat is in the list now; None when it was removed or changed.
+    fn place(&self, cheats: &[Cheat]) -> Option<usize> {
+        let Some(held) = &self.cheat else {
+            return cheats.get(self.index).is_none().then_some(self.index);
+        };
+        // Ticking a cheat does not change what the fields hold.
+        let is_held = |c: &Cheat| {
+            (&c.name, &c.section, &c.notes, &c.source)
+                == (&held.name, &held.section, &held.notes, &held.source)
+        };
+        match cheats.get(self.index) {
+            Some(c) if is_held(c) => Some(self.index),
+            _ => cheats.iter().position(is_held),
+        }
+    }
+}
+
 pub struct CheatManager {
     focus: FocusHandle,
     selected: usize,
-    /// The list file and cheat the fields hold.
-    loaded: Option<(String, usize)>,
+    loaded: Option<Loaded>,
     name: Entity<InputState>,
     section: Entity<InputState>,
     notes: Entity<InputState>,
@@ -145,14 +171,26 @@ impl CheatManager {
     /// Puts the selected cheat in the fields (when another cheat or list is selected).
     fn load_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entry = Self::entry(cx);
-        let key = entry.as_ref().map(|e| (e.file.clone(), self.selected));
-        if self.loaded == key {
+        if let (Some(entry), Some(loaded)) = (&entry, &mut self.loaded)
+            && loaded.file == entry.file
+            && loaded.index == self.selected
+            && let Some(place) = loaded.place(&entry.list.cheats)
+        {
+            // The same cheat, perhaps elsewhere in the list.
+            loaded.index = place;
+            self.selected = place;
             return;
         }
-        let cheat = entry
+        let count = entry.as_ref().map_or(0, |e| e.list.cheats.len());
+        self.selected = self.selected.min(count.saturating_sub(1));
+        let loaded = entry.map(|e| Loaded {
+            cheat: e.list.cheats.get(self.selected).cloned(),
+            file: e.file,
+            index: self.selected,
+        });
+        let cheat = loaded
             .as_ref()
-            .and_then(|e| e.list.cheats.get(self.selected))
-            .cloned()
+            .and_then(|l| l.cheat.clone())
             .unwrap_or_default();
         // The fields change below: what they say is not an edit.
         self.loaded = None;
@@ -166,7 +204,7 @@ impl CheatManager {
         });
         self.source
             .update(cx, |s, cx| s.set_value(cheat.source.clone(), window, cx));
-        self.loaded = key;
+        self.loaded = loaded;
         self.compile_selected(cx);
     }
 
@@ -179,12 +217,19 @@ impl CheatManager {
     }
 
     fn edit(&mut self, field: Field, value: String, cx: &mut Context<Self>) {
-        let Some((file, index)) = self.loaded.clone() else {
+        // Only the cheat the fields hold is changed, wherever it is now: one changed or removed elsewhere is shown
+        // again first.
+        let Some(entry) = Self::entry(cx) else {
             return;
         };
-        if Self::entry(cx).is_none_or(|e| e.file != file) {
+        let Some(index) = self
+            .loaded
+            .as_ref()
+            .filter(|l| l.file == entry.file && l.cheat.is_some())
+            .and_then(|l| l.place(&entry.list.cheats))
+        else {
             return;
-        }
+        };
         let some = |v: String| (!v.trim().is_empty()).then_some(v);
         self.update_list(cx, |list| {
             if let Some(c) = list.cheats.get_mut(index) {
@@ -196,6 +241,12 @@ impl CheatManager {
                 }
             }
         });
+        self.selected = index;
+        let cheat = Self::entry(cx).and_then(|e| e.list.cheats.get(index).cloned());
+        if let Some(loaded) = &mut self.loaded {
+            loaded.index = index;
+            loaded.cheat = cheat;
+        }
         if matches!(field, Field::Source) {
             self.compile_selected(cx);
         }
@@ -561,7 +612,16 @@ impl Render for CheatManager {
         cheats::ensure_loaded(cx);
         let entry = Self::entry(cx);
         let lists: Vec<cheats::ListFile> = cheats::lists(cx).to_vec();
-        if entry.as_ref().map(|e| (e.file.clone(), self.selected)) != self.loaded {
+        let shown = match (&entry, &self.loaded) {
+            (Some(e), Some(l)) => {
+                l.file == e.file
+                    && l.index == self.selected
+                    && l.place(&e.list.cheats) == Some(self.selected)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !shown {
             cx.defer_in(window, |this, window, cx| this.load_selected(window, cx));
         }
         let connected = target::is_connected(cx);
@@ -1166,4 +1226,37 @@ impl Render for CheatManager {
 
 fn lists_empty(cx: &App) -> bool {
     cheats::lists(cx).is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fields_follow_their_cheat_not_its_place() {
+        let cheat = |name: &str| Cheat {
+            name: name.into(),
+            ..Default::default()
+        };
+        let loaded = Loaded {
+            file: "Cheats".into(),
+            index: 1,
+            cheat: Some(cheat("Ammo")),
+        };
+        let mut list = vec![cheat("Health"), cheat("Ammo"), cheat("Speed")];
+        list[1].enabled = true;
+        assert_eq!(loaded.place(&list), Some(1));
+        list.remove(0);
+        assert_eq!(loaded.place(&list), Some(0));
+        // Gone: "Speed" is at its place now, and must not take what is typed.
+        list.insert(0, cheat("Health"));
+        list.remove(1);
+        assert_eq!(loaded.place(&list), None);
+        let none = Loaded {
+            index: 0,
+            cheat: None,
+            ..loaded
+        };
+        assert_eq!((none.place(&[]), none.place(&list)), (Some(0), None));
+    }
 }

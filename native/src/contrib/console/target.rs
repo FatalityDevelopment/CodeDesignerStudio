@@ -21,6 +21,7 @@ use crate::platform::output;
 /// The Output channel the emulator's own output and its console events go to (the web build's `OUTPUT_CHANNEL`).
 pub const OUTPUT_CHANNEL: &str = "Emulator";
 const PORT_FILE_WAIT: Duration = Duration::from_secs(30);
+const SAVE_CARDS_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum State {
@@ -170,9 +171,12 @@ pub fn read_port(text: &str) -> Option<u16> {
     (1..65536).contains(&port).then_some(port as u16)
 }
 
-/// Starts an emulator and connects once it reports its port.
+/// Starts an emulator and connects once it reports its port. One running now stops first, as Stop does.
 pub fn launch(launch: Launch, cx: &mut App) {
-    stop(cx);
+    shutdown_then(cx, |cx| start(launch, cx));
+}
+
+fn start(launch: Launch, cx: &mut App) {
     let generation = update(cx, |c| {
         c.generation += 1;
         c.generation
@@ -322,16 +326,17 @@ pub fn launch(launch: Launch, cx: &mut App) {
 
 /// Connects to an emulator already running at `address` (host:port).
 pub fn attach(address: String, cx: &mut App) {
-    stop(cx);
-    let generation = update(cx, |c| {
-        c.generation += 1;
-        c.state = State::Launching;
-        c.name = "attached".into();
-        c.launched = false;
-        c.error = None;
-        c.generation
+    shutdown_then(cx, |cx| {
+        let generation = update(cx, |c| {
+            c.generation += 1;
+            c.state = State::Launching;
+            c.name = "attached".into();
+            c.launched = false;
+            c.error = None;
+            c.generation
+        });
+        connect(address, "attached".into(), false, generation, cx);
     });
-    connect(address, "attached".into(), false, generation, cx);
 }
 
 fn connect(address: String, name: String, launched: bool, generation: u64, cx: &mut App) {
@@ -375,35 +380,79 @@ fn connect(address: String, name: String, launched: bool, generation: u64, cx: &
     .detach();
 }
 
-/// Stops a launched emulator (after asking it to save its memory cards, which ending the process would skip), or
-/// detaches from an attached one.
-pub fn shutdown(cx: &mut App) {
-    let launched = console(cx).is_some_and(|c| c.launched && c.cdp.is_some());
-    if !launched {
-        stop(cx);
-        return;
-    }
-    let generation = generation(cx);
-    let cdp = console(cx).and_then(|c| c.cdp.clone());
-    let Some(cdp) = cdp else { return };
+/// Asks a launched emulator to save its memory cards, which ending its process would skip. None when there is none (an
+/// attached one goes on running). Answers why they may not be saved.
+fn save_cards(cx: &mut App) -> Option<impl Future<Output = Result<(), String>> + use<>> {
+    let cdp = console(cx)
+        .filter(|c| c.launched && c.child.is_some())
+        .and_then(|c| c.cdp.clone())?;
     let flush = cdp::run(async move {
         cdp.storage_client()
             .flush(pb::FlushStorageRequest::default())
             .await
     });
+    let timer = cx.background_executor().timer(SAVE_CARDS_WAIT);
+    Some(async move {
+        use futures::future::{Either, select};
+        match select(Box::pin(flush), Box::pin(timer)).await {
+            Either::Left((Ok(reply), _)) => cards_saved(reply.map(|_| ())),
+            Either::Left((Err(e), _)) => Err(e),
+            Either::Right(_) => Err("the emulator did not answer".into()),
+        }
+    })
+}
+
+/// An emulator with no storage to save says so, which is no failure.
+fn cards_saved(reply: Result<(), tonic::Status>) -> Result<(), String> {
+    match reply {
+        Err(e) if e.code() != tonic::Code::Unimplemented => Err(cdp::describe(&e)),
+        _ => Ok(()),
+    }
+}
+
+fn log_cards(saved: Result<(), String>, cx: &mut App) {
+    if let Err(e) = saved {
+        log(
+            cx,
+            format!("[error] The memory cards may not be saved: {e}"),
+        );
+    }
+}
+
+/// Stops a launched emulator (once it saved its memory cards), or detaches from an attached one.
+pub fn shutdown(cx: &mut App) {
+    shutdown_then(cx, |_| {});
+}
+
+/// As `shutdown`; `then` runs when it stopped, unless something else stopped or started one meanwhile.
+fn shutdown_then(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    let Some(saving) = save_cards(cx) else {
+        stop(cx);
+        then(cx);
+        return;
+    };
+    let generation = generation(cx);
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let _ = futures::future::select(
-            Box::pin(flush),
-            Box::pin(cx.background_executor().timer(Duration::from_secs(5))),
-        )
-        .await;
+        let saved = saving.await;
         cx.update(|cx| {
+            log_cards(saved, cx);
             if super::target::generation(cx) == generation {
                 stop(cx);
+                then(cx);
             }
         });
     })
     .detach();
+}
+
+/// Before the window closes: the launched emulator saves its memory cards (it is stopped as the program quits).
+pub fn before_close(cx: &mut App) -> Option<futures::future::LocalBoxFuture<'static, ()>> {
+    let saving = save_cards(cx)?;
+    let task = cx.spawn(async move |cx: &mut AsyncApp| {
+        let saved = saving.await;
+        cx.update(|cx| log_cards(saved, cx));
+    });
+    Some(Box::pin(task))
 }
 
 pub fn stop(cx: &mut App) {

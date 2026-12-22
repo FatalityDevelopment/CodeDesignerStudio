@@ -497,7 +497,10 @@ impl ChatSession {
         });
         let dir = chats_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join(format!("{}.json", self.id)), saved.to_string());
+        let _ = crate::base::safe_file::write_quick(
+            &dir.join(format!("{}.json", self.id)),
+            saved.to_string().as_bytes(),
+        );
     }
 
     pub fn delete_saved(id: &str) {
@@ -941,8 +944,11 @@ impl ChatSession {
         let Some(turn) = self.turn_of(user_item_id) else {
             return;
         };
-        self.edits.undo(turn, path);
+        let problems = self.edits.undo(turn, path);
         self.emit_edits(turn, cx);
+        for problem in problems {
+            self.notice(true, problem, cx);
+        }
         cx.refresh_windows();
     }
 
@@ -997,15 +1003,25 @@ impl ChatSession {
 
     /// Puts every file changed since a message back as it was before it (the game too, when its state was kept).
     pub fn restore_to(&mut self, user_item_id: &str, cx: &mut Context<Self>) {
-        let (files, state) = self.edits.restore_to(user_item_id);
+        let super::edits::Restored {
+            files,
+            problems,
+            state,
+        } = self.edits.restore_to(user_item_id);
         for turn in 0..self.edits.turns.len() {
             self.put_card(turn);
         }
         let n = files.len();
+        let none_changed = problems.is_empty();
+        for problem in problems {
+            self.notice(true, problem, cx);
+        }
         self.notice(
             false,
-            if n == 0 {
+            if n == 0 && none_changed {
                 "No files had changed since that message.".to_owned()
+            } else if n == 0 {
+                "No files were restored.".to_owned()
             } else {
                 format!(
                     "Restored {} to before that message.",

@@ -284,7 +284,8 @@ pub fn read_file(pack: &Pack, rel: &str) -> Option<Vec<u8>> {
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)?.flatten() {
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
         let target = to.join(e.file_name());
         if e.path().is_dir() {
             // Sources and build output are the pack's own business.
@@ -296,6 +297,54 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
             std::fs::copy(e.path(), target)?;
         }
     }
+    Ok(())
+}
+
+/// Puts a copy of `folder` at `target`. What was there goes only once the copy is complete, and comes back when the
+/// copy cannot take its place (so installing the installed pack itself is safe too).
+fn replace_dir(folder: &Path, target: &Path) -> Result<(), String> {
+    let text = |e: std::io::Error| e.to_string();
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let (new, old) = (
+        target.with_file_name(format!(".{name}.new")),
+        target.with_file_name(format!(".{name}.old")),
+    );
+    // The copy would be copied into itself without end.
+    if let (Ok(from), Some(Ok(to))) = (
+        std::fs::canonicalize(folder),
+        target.parent().map(std::fs::canonicalize),
+    ) && to.starts_with(&from)
+    {
+        return Err(format!(
+            "{} holds the installed packs: it is not a console pack.",
+            folder.display()
+        ));
+    }
+    // Left by an installation that was cut short.
+    for left in [&new, &old] {
+        if left.exists() {
+            std::fs::remove_dir_all(left).map_err(text)?;
+        }
+    }
+    if let Err(e) = copy_dir(folder, &new) {
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(text(e));
+    }
+    let replaces = target.exists();
+    if replaces && let Err(e) = std::fs::rename(target, &old) {
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(format!(
+            "The installed pack is in use and was kept ({e}). Close what uses its files, then install again."
+        ));
+    }
+    if let Err(e) = std::fs::rename(&new, target) {
+        if replaces {
+            let _ = std::fs::rename(&old, target);
+        }
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(text(e));
+    }
+    let _ = std::fs::remove_dir_all(&old);
     Ok(())
 }
 
@@ -314,10 +363,8 @@ pub fn install_from(folder: &Path, cx: &mut App) -> Result<String, String> {
     }
     let id = text_of(&m, "id");
     let target = packs_dir().join(&id);
-    if target.exists() {
-        std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
-    }
-    copy_dir(folder, &target).map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(packs_dir());
+    replace_dir(folder, &target)?;
     reload(cx);
     Ok(format!(
         "Installed {} {}.",
@@ -1299,6 +1346,34 @@ pub fn activate(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pack_is_replaced_only_by_a_complete_copy() {
+        let dir = std::env::temp_dir().join(format!("cds-packs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (from, packs) = (dir.join("from"), dir.join("packs"));
+        let target = packs.join("ps2");
+        let put = |folder: &Path, text: &str| {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("console.json"), text).unwrap();
+        };
+        let installed = || std::fs::read_to_string(target.join("console.json")).unwrap();
+        let entries = || std::fs::read_dir(&packs).unwrap().count();
+        put(&target, "old");
+        std::fs::write(target.join("gone.txt"), "").unwrap();
+        // The installed pack itself.
+        replace_dir(&target, &target).unwrap();
+        assert_eq!((installed().as_str(), entries()), ("old", 1));
+        // A copy that fails leaves the old one.
+        assert!(replace_dir(&dir.join("missing"), &target).is_err());
+        assert!(replace_dir(&dir, &target).is_err());
+        assert_eq!((installed().as_str(), entries()), ("old", 1));
+        put(&from, "new");
+        replace_dir(&from, &target).unwrap();
+        assert_eq!((installed().as_str(), entries()), ("new", 1));
+        assert!(!target.join("gone.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_ps2_pack_brings_its_settings_and_its_online_section() {
