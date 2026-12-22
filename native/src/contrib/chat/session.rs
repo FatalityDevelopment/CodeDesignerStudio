@@ -723,9 +723,15 @@ impl ChatSession {
     }
 
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        let changed = self.busy != busy;
         self.busy = busy;
         cx.emit(Changed);
         cx.notify();
+        if changed {
+            // What shows AI activity elsewhere (the Emulator card's amber) reads this, so every window redraws:
+            // a turn working only through an emulator's MCP tools makes no Studio tool call that would.
+            cx.refresh_windows();
+        }
     }
 
     fn handle(&mut self, line: Value, cx: &mut Context<Self>) {
@@ -797,6 +803,8 @@ impl ChatSession {
             self.busy = false;
             self.save();
             self.next_in_queue(cx);
+            // The turn is over: what shows AI activity goes back (unless a queued message started another).
+            cx.refresh_windows();
         }
         cx.emit(Changed);
         cx.notify();
