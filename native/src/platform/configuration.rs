@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use gpui_kit::{App, Global, SharedString};
 use serde_json::{Map, Value};
 
-use crate::base::jsonc;
+use crate::base::{jsonc, safe_file};
 
 /// "defaultProfile" as "Default Profile".
 fn words(part: &str) -> String {
@@ -197,9 +197,41 @@ pub fn register(cx: &mut App, section: Section) {
 }
 
 /// Reads settings.json (missing is fine: every setting is its default).
+/// The text of settings.json ("" while there is none), or why it cannot be read.
+fn read_settings(path: &std::path::Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("settings.json could not be read: {e}")),
+    }
+}
+
+/// settings.json with `key` set (or removed, for None). A file that cannot be read, or that does not parse, is left
+/// as it is: written over, the settings in it would be lost.
+fn updated(path: &std::path::Path, key: &str, value: Option<&Value>) -> Result<String, String> {
+    let mut text = read_settings(path)?;
+    if text.trim().is_empty() {
+        text = "{\n}\n".into();
+    }
+    match jsonc::parse(&text) {
+        Ok(Value::Object(_)) => Ok(jsonc::set_property(&text, key, value)),
+        Ok(_) => Err("settings.json does not hold an object".into()),
+        Err(e) => Err(format!("settings.json has an error, correct it first: {e}")),
+    }
+}
+
 pub fn load(cx: &mut App) {
-    let text = std::fs::read_to_string(settings_path()).unwrap_or_default();
+    let text = read_settings(&settings_path());
     let c = cx.default_global::<Configuration>();
+    let text = match text {
+        Ok(text) => text,
+        // The settings read before stay as they are.
+        Err(e) => {
+            c.error = Some(e);
+            cx.refresh_windows();
+            return;
+        }
+    };
     match jsonc::parse(&text) {
         Ok(Value::Object(map)) => {
             c.user = map;
@@ -280,13 +312,14 @@ pub fn update(cx: &mut App, key: &str, value: Value) {
     let default = find(cx, key).map(|s| s.default);
     let remove = default.as_ref() == Some(&value);
     let path = settings_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{\n}\n".into());
-    let next = jsonc::set_property(&text, key, if remove { None } else { Some(&value) });
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&path, next) {
-        crate::platform::output::log(cx, format!("[error] Could not write settings.json: {e}"));
+    let written = updated(&path, key, if remove { None } else { Some(&value) }).and_then(|next| {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        safe_file::write(&path, next.as_bytes()).map_err(|e| e.to_string())
+    });
+    if let Err(e) = written {
+        crate::platform::output::log(cx, format!("[error] {key} was not saved: {e}"));
         return;
     }
     let c = cx.default_global::<Configuration>();
@@ -344,6 +377,27 @@ pub fn reload(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_settings_file_with_an_error_is_not_written_over() {
+        let path = std::env::temp_dir().join(format!("cds-settings-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let on = Value::Bool(true);
+        let set = |text: &[u8]| {
+            std::fs::write(&path, text).unwrap();
+            updated(&path, "b", Some(&on))
+        };
+        assert!(
+            updated(&path, "b", Some(&on))
+                .unwrap()
+                .contains("\"b\": true")
+        );
+        assert!(set(b"").unwrap().contains("\"b\": true"));
+        assert!(set(b"{ \"a\": 1, // kept\n}").unwrap().contains("// kept"));
+        assert!(set(b"{ \"a\": 1 \"c\": 2 }").is_err());
+        assert!(set(b"{ \"a\": \"\xe9\" }").is_err());
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn nests_sections_under_their_parents() {

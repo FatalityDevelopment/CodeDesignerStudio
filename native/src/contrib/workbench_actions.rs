@@ -1,7 +1,7 @@
 //! The workbench's own commands, keybindings and menu entries (`web/src/contrib/workbench/workbenchActions.ts`):
 //! layout toggles, editor management, the palette, with VS Code's command ids and default keys.
 
-use gpui_kit::{App, Window};
+use gpui_kit::App;
 
 use crate::{
     platform::{
@@ -204,7 +204,7 @@ pub fn activate(cx: &mut App) {
         ),
         // Window and Help.
         (
-            Command::new("workbench.action.closeWindow", "Close Window", |window: &mut Window, _| window.remove_window()),
+            Command::new("workbench.action.closeWindow", "Close Window", editors::close_window),
             &["alt+f4"],
             Some(MenuEntry::new("file", "9_exit", 1., "workbench.action.closeWindow").title("Exit")),
         ),

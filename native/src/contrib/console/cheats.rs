@@ -764,9 +764,9 @@ fn write_list(cx: &App, game: &str, entry: &ListFile) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut list = entry.list.clone();
     list.game.get_or_insert_with(|| game.to_owned());
-    std::fs::write(
-        dir.join(format!("{}.json", entry.file)),
-        serialize_list(&list),
+    crate::base::safe_file::write_quick(
+        &dir.join(format!("{}.json", entry.file)),
+        serialize_list(&list).as_bytes(),
     )
     .map_err(|e| e.to_string())
 }
