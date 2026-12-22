@@ -5,6 +5,7 @@
 
 use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
 
+use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
     App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
@@ -22,7 +23,7 @@ use gpui_kit::{
 };
 
 use super::{
-    cdp::pb,
+    cdp::{self, Cdp, pb},
     disassembly::parse_address,
     target::{self, State},
 };
@@ -46,6 +47,18 @@ const ROW: f32 = 20.;
 const COLUMNS: u64 = 16;
 const LIVE: Duration = Duration::from_millis(500);
 
+/// A write waiting for the ones typed before it, and the emulator it is for (None: a memory dump's file).
+type Write = (pb::WriteMemoryRequest, Option<Cdp>);
+
+/// A byte with one of its digits typed over.
+fn with_digit(old: u8, digit: u8, high: bool) -> u8 {
+    if high {
+        (digit << 4) | (old & 0x0f)
+    } else {
+        (old & 0xf0) | digit
+    }
+}
+
 struct Page {
     address: u64,
     data: Vec<u8>,
@@ -53,6 +66,19 @@ struct Page {
 }
 
 impl Page {
+    fn holds(&self, address: u64) -> bool {
+        address
+            .checked_sub(self.address)
+            .is_some_and(|o| o < self.data.len() as u64)
+    }
+
+    /// The byte at `address`; None when it is not on the page or cannot be read.
+    fn byte(&self, address: u64) -> Option<u8> {
+        let offset = address.checked_sub(self.address)?;
+        let byte = self.data.get(usize::try_from(offset).ok()?).copied()?;
+        self.readable(offset).then_some(byte)
+    }
+
     fn readable(&self, offset: u64) -> bool {
         !self
             .unreadable
@@ -72,12 +98,16 @@ pub struct MemoryEditor {
     cursor: Option<u64>,
     /// Typing the high nibble of the cursor's byte (the next digit types the low one).
     high: bool,
+    /// The byte at the cursor with its high digit typed: the page may not show it yet when the low one is.
+    typed: u8,
     live: bool,
     problem: Option<String>,
     reads: u64,
     seen_pauses: u64,
     seen_request: u64,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    writes: mpsc::UnboundedSender<Write>,
+    _writer: Task<()>,
     _live: Option<Task<()>>,
     _subscription: Subscription,
 }
@@ -203,6 +233,31 @@ impl MemoryEditor {
                 }
             },
         );
+        // One after another: two digits of a byte written at once could reach the emulator the other way round.
+        let (writes, mut waiting) = mpsc::unbounded::<Write>();
+        let writer = cx.spawn(async move |this, cx| {
+            while let Some((request, cdp)) = waiting.next().await {
+                let failed = match cdp {
+                    Some(cdp) => cdp::run(async move { cdp.memory_client().write(request).await })
+                        .await
+                        .and_then(|r| r.map(|_| ()).map_err(|e| cdp::describe(&e)))
+                        .err(),
+                    None => {
+                        cx.update(|cx| super::memory_dump::write_memory(cx, request, |_| {}));
+                        None
+                    }
+                };
+                let alive = this.update(cx, |this, cx| {
+                    if let Some(e) = failed {
+                        target::log(cx, format!("[error] Memory.Write: {e}"));
+                    }
+                    this.read(cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             focus: cx.focus_handle(),
             goto,
@@ -213,12 +268,15 @@ impl MemoryEditor {
             changed: HashSet::new(),
             cursor: None,
             high: true,
+            typed: 0,
             live: false,
             problem: None,
             reads: 0,
             seen_pauses: u64::MAX,
             seen_request: 0,
             bounds: Rc::new(Cell::new(None)),
+            writes,
+            _writer: writer,
             _live: None,
             _subscription: subscription,
         }
@@ -292,7 +350,13 @@ impl MemoryEditor {
 
     fn write_byte(&mut self, offset: u64, value: u8, cx: &mut Context<Self>) {
         let Some(space) = self.space(cx) else { return };
-        let weak = cx.entity().downgrade();
+        let cdp = match super::memory_dump::get(cx, &space.id) {
+            Some(_) => None,
+            None => match target::connection(cx) {
+                Some(cdp) => Some(cdp),
+                None => return,
+            },
+        };
         let request = pb::WriteMemoryRequest {
             address: Some(pb::Address {
                 space: space.id,
@@ -300,9 +364,31 @@ impl MemoryEditor {
             }),
             data: vec![value],
         };
-        super::memory_dump::write_memory(cx, request, move |cx| {
-            let _ = weak.update(cx, |this, cx| this.read(cx));
-        });
+        let _ = self.writes.unbounded_send((request, cdp));
+    }
+
+    /// Typed hex overwrites the cursor's byte a digit at a time, as the web build's.
+    fn type_digit(&mut self, cursor: u64, digit: u8, cx: &mut Context<Self>) {
+        // Scrolled away from the cursor (or its row is still being read): shown first, so nothing is written unseen.
+        if !self.page.as_ref().is_some_and(|p| p.holds(cursor)) {
+            let high = self.high;
+            self.move_cursor(cursor as i64, cx);
+            self.high = high;
+            return;
+        }
+        if self.high {
+            let old = self.page.as_ref().and_then(|p| p.byte(cursor));
+            self.typed = with_digit(old.unwrap_or(0), digit, true);
+            self.high = false;
+            // A byte that cannot be read is written once both its digits are known.
+            if old.is_some() {
+                self.write_byte(cursor, self.typed, cx);
+            }
+            cx.notify();
+        } else {
+            self.write_byte(cursor, with_digit(self.typed, digit, false), cx);
+            self.move_cursor(cursor as i64 + 1, cx);
+        }
     }
 
     fn scroll_rows(&mut self, delta: i64, cx: &mut Context<Self>) {
@@ -355,29 +441,11 @@ impl MemoryEditor {
                 && k.chars().all(|ch| ch.is_ascii_hexdigit())
                 && !event.keystroke.modifiers.control =>
             {
-                // Typed hex overwrites the cursor's byte a nibble at a time, as the web build's.
                 if !self.space(cx).is_some_and(|s| s.writable) {
                     self.problem = Some("This space is read-only.".into());
                     cx.notify();
-                } else if let Some(page) = &self.page {
-                    let digit = u8::from_str_radix(k, 16).unwrap_or(0);
-                    let old = page
-                        .data
-                        .get((cursor - page.address) as usize)
-                        .copied()
-                        .unwrap_or(0);
-                    let value = if self.high {
-                        (digit << 4) | (old & 0x0f)
-                    } else {
-                        (old & 0xf0) | digit
-                    };
-                    self.write_byte(cursor, value, cx);
-                    if self.high {
-                        self.high = false;
-                        cx.notify();
-                    } else {
-                        self.move_cursor(c + 1, cx);
-                    }
+                } else {
+                    self.type_digit(cursor, u8::from_str_radix(k, 16).unwrap_or(0), cx);
                 }
             }
             _ => return,
@@ -1005,5 +1073,26 @@ mod tests {
             values_at(&page, 0).as_deref(),
             Some("u8 1 · u16 513 · u32 0x4030201 (67305985)")
         );
+    }
+
+    #[test]
+    fn a_byte_off_the_page_is_not_taken_for_one_on_it() {
+        let page = Page {
+            address: 0x100,
+            data: vec![0x41, 0x42, 0x43],
+            unreadable: vec![(1, 1)],
+        };
+        // The cursor above the page (scrolled down past it), on it, unreadable, and below it.
+        assert_eq!(page.byte(0xf0), None);
+        assert_eq!(page.byte(0x100), Some(0x41));
+        assert_eq!(page.byte(0x101), None);
+        assert_eq!(page.byte(0x103), None);
+        assert!(!page.holds(0xf0) && page.holds(0x101) && !page.holds(0x103));
+    }
+
+    #[test]
+    fn two_digits_make_the_byte_typed() {
+        let high = with_digit(0xab, 1, true);
+        assert_eq!((high, with_digit(high, 2, false)), (0x1b, 0x12));
     }
 }

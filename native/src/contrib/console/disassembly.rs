@@ -1070,7 +1070,11 @@ impl Disassembly {
             }
             "backspace" if plain => self.back(cx),
             "n" if plain && self.selected.is_some() => {
-                if let Some(address) = self.selected {
+                // Labels are the EE's: the same address of another processor is another place.
+                let labelled = self
+                    .cpu(cx)
+                    .is_some_and(|c| c.code_space == label_sets::EE_SPACE);
+                if let Some(address) = self.selected.filter(|_| labelled) {
                     window.defer(cx, move |window, cx| edit_label(address, window, cx));
                 }
             }
