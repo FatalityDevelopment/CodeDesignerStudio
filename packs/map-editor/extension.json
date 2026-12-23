@@ -1,0 +1,40 @@
+{
+  "id": "map-editor",
+  "name": "Map Editor",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Opens SOCOM II maps: see one in 3D, move, copy, place and delete its props, clutter and points, and save it or make a memory card pack. Its MCP server gives Claude the same.",
+  "feature": "map-editor",
+  "contributes": {
+    "configuration": {
+      "title": "Map Editor",
+      "properties": {
+        "mapEditor.folderCard": {
+          "type": "string",
+          "path": "folder",
+          "default": "",
+          "description": "The emulator's folder memory card (a folder) that Save as Memory Card Pack also puts packs on.",
+          "common": true
+        },
+        "mapEditor.moveSpeed": {
+          "type": "number",
+          "default": 40,
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "How fast W, A, S and D fly, in units a second. Shift is four times as fast."
+        },
+        "mapEditor.fieldOfView": {
+          "type": "number",
+          "default": 60,
+          "minimum": 20,
+          "maximum": 110,
+          "description": "How much the 3D view takes in from top to bottom, in degrees."
+        }
+      }
+    },
+    "fileEditors": [
+      { "pattern": "*.ZDB", "editor": "mapEditor.map" },
+      { "pattern": "*.CDB", "editor": "mapEditor.map" }
+    ]
+  }
+}

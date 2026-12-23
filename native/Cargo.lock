@@ -1138,6 +1138,7 @@ dependencies = [
  "gpui-kit",
  "ignore",
  "image",
+ "map-editor",
  "miniz_oxide 0.9.1",
  "prost",
  "protox",

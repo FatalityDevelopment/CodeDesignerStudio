@@ -1,7 +1,8 @@
 //! Tools features give Claude (the old Code Designer bridge's `[CdTool]`s, rebuilt on Studio's own data): each a
 //! name, what it does, the JSON schema of its input, whether it only reads or also changes something, and what runs
 //! it. The chat's studio MCP server lists them beside its UI tools, so a feature reaches Claude without the chat
-//! knowing it. A tool answers once, with text or an error, on the UI thread.
+//! knowing it; a feature with many tools can register an MCP server of its own for them, which MCP Servers lists and
+//! switches apart. A tool answers once, with text (and a picture) or an error, on the UI thread.
 
 use std::rc::Rc;
 
@@ -16,12 +17,32 @@ pub enum Risk {
     Write,
 }
 
+/// The server a tool is on unless it says another.
+pub const STUDIO: &str = "studio";
+
+/// What Claude gets back: text, and a picture (a PNG, in base64) where one says more.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answer {
+    pub text: String,
+    pub png: Option<String>,
+}
+
+impl From<String> for Answer {
+    fn from(text: String) -> Self {
+        Self { text, png: None }
+    }
+}
+
 /// What a tool answers: the text Claude reads, or why it could not.
 pub type Done = Box<dyn FnOnce(Result<String, String>, &mut App)>;
-pub type Run = Rc<dyn Fn(Value, &mut App, Done)>;
+/// The same, for tools that may answer with a picture.
+pub type Answered = Box<dyn FnOnce(Result<Answer, String>, &mut App)>;
+pub type Run = Rc<dyn Fn(Value, &mut App, Answered)>;
 
 #[derive(Clone)]
 pub struct AiTool {
+    /// The MCP server that lists it.
+    pub server: &'static str,
     pub name: &'static str,
     pub description: &'static str,
     pub input: Value,
@@ -39,7 +60,22 @@ impl AiTool {
         input: Value,
         run: impl Fn(Value, &mut App, Done) + 'static,
     ) -> Self {
+        Self::pictured(name, risk, description, input, move |args, cx, done| {
+            let text = |r: Result<String, String>, cx: &mut App| done(r.map(Answer::from), cx);
+            run(args, cx, Box::new(text))
+        })
+    }
+
+    /// A tool that may answer with a picture.
+    pub fn pictured(
+        name: &'static str,
+        risk: Risk,
+        description: &'static str,
+        input: Value,
+        run: impl Fn(Value, &mut App, Answered) + 'static,
+    ) -> Self {
         Self {
+            server: STUDIO,
             name,
             description,
             input,
@@ -47,6 +83,12 @@ impl AiTool {
             exclusive: risk == Risk::Write,
             run: Rc::new(run),
         }
+    }
+
+    /// Lists it on a server registered with [`register_server`].
+    pub fn on(mut self, server: &'static str) -> Self {
+        self.server = server;
+        self
     }
 
     /// One call at a time, though it only reads.
@@ -80,29 +122,62 @@ impl AiTool {
     }
 }
 
+/// An MCP server a feature adds beside studio, with the tools that are [`AiTool::on`] it.
+#[derive(Clone, Copy)]
+pub struct AiServer {
+    /// Its name in Claude Code: letters, digits and dashes.
+    pub id: &'static str,
+    /// What MCP Servers says it does.
+    pub description: &'static str,
+    /// What Claude is told about using its tools.
+    pub instructions: &'static str,
+    /// Whether the feature is on. While it is not, neither the server nor its tools are there.
+    pub enabled: fn(&App) -> bool,
+}
+
 #[derive(Default)]
-struct Registry(Vec<AiTool>);
+struct Registry {
+    servers: Vec<AiServer>,
+    tools: Vec<AiTool>,
+}
 impl Global for Registry {}
+
+/// Adds a server, in the place of one with its id.
+pub fn register_server(cx: &mut App, server: AiServer) {
+    let list = &mut cx.default_global::<Registry>().servers;
+    list.retain(|s| s.id != server.id);
+    list.push(server);
+}
+
+/// The features' servers that are on.
+pub fn servers(cx: &App) -> Vec<AiServer> {
+    cx.try_global::<Registry>()
+        .map(|r| r.servers.iter().filter(|s| (s.enabled)(cx)).copied())
+        .into_iter()
+        .flatten()
+        .collect()
+}
 
 /// Adds a tool, in the place of one with its name.
 pub fn register(cx: &mut App, tool: AiTool) {
-    let list = &mut cx.default_global::<Registry>().0;
+    let list = &mut cx.default_global::<Registry>().tools;
     list.retain(|t| t.name != tool.name);
     list.push(tool);
 }
 
+/// The tools of every server that is on.
 pub fn tools(cx: &App) -> Vec<AiTool> {
+    let servers = servers(cx);
     cx.try_global::<Registry>()
-        .map(|r| r.0.clone())
+        .map(|r| r.tools.clone())
         .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.server == STUDIO || servers.iter().any(|s| s.id == t.server))
+        .collect()
 }
 
 pub fn find(cx: &App, name: &str) -> Option<AiTool> {
-    cx.try_global::<Registry>()?
-        .0
-        .iter()
-        .find(|t| t.name == name)
-        .cloned()
+    tools(cx).into_iter().find(|t| t.name == name)
 }
 
 // ── What Claude is told with each message ───────────────────────────────────
@@ -264,6 +339,33 @@ pub fn parse_hex(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn a_servers_tools_are_there_while_it_is_on(cx: &mut gpui_kit::TestAppContext) {
+        struct On(bool);
+        impl Global for On {}
+        cx.update(|cx| {
+            let tool =
+                |name| AiTool::sync(name, Risk::Read, "", json!({}), |_, _| Ok(String::new()));
+            register(cx, tool("a"));
+            register(cx, tool("b").on("maps"));
+            register_server(
+                cx,
+                AiServer {
+                    id: "maps",
+                    description: "",
+                    instructions: "",
+                    enabled: |cx| cx.global::<On>().0,
+                },
+            );
+            let names = |cx: &App| tools(cx).iter().map(|t| t.name).collect::<Vec<_>>();
+            cx.set_global(On(true));
+            assert_eq!((names(cx), servers(cx).len()), (vec!["a", "b"], 1));
+            cx.set_global(On(false));
+            assert_eq!((names(cx), servers(cx).len()), (vec!["a"], 0));
+            assert!(find(cx, "b").is_none());
+        });
+    }
 
     #[test]
     fn reads_addresses_as_code_designer_writes_them() {
