@@ -256,8 +256,9 @@ impl Scene {
             .collect();
         let key = |m: &Model| (m.archive.clone(), m.index);
         let mut wanted: Vec<&Model> = Vec::new();
+        let mut seen = HashSet::new();
         for m in models.iter().flatten() {
-            if !meshes.contains_key(&key(m)) && !wanted.iter().any(|w| key(w) == key(m)) {
+            if !meshes.contains_key(&key(m)) && seen.insert(key(m)) {
                 wanted.push(m);
             }
         }
@@ -293,6 +294,9 @@ impl Scene {
                     max[k] = max[k].max(at[k]);
                 }
             }
+        }
+        if let Some(room) = p.guest.as_ref().and_then(|g| g.room()) {
+            (min, max) = room;
         }
         if min[0] > max[0] {
             (min, max) = ([-50.; 3], [50.; 3]);

@@ -201,27 +201,37 @@ pub fn set(p: &Package, model: &Model, changes: &Changes) -> Res<Changed> {
 
 /// Moves vertices by a matrix in the model's space, and turns their normals with them. Whole batches that are
 /// mirrored get their faces turned over, so that they still look outwards.
-pub fn transform(p: &Package, model: &Model, m: &Matrix, which: &Which) -> Res<Changed> {
-    let mesh = p.mesh(model)?;
+/// The changes that move vertices by a matrix, and whether it mirrors them.
+pub fn moved(mesh: &[Chunk], m: &Matrix, which: &Which) -> Res<(Changes, bool)> {
     let back = inverse(m).ok_or("The change flattens what it moves.")?;
     // A normal is moved by the inverse the other way round.
     let normal =
         |n: Vec3| unit([0, 1, 2].map(|k| dot(n, [back[k * 4], back[k * 4 + 1], back[k * 4 + 2]])));
     let axes = [0, 4, 8].map(|k| [m[k], m[k + 1], m[k + 2]]);
     let mirrored = dot(cross(axes[0], axes[1]), axes[2]) < 0.;
+    let of = |(c, vertices): (&Chunk, Vec<usize>)| {
+        let all = vertices.into_iter().map(|v| Change {
+            index: v,
+            position: Some(apply(m, c.positions[v])),
+            normal: Some(normal(c.normals[v])),
+            ..Change::default()
+        });
+        (c.offset, all.collect())
+    };
+    Ok((which.of(mesh)?.into_iter().map(of).collect(), mirrored))
+}
+
+pub fn transform(p: &Package, model: &Model, m: &Matrix, which: &Which) -> Res<Changed> {
+    let mesh = p.mesh(model)?;
+    let (changes, mirrored) = moved(&mesh, m, which)?;
     let mut data = Data::new(p, model)?;
-    for (c, vertices) in which.of(&mesh)? {
-        let changes: Vec<Change> = vertices
-            .iter()
-            .map(|v| Change {
-                index: *v,
-                position: Some(apply(m, c.positions[*v])),
-                normal: Some(normal(c.normals[*v])),
-                ..Change::default()
-            })
-            .collect();
-        data.change(c, &changes)?;
-        if mirrored && vertices.len() == c.positions.len() {
+    for (offset, changes) in &changes {
+        let mut all = mesh.iter();
+        let c = all
+            .find(|c| c.offset == *offset)
+            .ok_or("There is no such batch.")?;
+        data.change(c, changes)?;
+        if mirrored && changes.len() == c.positions.len() {
             turn_over(&mut data, c);
         }
     }
@@ -276,11 +286,16 @@ pub struct Tint<'a> {
 }
 
 pub fn tint(p: &Package, model: &Model, t: &Tint) -> Res<Changed> {
+    set(p, model, &tinted(&p.mesh(model)?, t)?)
+}
+
+/// The changes that tint the colours of a mesh.
+pub fn tinted(mesh: &[Chunk], t: &Tint) -> Res<Changes> {
     let is = |want: Option<&str>, has: Option<&str>| {
         want.is_none_or(|w| has.is_some_and(|h| h.eq_ignore_ascii_case(w)))
     };
     let mut changes = Changes::new();
-    for c in p.mesh(model)? {
+    for c in mesh {
         let Some(colors) = &c.colors else { continue };
         if !is(t.visual, Some(&c.visual)) || !is(t.texture, c.texture.as_deref()) {
             continue;
@@ -299,9 +314,9 @@ pub fn tint(p: &Package, model: &Model, t: &Tint) -> Res<Changed> {
         changes.insert(c.offset, list.collect());
     }
     if changes.is_empty() {
-        return Err(format!("{} has no colours there to change.", model.name));
+        return Err("The model has no colours there to change.".into());
     }
-    set(p, model, &changes)
+    Ok(changes)
 }
 
 /// The sections drawn with one texture, drawn with another. The name has to fit where the old one is.

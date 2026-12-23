@@ -173,6 +173,18 @@ impl Session {
         Ok(())
     }
 
+    /// Looks at the map at another hour.
+    pub fn set_hour(&mut self, hour: u32) -> Res<()> {
+        if hour > 23 {
+            return Err("An hour is a number from 0 to 23.".into());
+        }
+        let g = self.package.guest.as_ref();
+        let g = g.ok_or("The maps of this game are the same at every hour.")?;
+        self.package.guest = Some(g.at_hour(hour)?);
+        self.revision += 1;
+        Ok(())
+    }
+
     pub fn redo(&mut self) -> Res<String> {
         let step = self.redo.pop().ok_or("There is nothing to redo.")?;
         self.undo.push(Self::swap(&mut self.package, &step)?);
@@ -362,6 +374,7 @@ impl Session {
             "session": id,
             "map": guest.and_then(|g| g.place()),
             "maps": maps,
+            "hour": guest.and_then(|g| g.hour()),
             "path": self.path(),
             "isZdb": self.package.is_zdb,
             "mapNamespace": self.package.namespace,
@@ -503,13 +516,19 @@ impl Session {
                 .or_else(|| p.resolve(name)),
         }
         .ok_or_else(|| format!("The package has no model {name}."))?;
+        // Where textures are looked for by the model, one of the name elsewhere is not the model's.
+        let guest = p.guest.as_ref();
+        let has = |t: &str| match guest.filter(|g| g.by_namespace()) {
+            Some(g) => g.texture(t, Some(&model.namespace)).is_ok(),
+            None => p.has_texture(t),
+        };
         let chunks: Vec<Value> = p
             .mesh(model)?
             .into_iter()
             .map(|c| {
                 json!({
                     "visual": c.visual, "node": c.node, "texture": c.texture,
-                    "hasTexture": c.texture.as_deref().map(|t| p.has_texture(t)),
+                    "hasTexture": c.texture.as_deref().map(has),
                     "vertices": c.positions.len(), "triangles": c.triangles.len(),
                     "hasColors": c.colors.is_some(), "blend": c.blend,
                 })
@@ -522,12 +541,33 @@ impl Session {
             "archive": model.archive, "name": model.name, "kind": model.kind.name(),
             "size": model.size, "definition": definition, "chunks": chunks,
             "skeleton": people::skeleton_json(p, model),
+            "parts": guest.and_then(|g| g.parts(model)),
         }))
     }
 
-    pub fn list_textures(&self) -> Value {
-        self.package
-            .texture_list()
+    /// Every texture. `args`: model, those it can have where every model has its own; query, a part of the name.
+    pub fn list_textures(&self, args: &Value) -> Res<Value> {
+        const MOST: usize = 5000;
+        let query = args["query"].as_str().unwrap_or_default().to_lowercase();
+        let mut all = match args["model"].as_str() {
+            Some(name) => {
+                let own = |a: &str| self.package.model(a, name);
+                let m = args["archive"]
+                    .as_str()
+                    .map_or_else(|| self.package.resolve(name), own);
+                let m = m.ok_or_else(|| format!("The package has no model {name}."))?;
+                self.package.textures_for(Some(m))
+            }
+            None => self.package.texture_list(),
+        };
+        all.retain(|t| t.name.to_lowercase().contains(&query));
+        if all.len() > MOST {
+            return Err(format!(
+                "There are {} textures. Ask with \"model\", or with \"query\", a part of their names.",
+                all.len()
+            ));
+        }
+        Ok(all
             .into_iter()
             .map(|t| match t.header {
                 Ok(h) => json!({
@@ -536,7 +576,7 @@ impl Session {
                 }),
                 Err(e) => json!({ "name": t.name, "archive": t.archive, "problem": e }),
             })
-            .collect()
+            .collect())
     }
 
     /// Checks the map before it is saved or tried in the game.
@@ -928,7 +968,7 @@ mod tests {
             true
         );
         assert_eq!(list_palettes(&s.package)[0]["textures"][0], "wood.tif");
-        assert_eq!(s.list_textures()[0]["palette"], 7);
+        assert_eq!(s.list_textures(&json!({})).unwrap()[0]["palette"], 7);
         assert_eq!(s.map_points().unwrap()["points"][0]["name"], "Alpha1");
     }
 

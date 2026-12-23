@@ -256,6 +256,13 @@ impl Map {
         Ok(())
     }
 
+    /// Looks at the map at another hour.
+    pub fn set_hour(&mut self, hour: u32, cx: &mut Context<Self>) -> Result<(), String> {
+        self.session.set_hour(hour)?;
+        self.changed(cx);
+        Ok(())
+    }
+
     pub fn save(
         &mut self,
         to: Option<&Path>,

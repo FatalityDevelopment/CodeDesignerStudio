@@ -56,6 +56,9 @@ pub struct Forms {
     light: f32,
     levels: usize,
     round: f32,
+    /// The frame and the material that are changed.
+    frame: usize,
+    material: usize,
 }
 
 impl Default for Forms {
@@ -72,6 +75,8 @@ impl Default for Forms {
             light: 0.5,
             levels: 1,
             round: 0.75,
+            frame: 0,
+            material: 0,
         }
     }
 }
@@ -722,11 +727,10 @@ impl ModelPage {
             return Vec::new();
         };
         // Several files can have one of the same name.
-        let all: BTreeMap<String, String> = map
-            .read(cx)
-            .session
-            .package
-            .texture_list()
+        let p = &map.read(cx).session.package;
+        let of = self.open.as_ref().and_then(|o| o.1.read(cx).model.clone());
+        let all: BTreeMap<String, String> = p
+            .textures_for(of.as_ref().and_then(|n| n.find(p)))
             .into_iter()
             .map(|t| {
                 let size = t.header.map(|h| format!("{} × {}", h.width, h.height));
@@ -1106,6 +1110,151 @@ impl ModelPage {
 
     // ── The model ────────────────────────────────────────────────────────────
 
+    /// The frames and materials of a model of a game that has them; nothing for the others.
+    fn parts_panel(
+        &mut self,
+        map: &Entity<Map>,
+        view: &Entity<ModelView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(model) = view.read(cx).model.clone() else {
+            return Vec::new();
+        };
+        let session = &map.read(cx).session;
+        let revision = session.revision;
+        if !self
+            .parts
+            .as_ref()
+            .is_some_and(|p| p.0 == revision && p.1 == model)
+        {
+            let p = &session.package;
+            let own = p
+                .guest
+                .as_ref()
+                .zip(model.find(p))
+                .and_then(|(g, m)| g.parts(m));
+            self.parts = Some((revision, model, own.unwrap_or_default()));
+        }
+        let parts = self.parts.as_ref().map(|p| p.2.clone()).unwrap_or_default();
+        let list = |key: &str| parts[key].as_array().cloned().unwrap_or_default();
+        let (frames, materials) = (list("frames"), list("materials"));
+        let weak = cx.entity().downgrade();
+        let pick = |of: fn(&mut Forms) -> &mut usize| {
+            let weak = weak.clone();
+            move |i: usize, _: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |this, cx| {
+                    *of(&mut this.forms) = i;
+                    cx.notify();
+                });
+            }
+        };
+        let edit = |op: Value| {
+            let view = view.clone();
+            move |more: Value, cx: &mut App| {
+                let mut op = op.clone();
+                if let (Some(op), Value::Object(more)) = (op.as_object_mut(), more) {
+                    op.extend(more);
+                }
+                view.update(cx, |v, cx| {
+                    v.edit(op, cx);
+                });
+            }
+        };
+        let mut out = Vec::new();
+        let at = self.forms.frame.min(frames.len().saturating_sub(1));
+        if let Some(frame) = frames.get(at) {
+            let names = frames.iter().map(|f| {
+                let name = f["name"].as_str().filter(|n| !n.is_empty());
+                name.map_or_else(|| format!("Frame {}", f["index"]), str::to_owned)
+                    .into()
+            });
+            let place: [f32; 3] =
+                serde_json::from_value(frame["position"].clone()).unwrap_or_default();
+            let set = Rc::new(edit(json!({ "op": "moveFrame", "frame": frame["index"] })));
+            let fields = [0, 1, 2].map(|k| {
+                let set = set.clone();
+                let key = format!("frame/{at}/{k}");
+                self.fields
+                    .number(key, place[k], window, cx, move |v, _, cx| {
+                        let mut to = place;
+                        to[k] = v;
+                        set(json!({ "position": to }), cx);
+                    })
+            });
+            let names = names.collect();
+            out.push(
+                section("Frames")
+                    .child(page::muted(
+                        "Where parts hang from their parents, in the game's space: Z is up.",
+                    ))
+                    .child(choice(
+                        "model-frame",
+                        names,
+                        Some(at),
+                        pick(|f| &mut f.frame),
+                    ))
+                    .child(labeled("X, Y, Z", row(fields)))
+                    .into_any_element(),
+            );
+        }
+        let at = self.forms.material.min(materials.len().saturating_sub(1));
+        if let Some(one) = materials.get(at) {
+            let names = materials.iter().map(|m| {
+                let texture = m["texture"].as_str().unwrap_or("no texture");
+                format!("{}.{} {texture}", m["geometry"], m["index"]).into()
+            });
+            let names = names.collect();
+            let [r, g, b, a]: [u8; 4] =
+                serde_json::from_value(one["color"].clone()).unwrap_or([255; 4]);
+            let set = Rc::new(edit(json!({
+                "op": "setMaterial", "geometry": one["geometry"], "material": one["index"],
+            })));
+            let (set_color, set_alpha) = (set.clone(), set.clone());
+            let key = format!("material/{at}");
+            let shade =
+                self.fields
+                    .text(key.clone(), &hex([r, g, b]), window, cx, move |t, _, cx| {
+                        if let Some([r, g, b]) = color(t) {
+                            set_color(json!({ "color": [r, g, b, a] }), cx);
+                        }
+                    });
+            let alpha =
+                self.fields
+                    .number(key + "/a", f32::from(a), window, cx, move |v, _, cx| {
+                        set_alpha(json!({ "color": [r, g, b, v.clamp(0., 255.) as u8] }), cx);
+                    });
+            let choices: Vec<String> = parts["textures"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| Some(t["name"].as_str()?.to_owned()))
+                .collect();
+            let now = one["texture"].as_str();
+            let on = choices
+                .iter()
+                .position(|c| now.is_some_and(|n| n.eq_ignore_ascii_case(c)));
+            let mut all = section("Materials")
+                .child(choice(
+                    "model-material",
+                    names,
+                    Some(at),
+                    pick(|f| &mut f.material),
+                ))
+                .child(labeled("Colour", shade))
+                .child(labeled("Opacity", alpha));
+            if now.is_some() && !choices.is_empty() {
+                let shown = choices.iter().map(|c| c.clone().into()).collect();
+                let texture = choice("material-texture", shown, on, move |i, _, cx| {
+                    set(json!({ "texture": choices[i] }), cx);
+                });
+                all = all.child(labeled("Texture", texture));
+            }
+            out.push(all.into_any_element());
+        }
+        out
+    }
+
     fn model_panel(
         &mut self,
         map: &Entity<Map>,
@@ -1172,6 +1321,8 @@ impl ModelPage {
                 },
             ),
         ]));
+
+        out.extend(self.parts_panel(map, view, window, cx));
 
         let mut add = section("Add a shape").child(page::muted(
             "It is drawn with the selection's texture, as part of the same drawing.",

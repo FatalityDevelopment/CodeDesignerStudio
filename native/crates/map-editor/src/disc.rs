@@ -8,12 +8,12 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use crate::{
     Res,
     bytes::{slice, u32},
+    store::Content,
 };
 
 pub const SECTOR: u64 = 2048;
@@ -216,7 +216,7 @@ fn both(v: u32) -> [u8; 8] {
 }
 
 /// Writes `to`, a copy of the disc `from` with other bytes in some of its files. A copy that fails is not kept.
-pub fn patch(from: &Path, to: &Path, changes: &[(String, Arc<[u8]>)]) -> Res<Patched> {
+pub fn patch(from: &Path, to: &Path, changes: &[(String, Content)]) -> Res<Patched> {
     let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -232,7 +232,7 @@ pub fn patch(from: &Path, to: &Path, changes: &[(String, Arc<[u8]>)]) -> Res<Pat
         let e = disc
             .find(path)
             .ok_or_else(|| format!("{path} is not on {}.", from.display()))?;
-        if data.len() as u64 > u32::MAX as u64 {
+        if data.size() > u32::MAX as u64 {
             return Err(format!("{path} is too large for a disc."));
         }
         plan.push((e, data));
@@ -247,30 +247,42 @@ pub fn patch(from: &Path, to: &Path, changes: &[(String, Arc<[u8]>)]) -> Res<Pat
     let write = || -> std::io::Result<_> {
         std::fs::copy(from, &part)?;
         let mut f = File::options().read(true).write(true).open(&part)?;
-        let mut put = |at: u64, d: &[u8]| -> std::io::Result<()> {
+        let put = |f: &mut File, at: u64, d: &[u8]| -> std::io::Result<()> {
             f.seek(SeekFrom::Start(at))?;
             f.write_all(d)
         };
         let mut end = round(std::fs::metadata(&part)?.len());
         let mut files = Vec::new();
         for (e, data) in &plan {
-            let (room, len) = (round(e.size as u64), data.len() as u64);
+            let (room, len) = (round(e.size as u64), data.size());
             let moved = len > room;
             let at = if moved { end } else { e.sector as u64 * SECTOR };
-            put(at, data)?;
+            let own = |c: &Content| match c {
+                Content::Patched { from: file, .. } => {
+                    let there = crate::store::split(file);
+                    there.is_some_and(|(image, inside)| inside == e.path && same(&image, from))
+                }
+                Content::Whole(_) => false,
+            };
+            // The copy of the disc has the rest of the file already.
+            if !moved && own(data) {
+                data.write_parts(&mut f, at)?;
+            } else {
+                data.write_to(&mut f, at)?;
+            }
             // Nothing of the old file stays behind the new one.
             let rest = if moved { round(len) } else { room } - len;
-            put(at + len, &vec![0; rest as usize])?;
+            put(&mut f, at + len, &vec![0; rest as usize])?;
             if moved {
                 end = at + round(len);
             }
             for r in &e.records {
-                put(r + 2, &both((at / SECTOR) as u32))?;
-                put(r + 10, &both(len as u32))?;
+                put(&mut f, r + 2, &both((at / SECTOR) as u32))?;
+                put(&mut f, r + 10, &both(len as u32))?;
             }
             files.push((e.path.clone(), moved));
         }
-        put(16 * SECTOR + 80, &both((end / SECTOR) as u32))?;
+        put(&mut f, 16 * SECTOR + 80, &both((end / SECTOR) as u32))?;
         f.set_len(end)?;
         f.sync_all()?;
         let udf = (16..32).any(|s| {
@@ -425,6 +437,9 @@ mod tests {
         let new = Disc::open(&to).unwrap();
         for (path, data) in &changes {
             let e = new.find(path).unwrap();
+            let Content::Whole(data) = data else {
+                panic!("{path} is whole")
+            };
             assert_eq!(new.read_part(e, 0, 1 << 20).unwrap(), **data);
             assert_eq!(e.records.len(), 2);
         }

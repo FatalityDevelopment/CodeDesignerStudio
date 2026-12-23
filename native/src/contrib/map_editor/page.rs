@@ -853,6 +853,30 @@ impl MapPage {
                     Box::new(move |v, _| v.light = to),
                 ));
             }
+            let hour = v
+                .map
+                .read(cx)
+                .session
+                .package
+                .guest
+                .as_ref()
+                .and_then(|g| g.hour());
+            if let Some(now) = hour {
+                let map = v.map.clone();
+                menu = menu.separator();
+                menu = menu.submenu("Time of Day", window, cx, move |mut menu, _, _| {
+                    for hour in 0..24 {
+                        let map = map.clone();
+                        let item = PopupMenuItem::new(format!("{hour}:00")).checked(hour == now);
+                        menu = menu.item(item.on_click(move |_, _, cx| {
+                            if let Err(e) = map.update(cx, |m, cx| m.set_hour(hour, cx)) {
+                                notifications::error(cx, e, CHANNEL);
+                            }
+                        }));
+                    }
+                    menu.scrollable(true)
+                });
+            }
             menu = menu.separator();
             menu = menu.submenu("Lock", window, cx, {
                 let view = view.clone();

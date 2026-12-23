@@ -16,6 +16,7 @@ use crate::{
         socom2::{Options, Templates},
     },
     matrix::{Matrix, Vec3, inverse},
+    store::Content,
     zipper::{
         character::Skeleton,
         edits::Changed,
@@ -52,7 +53,7 @@ pub struct Written {
     pub source: PathBuf,
     /// Its place among the others when several are written to a folder.
     pub place: String,
-    pub data: Vec<u8>,
+    pub data: Content,
 }
 
 /// A path or a region of a map, to look at.
@@ -84,6 +85,10 @@ pub trait Guest: Send + Sync {
     fn skeleton(&self, _model: &Model) -> Option<Skeleton> {
         None
     }
+    /// What of a model edits can name besides its vertices, as frames and materials.
+    fn parts(&self, _model: &Model) -> Option<Value> {
+        None
+    }
     /// A number that is another one when what a model draws has changed.
     fn stamp(&self, _model: (&str, usize)) -> usize {
         0
@@ -94,6 +99,10 @@ pub trait Guest: Send + Sync {
         false
     }
     fn textures(&self) -> Vec<Listed>;
+    /// Those a model can have by their names alone, where all of them are too many for a list; none when they are not.
+    fn textures_of(&self, _model: Option<&Model>) -> Option<Vec<Listed>> {
+        None
+    }
     fn texture(&self, name: &str, prefer: Option<&str>) -> Res<Texture>;
     fn has_texture(&self, name: &str) -> bool {
         self.textures()
@@ -117,12 +126,33 @@ pub trait Guest: Send + Sync {
         json!({ "hasReader": false })
     }
     /// The clips its characters move by.
-    fn clips(&self) -> Vec<(String, Clip)> {
-        Vec::new()
+    fn clips(&self) -> Arc<Vec<(String, Clip)>> {
+        Arc::default()
     }
     /// Its weapons by the names people know, and their models.
     fn weapons(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// The room the part of the map takes that is looked at first, when that is not all of its world.
+    fn room(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+
+    /// How a weapon is turned to be in a hand, when it is not as its mesh is.
+    fn held(&self) -> Option<Matrix> {
+        None
+    }
+
+    /// The hour the map is seen at, when things in it are not always there.
+    fn hour(&self) -> Option<u32> {
+        None
+    }
+    fn at_hour(&self, _hour: u32) -> Res<Arc<dyn Guest>> {
+        Err(format!(
+            "The maps of {} are the same at every hour.",
+            self.game()
+        ))
     }
 
     /// The maps it holds, when one is chosen from several.
@@ -163,6 +193,20 @@ pub fn instance_of<'a>(all: &'a [Instance], op: &Value) -> Res<(usize, &'a Insta
     let is = |i: &Instance| i.name == name || i.path == name;
     let found = all.iter().position(is).map(|i| (i, &all[i]));
     found.ok_or_else(|| format!("The map has no thing named {name}."))
+}
+
+/// Whether a placement only moves and turns.
+pub fn is_rigid(m: &Matrix) -> bool {
+    let long = |k: usize| (m[k].powi(2) + m[k + 1].powi(2) + m[k + 2].powi(2)).sqrt();
+    let dot = |a: usize, b: usize| (0..3).map(|k| m[a + k] * m[b + k]).sum::<f32>();
+    let even = [0, 4, 8].into_iter().all(|k| (long(k) - 1.).abs() < 0.01);
+    let square = [(0, 4), (4, 8), (0, 8)]
+        .into_iter()
+        .all(|(a, b)| dot(a, b).abs() < 0.01);
+    let mirrored = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9])
+        + m[8] * (m[1] * m[6] - m[2] * m[5])
+        < 0.;
+    even && square && !mirrored
 }
 
 /// A placement that can be stored: finite, and with an inverse.

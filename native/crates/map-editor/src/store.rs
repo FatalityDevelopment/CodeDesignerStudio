@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     fs::File,
-    io::{Error, ErrorKind, Read, Result, Seek, SeekFrom},
+    io::{Error, ErrorKind, Read, Result, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::SystemTime,
@@ -111,6 +111,71 @@ pub fn read_part(path: &Path, at: u64, len: usize) -> Result<Vec<u8>> {
 
 pub fn read(path: &Path) -> Result<Vec<u8>> {
     read_part(path, 0, usize::MAX)
+}
+
+/// What a file gets: all of its bytes, or another file's with some of them changed. An archive can be too large to
+/// have in memory.
+#[derive(Clone, Debug)]
+pub enum Content {
+    Whole(Arc<[u8]>),
+    Patched {
+        from: PathBuf,
+        /// How long it is then, which is not less than it was.
+        len: u64,
+        parts: Vec<(u64, Vec<u8>)>,
+    },
+}
+
+impl From<Vec<u8>> for Content {
+    fn from(d: Vec<u8>) -> Self {
+        Self::Whole(d.into())
+    }
+}
+
+impl Content {
+    pub fn size(&self) -> u64 {
+        match self {
+            Self::Whole(d) => d.len() as u64,
+            Self::Patched { len, .. } => *len,
+        }
+    }
+
+    /// Writes it at a place of a file.
+    pub fn write_to(&self, f: &mut File, at: u64) -> Result<()> {
+        const STEP: usize = 4 << 20;
+        match self {
+            Self::Whole(d) => {
+                f.seek(SeekFrom::Start(at))?;
+                f.write_all(d)
+            }
+            Self::Patched { from, len, .. } => {
+                f.seek(SeekFrom::Start(at))?;
+                let mut done = 0;
+                loop {
+                    let d = read_part(from, done, STEP)?;
+                    if d.is_empty() {
+                        break;
+                    }
+                    f.write_all(&d)?;
+                    done += d.len() as u64;
+                }
+                // What it grows by has no old bytes under it.
+                std::io::copy(&mut std::io::repeat(0).take(len.saturating_sub(done)), f)?;
+                self.write_parts(f, at)
+            }
+        }
+    }
+
+    /// Writes only what changes of a file that is at a place already.
+    pub fn write_parts(&self, f: &mut File, at: u64) -> Result<()> {
+        match self {
+            Self::Whole(_) => self.write_to(f, at),
+            Self::Patched { parts, .. } => parts.iter().try_for_each(|(k, d)| {
+                f.seek(SeekFrom::Start(at + k))?;
+                f.write_all(d)
+            }),
+        }
+    }
 }
 
 /// What is in a folder or a disc image: folders first, then by name.

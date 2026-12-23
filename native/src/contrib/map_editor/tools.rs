@@ -35,9 +35,12 @@ use crate::{
 
 const INSTRUCTIONS: &str = "The Map Editor of Code Designer Studio: SOCOM II maps (a .ZDB, or a folder with its files), and those of other \
 games: SOCOM (a folder of the disc's), SOCOM 3 and Combined Assault (RUN/<hash>.ZAR, or RUN/<LOCATION>), Fireteam Bravo 1 and 2 (a map's folder), \
-Fireteam Bravo 3 (the disc, or a level's .SSG), Star Wars: Battlefront (the disc, or a .LVL). \
+Fireteam Bravo 3 (the disc, or a level's .SSG), Star Wars: Battlefront (the disc, or a .LVL), Grand Theft Auto: San Andreas (the disc, an .IMG, or a .DFF). \
 Those hold several missions or maps, which assets_choose_map goes between, and take fewer edits: moveInstance {placedIndex, position?, yaw?, scale?, \
-matrix?}, movePoint, setPoint {name, newName?, position?} and mapTable. \
+matrix?}, movePoint, setPoint {name, newName?, position?} and mapTable. San Andreas takes moveInstance {placedIndex, ..., followLod?: false \
+to leave what stands for it far away}, duplicateInstance, placeInstance {model, position, yaw?}, deleteInstance, and for models setVertices, \
+transformVertices, tintVertexColors, retexture, moveFrame {model, frame, position} (in the game's space, Z up) and setMaterial {model, geometry, \
+material, color?: [r, g, b, a], texture?}, by the parts assets_describe_model has. \
 Start with assets_sessions for what the user has open, or assets_open a path. assets_map_scene lists what the map places \
 with the geoIndex or clutterIndex (placedIndex in maps of other games) edits take; deleting, copying or placing shifts the indices after it, so read them again \
 afterwards. Make changes with assets_edit (several at once with op batch, one undo step); they show in the user's window at \
@@ -232,17 +235,28 @@ fn tools() -> Vec<AiTool> {
         AiTool::sync(
             "assets_choose_map",
             Risk::Write,
-            "Goes to another map or mission of a package that holds several, for the user to see too. assets_status lists them as maps. \
-             Edits stay.",
+            "Goes to another map or mission of a package that holds several, or part of San Andreas' map, for the user to see too. \
+             assets_status lists them as maps. Edits stay.",
             object(
-                json!({ "session": string("The map's session."), "map": string("Its name, as assets_status has it.") }),
-                &["map"],
+                json!({
+                    "session": string("The map's session."), "map": string("Its name, as assets_status has it."),
+                    "hour": number("The hour to look at it, from 0 to 23, in San Andreas: some things are only there by night."),
+                }),
+                &[],
             ),
             |args, cx| {
                 let map = map(args, cx)?;
-                let id = need(args, "map")?;
+                let (id, hour) = (arg(args, "map"), args["hour"].as_u64());
+                if id.is_none() && hour.is_none() {
+                    return Err("Give \"map\", \"hour\" or both.".into());
+                }
                 map.update(cx, |m, cx| {
-                    m.go(&id, cx)?;
+                    if let Some(id) = id {
+                        m.go(&id, cx)?;
+                    }
+                    if let Some(hour) = hour {
+                        m.set_hour(hour as u32, cx)?;
+                    }
                     Ok(text(m.session.status(&m.id)))
                 })
             },
@@ -297,10 +311,15 @@ fn tools() -> Vec<AiTool> {
         ),
         reads(
             "assets_list_textures",
-            "Every texture: name, file, size, bits a pixel, palette.",
-            json!({}),
+            "The textures: name, file, size, bits a pixel, palette. San Andreas has too many for one answer: ask for those of a model, \
+             or by a part of their names.",
+            json!({
+                "model": string("Only those this model can be drawn with, in San Andreas."),
+                "archive": string("The model's file, when several have one of the name."),
+                "query": string("Only those with this in their names."),
+            }),
             &[],
-            |m, _| Ok(m.session.list_textures()),
+            |m, args| m.session.list_textures(args),
         ),
         reads(
             "assets_list_palettes",
