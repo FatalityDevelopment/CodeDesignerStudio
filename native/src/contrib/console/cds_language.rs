@@ -187,23 +187,59 @@ pub fn code_token(name: &str, text: &str, console: &str) -> Token {
         "string" => Token::String,
         "number" => Token::Number,
         "type" => Token::Label,
+        // MIPS's product registers, which the Disassembly shows as registers.
+        "keyword" if matches!(text.to_ascii_lowercase().as_str(), "hi" | "lo") => {
+            Token::Register(Role::Special)
+        }
         "keyword" => Token::Keyword,
         "function" if code_colors::is_branch(text, console) => Token::Branch,
         "function" => Token::Mnemonic,
-        "variable" => Token::Register(code_colors::register_role(text).unwrap_or(Role::Special)),
+        // Words listed with the registers that are none (x86's `dword ptr`) are plain, as in the Disassembly.
+        "variable" => code_colors::register_role(text).map_or(Token::Text, Token::Register),
         _ => Token::Text,
     }
 }
 
-/// A script's tokens in the shared code colours' terms, so it is coloured as the Disassembly colours code.
+/// A script's tokens in the shared code colours' terms, so it is coloured as the Disassembly colours code: what the
+/// script's own words leave out (other registers, commas and brackets, a number's sign, plain names) as it does.
 pub fn code_tokens(text: &str, dialect: &Dialect) -> Vec<(Range<usize>, Token)> {
-    tokens(text, dialect)
-        .into_iter()
-        .map(|(r, name)| {
-            let token = code_token(name, &text[r.clone()], dialect.console);
-            (r, token)
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (mut r, name) in tokens(text, dialect) {
+        let token = code_token(name, &text[r.clone()], dialect.console);
+        // `-16` is one number.
+        if token == Token::Number && text[at..r.start].ends_with('-') {
+            r.start -= 1;
+        }
+        between(text, at..r.start, &mut out);
+        at = r.end;
+        out.push((r, token));
+    }
+    between(text, at..text.len(), &mut out);
+    out
+}
+
+/// The tokens of a stretch the script's words leave out.
+fn between(text: &str, range: Range<usize>, out: &mut Vec<(Range<usize>, Token)>) {
+    let part = &text[range.clone()];
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    let mut chars = part.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let mut end = i + c.len_utf8();
+        let token = if word(c) {
+            while let Some((k, _)) = chars.next_if(|(_, c)| word(*c)) {
+                end = k + 1;
+            }
+            code_colors::register_role(&part[i..end]).map_or(Token::Text, Token::Register)
+        } else if ",()[]+".contains(c) {
+            Token::Punctuation
+        } else if c.is_whitespace() {
+            continue;
+        } else {
+            Token::Text
+        };
+        out.push((range.start + i..range.start + end, token));
+    }
 }
 
 /// The tokens of a fenced code block (a chat reply's), when its language is Code Designer's: `cds`, a console's
@@ -212,13 +248,41 @@ pub fn code_tokens(text: &str, dialect: &Dialect) -> Vec<(Range<usize>, Token)> 
 /// language.
 pub fn fence_tokens(lang: &str, code: &str) -> Option<Vec<(Range<usize>, Token)>> {
     let console = match lang.to_ascii_lowercase().as_str() {
-        "cds" | "codedesigner" | "code-designer" | "asm" | "assembly" => script_console(code, None),
+        "cds" | "codedesigner" | "code-designer" | "asm" | "assembly" => assembly_console(code),
         "mips" | "mipsasm" | "mips-asm" | "ee" | "r5900" | "iop" | "r3000" | "ps2" => "ps2",
         "arm" | "armasm" | "arm-asm" | "arm9" | "arm7" | "thumb" | "nds" => "nds",
         "x86" | "x86asm" | "x86-asm" | "i386" | "nasm" | "masm" | "xbox" => "xbox",
         _ => return None,
     };
     Some(code_tokens(code, &dialect(console).unwrap_or(PS2)))
+}
+
+/// The console whose assembly a text is in: what its lines say (`script_console`), else the DS's when it names ARM's
+/// numbered registers, which a listing shows without a word for the CPU.
+fn assembly_console(code: &str) -> &'static str {
+    let console = script_console(code, None);
+    let arm = |w: &str| {
+        w.strip_prefix('r')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| n <= 15)
+    };
+    if console == "ps2"
+        && code
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '$')
+            .any(arm)
+    {
+        return "nds";
+    }
+    console
+}
+
+/// The fence name of a text's assembly (`mips`, `arm`, `x86`), for `fence_tokens` a line at a time.
+pub fn assembly_of(code: &str) -> &'static str {
+    match assembly_console(code) {
+        "nds" => "arm",
+        "xbox" => "x86",
+        _ => "mips",
+    }
 }
 
 /// The highlighter the editor asks for styles: the text tokenised again on each change (scripts are short).
@@ -821,6 +885,39 @@ mod tests {
         let x86 = fence_tokens("asm", "mov eax, dword ptr [ecx]").unwrap();
         assert_eq!(at(&x86, 4), Some(Token::Register(Role::Return)));
         assert!(fence_tokens("rust", "fn main() {}").is_none());
+        // An ARM listing says so by its registers.
+        assert_eq!(assembly_of("02000100  ldr r0, [r1, #4]"), "arm");
+        assert_eq!(assembly_of("00100000  lw v0, 0(a0)"), "mips");
+        assert_eq!(assembly_of("00010000  mov eax, [ecx]"), "x86");
+    }
+
+    #[test]
+    fn colours_operands_exactly_as_the_disassembly() {
+        let palette = code_colors::current();
+        for (lang, op, operands) in [
+            ("mips", "addiu", "sp, sp, -16"),
+            ("mips", "lw", "v0, $0060(a0)"),
+            ("mips", "lwc1", "f12, 0x20(s1)"),
+            ("mips", "beq", "v0, zero, $00123478"),
+            ("arm", "ldr", "r0, [r1, r2]"),
+            ("arm", "add", "sp, sp, 0x10"),
+            ("x86", "mov", "eax, dword ptr [ecx+0x8]"),
+        ] {
+            let code = format!("{op} {operands}");
+            let tokens = fence_tokens(lang, &code).unwrap();
+            let mut at = op.len() + 1;
+            for (word, colour, _) in super::super::disassembly::operand_tokens(operands) {
+                if !word.trim().is_empty() {
+                    let here = tokens.iter().find(|(r, _)| r.contains(&at));
+                    let ours = here.map(|(_, t)| palette.get(*t));
+                    assert_eq!(ours, Some(colour), "{word} in {code}");
+                }
+                at += word.len();
+            }
+        }
+        // The product registers are registers in a script too.
+        let t = fence_tokens("cds", "mthi hi").unwrap();
+        assert_eq!(t.last().unwrap().1, Token::Register(Role::Special));
     }
 
     #[test]

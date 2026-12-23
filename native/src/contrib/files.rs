@@ -167,7 +167,7 @@ pub fn open_at(
 }
 
 /// Tree-sitter language for a file, by extension (`plaintext` when none fits).
-fn language_for(path: Option<&Path>) -> &'static str {
+pub fn language_for(path: Option<&Path>) -> &'static str {
     let ext = path
         .and_then(|p| p.extension())
         .and_then(|e| e.to_str())

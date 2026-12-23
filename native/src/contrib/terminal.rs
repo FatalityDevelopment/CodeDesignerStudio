@@ -151,6 +151,7 @@ fn start(id: usize, profile: &Profile, cwd: Option<PathBuf>) -> std::io::Result<
         working_directory: cwd,
         drain_on_exit: true,
         env: HashMap::from([("TERM_PROGRAM".to_owned(), "vscode".to_owned())]),
+        #[cfg(windows)]
         escape_args: true,
     };
     let window_size = WindowSize {
