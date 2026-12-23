@@ -5,6 +5,9 @@ edition = "2024"
 description = "Code Designer Studio drawn natively with GPUI: the workbench without a browser window or a Node server"
 publish = false
 
+[workspace]
+members = ["crates/map-editor"]
+
 [[bin]]
 name = "CodeDesignerStudioNative"
 path = "src/main.rs"

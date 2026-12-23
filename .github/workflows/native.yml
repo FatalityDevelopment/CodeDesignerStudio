@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # rustup installs the toolchain rust-toolchain.toml pins.
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       - uses: actions/cache@v4
         with:
           path: |
@@ -45,5 +45,5 @@ jobs:
             ~/.cargo/git/db
             native/target
           key: native-${{ runner.os }}-${{ hashFiles('native/rust-toolchain.toml', 'native/Cargo.lock') }}
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
