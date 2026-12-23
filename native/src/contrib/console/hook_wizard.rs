@@ -9,8 +9,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use futures::StreamExt;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window,
     component::{
         Sizable,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
@@ -29,11 +29,15 @@ use super::{
 };
 use crate::{
     base::{
-        icons::{self, Glyph, icon},
+        icons::{self, icon},
         storage,
     },
     platform::{contributions::EditorInput, output},
-    theme, workbench,
+    theme,
+    workbench::{
+        self,
+        page::{self, muted, problem, section_title, tool},
+    },
 };
 
 pub const HOOK_WIZARD: &str = "console.hookWizard";
@@ -632,43 +636,6 @@ fn site_of(at: u32, instructions: &[pb::Instruction]) -> Result<Site, String> {
     })
 }
 
-pub(super) fn tool(
-    id: &'static str,
-    glyph: Glyph,
-    label: &'static str,
-    enabled: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4.))
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(px(3.))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::toolbar_hover()))
-        })
-        .when(!enabled, |d| d.opacity(0.5))
-        .child(icon(glyph, px(14.)))
-        .child(label)
-}
-
-pub(super) fn heading(text: impl Into<SharedString>) -> gpui_kit::Div {
-    div()
-        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-        .child(text.into())
-}
-
-pub(super) fn note(text: impl Into<SharedString>, colour: Option<u32>) -> gpui_kit::Div {
-    div()
-        .text_size(px(12.))
-        .line_height(gpui_kit::relative(1.4))
-        .text_color(colour.map(rgb).unwrap_or(theme::description_foreground()))
-        .child(text.into())
-}
-
 fn toggle(
     id: &'static str,
     on: bool,
@@ -681,18 +648,7 @@ fn toggle(
         .items_center()
         .gap(px(6.))
         .cursor_pointer()
-        .child(
-            div()
-                .size(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(3.))
-                .border_1()
-                .border_color(theme::input_border())
-                .bg(theme::input_bg())
-                .when(on, |d| d.child(icon(icons::CHECK, px(14.)))),
-        )
+        .child(page::check(on, false))
         .child(label)
         .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
 }
@@ -716,15 +672,12 @@ impl Focusable for HookWizard {
 impl HookWizard {
     fn render_site(&self, cx: &App) -> AnyElement {
         let Some(site) = &self.site else {
-            return note(
-                "Right-click an instruction in Disassembly and choose Hook Here, or type its address.",
-                None,
-            )
+            return muted("Right-click an instruction in Disassembly and choose Hook Here, or type its address.")
             .into_any_element();
         };
         let site = match site {
             Ok(s) => s,
-            Err(e) => return note(e.clone(), Some(ERROR)).into_any_element(),
+            Err(e) => return problem(e.clone()).into_any_element(),
         };
         let line = |address: u32, text: &str, strong: bool| {
             div()
@@ -755,16 +708,14 @@ impl HookWizard {
                         .child(icon(icons::PASS, px(14.)))
                         .child(kind.title()),
                 )
-                .child(note(
-                    match cave {
-                        Some(cave) => hooks::explain(site, kind, cave),
-                        None => hooks::explain(site, kind, 0)
-                            .replace("00000000", "the address you choose"),
-                    },
-                    None,
-                ))
+                .child(muted(match cave {
+                    Some(cave) => hooks::explain(site, kind, cave),
+                    None => {
+                        hooks::explain(site, kind, 0).replace("00000000", "the address you choose")
+                    }
+                }))
             }
-            Err(e) => out.child(note(e, Some(ERROR))),
+            Err(e) => out.child(problem(e)),
         };
         out.into_any_element()
     }
@@ -779,7 +730,7 @@ impl HookWizard {
                 .gap(px(6.))
                 .child(div().w(px(120.)).flex_none().child(Input::new(&self.cave).small()))
                 .child(
-                    tool("hook-find", icons::SEARCH, "Find Free Space", connected && !self.searching)
+                    tool("hook-find", icons::SEARCH, Some("Find Free Space".into()), connected && !self.searching, false)
                         .tooltip(|w, cx| {
                             Tooltip::new("Look for runs of zeros in EE RAM").build(w, cx)
                         })
@@ -790,12 +741,7 @@ impl HookWizard {
                         })),
                 )
                 .child(
-                    tool(
-                        "hook-watch",
-                        icons::EYE,
-                        "Watch It",
-                        connected && has_cave && self.watch != Some(Watch::Watching),
-                    )
+                    tool("hook-watch", icons::EYE, Some("Watch It".into()), connected && has_cave && self.watch != Some(Watch::Watching), false)
                     .tooltip(|w, cx| {
                         Tooltip::new(
                             "Trace the place for 10 seconds while the game plays: nothing else should read or write it",
@@ -810,26 +756,20 @@ impl HookWizard {
                 ),
         );
         if self.searching {
-            out = out.child(note("Reading EE RAM…", None));
+            out = out.child(muted("Reading EE RAM…"));
         }
         if let Some(e) = &self.search_error {
-            out = out.child(note(e.clone(), Some(ERROR)));
+            out = out.child(problem(e.clone()));
         }
         if let Some(w) = &self.watch {
             out = out.child(match w {
-                Watch::Watching => note("Watching for 10 seconds: keep the game playing…", None),
-                Watch::Quiet => note(
-                    "Nothing read or wrote here in 10 seconds of play. Watch again in other parts of the game to be surer.",
-                    Some(GOOD),
-                ),
-                Watch::Used { count, pc, write } => note(
-                    format!(
+                Watch::Watching => muted("Watching for 10 seconds: keep the game playing…"),
+                Watch::Quiet => muted("Nothing read or wrote here in 10 seconds of play. Watch again in other parts of the game to be surer.").text_color(rgb(GOOD)),
+                Watch::Used { count, pc, write } => problem(format!(
                         "The game uses this memory: {count} accesses, the first a {} by the instruction at {pc:08X}. Choose another place.",
                         if *write { "write" } else { "read" }
-                    ),
-                    Some(ERROR),
-                ),
-                Watch::Failed(e) => note(e.clone(), Some(WARN)),
+                    )),
+                Watch::Failed(e) => muted(e.clone()).text_color(rgb(WARN)),
             });
         }
         if !self.runs.is_empty() {
@@ -859,11 +799,7 @@ impl HookWizard {
                             d.bg(theme::list_inactive_selection())
                         })
                         .child(format!("{:08X}", run.address))
-                        .child(
-                            div()
-                                .text_color(theme::description_foreground())
-                                .child(size_text(run.length)),
-                        )
+                        .child(muted(size_text(run.length)))
                         .when(run.address >= STACK_AREA, |d| {
                             d.child(div().text_color(rgb(WARN)).child("near the stack"))
                         })
@@ -874,10 +810,7 @@ impl HookWizard {
             }
             out = out
                 .child(list)
-                .child(note(
-                    "Zeros can still be memory the game fills later (the heap, the stack near the top): Watch It before trusting a place.",
-                    None,
-                ));
+                .child(muted("Zeros can still be memory the game fills later (the heap, the stack near the top): Watch It before trusting a place."));
         }
         out.into_any_element()
     }
@@ -959,45 +892,62 @@ impl HookWizard {
             .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .child(heading("Script"))
+            .child(section_title("Script"))
             .child(div().flex_1())
             .child(
-                tool("hook-copy-script", icons::COPY, "Copy Script", has_script).on_click(
-                    move |_, _, cx| {
-                        if !script_text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(script_text.clone()));
-                            output::log(cx, "Copied the hook's script.");
-                        }
-                    },
-                ),
+                tool(
+                    "hook-copy-script",
+                    icons::COPY,
+                    Some("Copy Script".into()),
+                    has_script,
+                    false,
+                )
+                .on_click(move |_, _, cx| {
+                    if !script_text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(script_text.clone()));
+                        output::log(cx, "Copied the hook's script.");
+                    }
+                }),
             )
             .child(
-                tool("hook-copy-codes", icons::COPY, "Copy Codes", has_codes).on_click(
-                    move |_, _, cx| {
-                        if !codes_text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(codes_text.clone()));
-                            output::log(cx, "Copied the hook's codes.");
-                        }
-                    },
-                ),
+                tool(
+                    "hook-copy-codes",
+                    icons::COPY,
+                    Some("Copy Codes".into()),
+                    has_codes,
+                    false,
+                )
+                .on_click(move |_, _, cx| {
+                    if !codes_text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(codes_text.clone()));
+                        output::log(cx, "Copied the hook's codes.");
+                    }
+                }),
             )
             .child(
-                tool("hook-add", icons::ADD, "Add to Cheats", has_script)
-                    .tooltip(|w, cx| {
-                        Tooltip::new("Add the script to the game's cheat list").build(w, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if has_script {
-                            this.add_to_cheats(window, cx)
-                        }
-                    })),
+                tool(
+                    "hook-add",
+                    icons::ADD,
+                    Some("Add to Cheats".into()),
+                    has_script,
+                    false,
+                )
+                .tooltip(|w, cx| {
+                    Tooltip::new("Add the script to the game's cheat list").build(w, cx)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if has_script {
+                        this.add_to_cheats(window, cx)
+                    }
+                })),
             )
             .child(
                 tool(
                     "hook-apply",
                     icons::PLAY,
-                    "Apply Now",
+                    Some("Apply Now".into()),
                     has_codes && connected,
+                    true,
                 )
                 .tooltip(|w, cx| {
                     Tooltip::new(
@@ -1012,15 +962,21 @@ impl HookWizard {
                 })),
             )
             .child(
-                tool("hook-remove", icons::CLEAR_ALL, "Remove", connected)
-                    .tooltip(|w, cx| {
-                        Tooltip::new("Stop the cheat engine writing the hook").build(w, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if connected {
-                            this.remove(cx)
-                        }
-                    })),
+                tool(
+                    "hook-remove",
+                    icons::CLEAR_ALL,
+                    Some("Remove".into()),
+                    connected,
+                    false,
+                )
+                .tooltip(|w, cx| {
+                    Tooltip::new("Stop the cheat engine writing the hook").build(w, cx)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if connected {
+                        this.remove(cx)
+                    }
+                })),
             );
         // The jump the hook writes is followed in memory by the game's own delay slot, which the script cannot see.
         let jump_line = script.as_deref().map(hooks::jump_line).unwrap_or(0);
@@ -1031,11 +987,9 @@ impl HookWizard {
                 d.error || !(d.line as usize == jump_line && d.message.contains("delay slot"))
             })
             .map(|d| {
-                note(
-                    format!("Line {}: {}", d.line, d.message),
-                    Some(if d.error { ERROR } else { WARN }),
-                )
-                .into_any_element()
+                muted(format!("Line {}: {}", d.line, d.message))
+                    .text_color(rgb(if d.error { ERROR } else { WARN }))
+                    .into_any_element()
             })
             .collect();
         let body = div()
@@ -1076,7 +1030,7 @@ impl HookWizard {
             .child(toolbar)
             .child(status_line)
             .when_some(self.status.clone(), |d, (text, bad)| {
-                d.child(note(text, Some(if bad { ERROR } else { GOOD })))
+                d.child(muted(text).text_color(rgb(if bad { ERROR } else { GOOD })))
             })
             .children(errors)
             .child(body)
@@ -1110,7 +1064,7 @@ impl Render for HookWizard {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(heading("1. Hook at"))
+                    .child(section_title("1. Hook at"))
                     .child(div().w(px(120.)).child(Input::new(&self.at).small()))
                     .child(self.render_site(cx)),
             )
@@ -1119,7 +1073,7 @@ impl Render for HookWizard {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(heading("2. Your code at"))
+                    .child(section_title("2. Your code at"))
                     .child(self.render_cave(cx)),
             )
             .child(
@@ -1127,7 +1081,7 @@ impl Render for HookWizard {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(heading("3. Options"))
+                    .child(section_title("3. Options"))
                     .child(
                         toggle(
                             "hook-save",
@@ -1154,7 +1108,7 @@ impl Render for HookWizard {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(heading("4. Your code"))
+                    .child(section_title("4. Your code"))
                     .child(
                         div()
                             .rounded(px(2.))
@@ -1164,33 +1118,15 @@ impl Render for HookWizard {
                             .font_family("Consolas")
                             .child(Textarea::new(&self.body).appearance(false)),
                     )
-                    .child(note(
-                        "Code Designer Script: instructions, labels (name: and :name), setreg, hexcode… The wizard adds the rest.",
-                        None,
-                    )),
+                    .child(muted("Code Designer Script: instructions, labels (name: and :name), setreg, hexcode… The wizard adds the rest.")),
             );
 
-        let width = self.width.clone();
         div()
             .id("hook-wizard")
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .child(
-                gpui_kit::canvas(
-                    move |b, window, _| {
-                        let w = f32::from(b.size.width);
-                        // Crossing the line between narrow and wide lays the tab out again.
-                        if (w < 900.) != (width.get() < 900.) {
-                            window.refresh();
-                        }
-                        width.set(w);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
+            .child(page::measure(&self.width, 900.))
             .flex()
             .flex_col()
             .gap(px(14.))
@@ -1199,19 +1135,7 @@ impl Render for HookWizard {
             .text_size(px(13.))
             .text_color(theme::foreground())
             .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("Hook Wizard"),
-                    )
-                    .child(div().text_color(theme::description_foreground()).child(
-                        "Makes the game run your code: it jumps to it from an instruction you choose, and comes back.",
-                    )),
+                page::header("Hook Wizard", "Makes the game run your code: it jumps to it from an instruction you choose, and comes back."),
             )
             .child(if narrow {
                 div()

@@ -19,13 +19,21 @@ use std::path::PathBuf;
 
 use super::{
     cheats,
-    hook_wizard::{heading, note, read_ee_ram, tool},
+    hook_wizard::read_ee_ram,
     hooks, label_sets,
     labels::{self, Kind},
     signatures::{self, Match, SignatureSet},
     target,
 };
-use crate::{base::icons, platform::contributions::EditorInput, theme, workbench};
+use crate::{
+    base::icons,
+    platform::contributions::EditorInput,
+    theme,
+    workbench::{
+        self,
+        page::{self, muted, section_title, tool},
+    },
+};
 
 pub const SIGNATURES: &str = "console.functionSignatures";
 const ERROR: u32 = 0xf48771;
@@ -357,9 +365,8 @@ impl Render for SignatureView {
             );
         }
         if self.sets.is_empty() {
-            sets = sets.child(div().p(px(8.)).child(note(
+            sets = sets.child(div().p(px(8.)).child(muted(
                 "No sets yet: make one from a game whose functions are named.",
-                None,
             )));
         }
         let mut table = div().flex().flex_col();
@@ -421,16 +428,9 @@ impl Render for SignatureView {
                     .flex_col()
                     .gap(px(14.))
                     .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(12.))
-                            .child(div().text_size(px(20.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Function Signatures"))
-                            .child(div().text_color(theme::description_foreground()).child(
-                                "Names a game's functions from another game whose functions are named.",
-                            )),
+                        page::header("Function Signatures", "Names a game's functions from another game whose functions are named."),
                     )
-                    .child(heading("Make a set from this game"))
+                    .child(section_title("Make a set from this game"))
                     .child(
                         div()
                             .flex()
@@ -438,7 +438,7 @@ impl Render for SignatureView {
                             .gap(px(8.))
                             .child(div().w(px(220.)).child(Input::new(&self.name).small()))
                             .child(
-                                tool("sig-make", icons::ADD, "Make From Named Functions", idle && named > 0)
+                                tool("sig-make", icons::ADD, Some("Make From Named Functions".into()), idle && named > 0, false)
                                     .tooltip(|w, cx| Tooltip::new("Each named function becomes a signature").build(w, cx))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if idle && named > 0 {
@@ -446,20 +446,20 @@ impl Render for SignatureView {
                                         }
                                     })),
                             )
-                            .child(note(format!("{} named in this game", cheats::plural(named, "function")), None)),
+                            .child(muted(format!("{} named in this game", cheats::plural(named, "function")))),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(heading("Search this game for a set"))
+                            .child(section_title("Search this game for a set"))
                             .child(div().flex_1())
-                            .child(tool("sig-refresh", icons::REFRESH, "Refresh", true).on_click(cx.listener(|this, _, _, cx| {
+                            .child(tool("sig-refresh", icons::REFRESH, Some("Refresh".into()), true, false).on_click(cx.listener(|this, _, _, cx| {
                                 this.sets = read_sets();
                                 cx.notify();
                             })))
-                            .child(tool("sig-folder", icons::FOLDER_OPENED, "Open Folder", true).on_click(|_, _, _| {
+                            .child(tool("sig-folder", icons::FOLDER_OPENED, Some("Open Folder".into()), true, false).on_click(|_, _, _| {
                                 let _ = std::fs::create_dir_all(folder());
                                 let _ = std::process::Command::new("explorer").arg(folder()).spawn();
                             })),
@@ -471,7 +471,7 @@ impl Render for SignatureView {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                tool("sig-search", icons::SEARCH, if self.busy { "Working…" } else { "Search" }, idle && self.chosen.is_some())
+                                tool("sig-search", icons::SEARCH, Some((if self.busy { "Working…" } else { "Search" }).into()), idle && self.chosen.is_some(), true)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if idle {
                                             this.search(cx)
@@ -479,7 +479,7 @@ impl Render for SignatureView {
                                     })),
                             )
                             .child(
-                                tool("sig-label", icons::TAG, "Add Labels", unique && !self.busy)
+                                tool("sig-label", icons::TAG, Some("Add Labels".into()), unique && !self.busy, false)
                                     .tooltip(|w, cx| {
                                         Tooltip::new("Name each function found once, where you have not named it").build(w, cx)
                                     })
@@ -490,8 +490,8 @@ impl Render for SignatureView {
                                     })),
                             ),
                     )
-                    .when(!connected, |d| d.child(note("Start a game to make or search for signatures.", None)))
-                    .when_some(self.message.clone(), |d, (text, bad)| d.child(note(text, Some(if bad { ERROR } else { GOOD }))))
+                    .when(!connected, |d| d.child(muted("Start a game to make or search for signatures.")))
+                    .when_some(self.message.clone(), |d, (text, bad)| d.child(muted(text).text_color(rgb(if bad { ERROR } else { GOOD }))))
                     .when(!self.matches.is_empty(), |d| {
                         d.child(
                             div()
@@ -504,10 +504,7 @@ impl Render for SignatureView {
                                 .child(table),
                         )
                     })
-                    .child(note(
-                        "Jump targets, lui halves and the offsets that go with them, and gp offsets are left out of each signature, so a function still matches where another game linked it elsewhere. Click a match to see it in Disassembly.",
-                        None,
-                    )),
+                    .child(muted("Jump targets, lui halves and the offsets that go with them, and gp offsets are left out of each signature, so a function still matches where another game linked it elsewhere. Click a match to see it in Disassembly.")),
             )
     }
 }

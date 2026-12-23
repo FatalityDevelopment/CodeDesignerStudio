@@ -107,6 +107,29 @@ pub fn register_submenu(
     });
 }
 
+/// What a submenu lists, by group and order: each command and the title it has there.
+pub fn submenu_entries(cx: &App, menu: &str, id: &str) -> Vec<(SharedString, SharedString)> {
+    let Some(registry) = cx.try_global::<Registry>() else {
+        return Vec::new();
+    };
+    let mut entries: Vec<&MenuEntry> = registry
+        .entries
+        .iter()
+        .filter(|e| e.menu == menu && e.submenu == Some(id))
+        .collect();
+    entries.sort_by(|a, b| a.group.cmp(b.group).then(a.order.total_cmp(&b.order)));
+    entries
+        .into_iter()
+        .filter_map(|e| {
+            let title = match &e.title {
+                Some(t) => t.clone(),
+                None => commands::get(cx, &e.command)?.title.clone(),
+            };
+            Some((e.command.clone(), title))
+        })
+        .collect()
+}
+
 /// What a menu lists: a command, or a submenu.
 enum Slot<'a> {
     Entry(&'a MenuEntry),

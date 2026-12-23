@@ -17,6 +17,7 @@ mod cheat_archive;
 mod cheat_archive_model;
 mod cheat_converter;
 mod cheat_formats;
+mod cheat_groups;
 mod cheat_manager;
 mod cheat_porter;
 mod cheats;
@@ -65,6 +66,7 @@ mod structs;
 pub mod target;
 mod test_run;
 mod test_runner;
+mod tools_page;
 pub mod workspace;
 mod workspace_editor;
 
@@ -1064,6 +1066,31 @@ pub fn activate(cx: &mut App) {
                 .in_submenu(EMULATOR_MENU),
         );
     }
+
+    // Every tool on one page, beside the submenu and with the debugging views.
+    menus::register(
+        cx,
+        MenuEntry::new("view", "1_open", 1.5, tools_page::TOOLS).title("Tools"),
+    );
+    contributions::register_editor_type(cx, tools_page::TOOLS, |_, window, cx| {
+        let view = cx.new(|cx| tools_page::ToolsPage::new(window, cx));
+        let mut instance = contributions::EditorInstance::new(view.clone());
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
+    commands::register(
+        cx,
+        Command::new(tools_page::TOOLS, "Tools", |window, cx| {
+            open_editor(tools_page::TOOLS, "Tools", icons::TOOLS, window, cx)
+        })
+        .category("Run"),
+    );
+    menus::register(
+        cx,
+        MenuEntry::new("run", "4_views", 0., tools_page::TOOLS).title("All Tools"),
+    );
 
     register_settings(cx);
     ai_labels::register(cx);
