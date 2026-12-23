@@ -68,7 +68,8 @@ pub fn last(cx: &App) -> Option<String> {
     cx.try_global::<Dialogs>().and_then(|d| d.last.clone())
 }
 
-fn take(cx: &mut App, what: String) -> Option<Answer> {
+/// Told of a dialog about to open; the answer given ahead for it, if any.
+pub fn take(cx: &mut App, what: String) -> Option<Answer> {
     let d = cx.default_global::<Dialogs>();
     let answer = d
         .preset
