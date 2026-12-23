@@ -9,39 +9,106 @@ use std::{
 use crate::{
     Res,
     bytes::{align, put, put_u32, to_latin1},
-    safe_file,
+    disc::{self, Disc, Patched},
+    safe_file, store,
 };
 
 use super::{package::Package, zdb::Archive};
 
+/// The package's archive with the files called `names` as they are now.
+fn archive(p: &Package, names: &[String]) -> Res<Vec<u8>> {
+    // From the file as it is now, so that what is not edited stays as it is.
+    let read = store::read(&p.source)
+        .map_err(|e| format!("{} cannot be read: {e}", p.source.display()))?;
+    let mut archive = Archive::parse(&read)?;
+    for name in names {
+        let f = p.file(name)?;
+        let at = archive
+            .position(&f.path)
+            .ok_or_else(|| format!("{} is no longer in the archive.", f.path))?;
+        archive.replace(at, f.data.clone())?;
+    }
+    Ok(archive.to_bytes())
+}
+
 /// Writes the files called `names`; `to` is another archive, or folder, than the package's own. Returns the paths.
 pub fn write(p: &Package, names: &[String], to: Option<&Path>) -> Res<Vec<PathBuf>> {
+    let to = to.unwrap_or(&p.source);
+    if store::split(to).is_some() {
+        return Err(
+            "A disc image is not written to. Save to a new disc image, which gets everything else from this one."
+                .into(),
+        );
+    }
     if p.is_zdb {
-        // From the file as it is now, so that what is not edited stays as it is.
-        let read = std::fs::read(&p.source)
-            .map_err(|e| format!("{} cannot be read: {e}", p.source.display()))?;
-        let mut archive = Archive::parse(&read)?;
-        for name in names {
-            let f = p.file(name)?;
-            let at = archive
-                .position(&f.path)
-                .ok_or_else(|| format!("{} is no longer in the archive.", f.path))?;
-            archive.replace(at, f.data.clone())?;
-        }
-        let to = to.unwrap_or(&p.source);
-        safe_file::write(to, &archive.to_bytes(), true)?;
+        safe_file::write(to, &archive(p, names)?, true)?;
         return Ok(vec![to.to_owned()]);
     }
-    let dir = to.unwrap_or(&p.source);
     names
         .iter()
         .map(|name| {
             let f = p.file(name)?;
-            let path = dir.join(&f.name);
+            let path = to.join(&f.name);
             safe_file::write(&path, &f.data, true)?;
             Ok(path)
         })
         .collect()
+}
+
+/// Writes `to`, a copy of the disc image `disc` with the files called `names` as they are in the package. `disc` can be
+/// left out for a package that was opened from a disc image.
+pub fn write_disc(p: &Package, names: &[String], disc: Option<&Path>, to: &Path) -> Res<Patched> {
+    let own = store::split(&p.source);
+    let from = disc.or(own.as_ref().map(|o| o.0.as_path()));
+    let from =
+        from.ok_or("Choose the disc image the package is from, which the copy is made of.")?;
+    let files: Vec<(String, Arc<[u8]>)> = match p.is_zdb {
+        true => {
+            let name = p.source.file_name().unwrap_or_default();
+            let name = name.to_string_lossy().into_owned();
+            vec![(name, archive(p, names)?.into())]
+        }
+        false => {
+            let all = names.iter().map(|n| p.file(n));
+            all.map(|f| f.map(|f| (f.name.clone(), f.data.clone())))
+                .collect::<Res<_>>()?
+        }
+    };
+    let on = store::disc(from).map_err(|e| e.to_string())?;
+    let folder = match p.is_zdb {
+        true => p.source.parent().unwrap_or(&p.source),
+        false => &p.source,
+    };
+    let files = files
+        .into_iter()
+        .map(|(name, d)| Ok((place_on(&on, folder, &name)?, d)))
+        .collect::<Res<Vec<_>>>()?;
+    disc::patch(from, to, &files)
+}
+
+/// Where a file of `folder` is on a disc: where its name is once, or where the folder ends in the disc's.
+fn place_on(disc: &Disc, folder: &Path, name: &str) -> Res<String> {
+    let name = name.to_uppercase();
+    let in_disc = |f: &&str| f.rsplit('/').next() == Some(&name);
+    let all: Vec<&str> = disc.files.iter().map(|f| f.path.as_str()).collect();
+    let all: Vec<&str> = all.into_iter().filter(in_disc).collect();
+    let folder = format!("/{}", disc::plain(&folder.to_string_lossy()));
+    let near = |f: &&&str| match f.rsplit_once('/') {
+        Some((dir, _)) => folder.ends_with(&format!("/{dir}")),
+        None => true,
+    };
+    match all[..] {
+        [] => Err(format!("{name} is not on {}.", disc.path.display())),
+        [one] => Ok(one.to_owned()),
+        // The deepest: a file at the top is near to everything.
+        _ => all.iter().filter(near).max_by_key(|f| f.len()).map(|f| (*f).to_owned()).ok_or_else(|| {
+            format!(
+                "{name} is on the disc in {} places ({}). Open it from the disc image to say which one it is.",
+                all.len(),
+                all[..all.len().min(6)].join(", ")
+            )
+        }),
+    }
 }
 
 /// The path a file has in the game: its own in an archive; for a loose one, from the disc's `RUN` folder when it is in
@@ -155,4 +222,62 @@ pub fn memory_card_pack<'a>(
         out.resize(align(out.len(), SECTOR), 0);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{fixture::Folder, session::Session};
+    use serde_json::json;
+
+    #[test]
+    fn a_disc_gets_the_edits() {
+        let dir = Folder::new("save-disc");
+        let zdb = std::fs::read(dir.zdb()).unwrap();
+        let iso = dir.0.join("game.iso");
+        let name = dir
+            .zdb()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_uppercase();
+        let (a, b) = (format!("RUN/MP/A/{name}"), format!("RUN/MP/B/{name}"));
+        let image = disc::sample::disc(&[(&a, zdb.clone()), (&b, zdb), ("X.TXT", vec![1])]);
+        std::fs::write(&iso, image).unwrap();
+        let mut s = Session::open(&iso.join(&b)).unwrap();
+        let to = dir.0.join("new.iso");
+        assert!(s.save_disc(None, &to).is_err());
+        let edit = json!({ "op": "deleteClutter", "clutterIndex": 0 });
+        s.edit(&edit).unwrap();
+        assert!(s.save(None).unwrap_err().contains("disc image"));
+        let done = s.save_disc(None, &to).unwrap();
+        assert_eq!(done.files[0].0, b);
+        let count = |path: &Path| {
+            Session::open(path)
+                .unwrap()
+                .package
+                .clutter()
+                .unwrap()
+                .len()
+        };
+        let before = count(&dir.zdb());
+        assert_eq!(count(&to.join(&b)), before - 1);
+        assert_eq!(count(&to.join(&a)), before);
+
+        // From a folder the disc is said for, and which of two it is only when the folder tells.
+        let mut s = Session::open(&dir.zdb()).unwrap();
+        s.edit(&edit).unwrap();
+        assert!(s.save_disc(None, &to).is_err());
+        assert!(
+            s.save_disc(Some(&iso), &to)
+                .unwrap_err()
+                .contains("2 places")
+        );
+        let own = dir.0.join("RUN/MP/A");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::copy(dir.zdb(), own.join(&name)).unwrap();
+        let mut s = Session::open(&own.join(&name)).unwrap();
+        s.edit(&edit).unwrap();
+        assert_eq!(s.save_disc(Some(&iso), &to).unwrap().files[0].0, a);
+    }
 }

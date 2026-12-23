@@ -14,6 +14,7 @@ use crate::{
     Res,
     bytes::{f32, latin1, slice, to_latin1, u16, u32},
     matrix::{Matrix, Vec3, multiply},
+    store,
 };
 
 use super::{character::Skeleton, edits::Changed, mission::beside, package::Package, zed::Zed};
@@ -507,7 +508,7 @@ impl Library {
             };
         }
         let path = beside(p, SHARED);
-        let read = || Zed::parse(&std::fs::read(path.as_ref()?).ok()?).ok();
+        let read = || Zed::parse(&store::read(path.as_ref()?).ok()?).ok();
         Self {
             clips: read().map(|z| clips_in(&z)).unwrap_or_default(),
             path,

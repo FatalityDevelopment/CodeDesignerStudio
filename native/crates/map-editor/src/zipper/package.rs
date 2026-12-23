@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use crate::{Res, matrix::IDENTITY};
+use crate::{Res, matrix::IDENTITY, store};
 
 use super::{
     character, clutter,
@@ -159,8 +159,8 @@ impl Package {
     /// Opens a `.ZDB` or `.CDB`, a folder, or the folder a file is in.
     pub fn open(path: &Path) -> Res<Self> {
         let fail = |e: std::io::Error| format!("{} cannot be read: {e}", path.display());
-        if path.is_file() && is_archive_name(&path.to_string_lossy()) {
-            let archive = Archive::parse(&std::fs::read(path).map_err(fail)?)?;
+        if store::is_file(path) && is_archive_name(&path.to_string_lossy()) {
+            let archive = Archive::parse(&store::read(path).map_err(fail)?)?;
             let files = archive
                 .entries
                 .iter()
@@ -168,25 +168,26 @@ impl Package {
             return Ok(Self::new(path.to_owned(), true, files));
         }
         let dir = match path {
-            p if p.is_dir() => p,
-            p if p.is_file() => p.parent().unwrap_or(p),
+            p if store::is_folder(p) => p,
+            p if store::is_file(p) => p.parent().unwrap_or(p),
             _ => return Err(format!("{} does not exist.", path.display())),
         };
         let mut files = Vec::new();
-        for item in std::fs::read_dir(dir).map_err(fail)? {
-            let item = item.map_err(fail)?;
-            let meta = item.metadata().map_err(fail)?;
-            let name = item.file_name().to_string_lossy().to_lowercase();
+        for item in store::list(dir).map_err(fail)? {
+            let name = item.name.to_lowercase();
             // Other packages and films beside it are not part of it, nor are backups of its files.
-            if !meta.is_file()
-                || meta.len() >= LARGEST
+            if item.is_folder
+                || item.size >= LARGEST
                 || is_archive_name(&name)
-                || [".pss", ".bak", ".tmp"].iter().any(|e| name.ends_with(e))
+                || [".iso", ".pss", ".bak", ".tmp"]
+                    .iter()
+                    .any(|e| name.ends_with(e))
             {
                 continue;
             }
-            let data = std::fs::read(item.path()).map_err(fail)?;
-            files.push(File::new(item.path().display().to_string(), data.into()));
+            let path = dir.join(&item.name);
+            let data = store::read(&path).map_err(fail)?;
+            files.push(File::new(path.display().to_string(), data.into()));
         }
         files.sort_by_key(|f| f.name.to_lowercase());
         Ok(Self::new(dir.to_owned(), false, files.into_iter()))

@@ -12,6 +12,7 @@ use crate::{
     Res,
     bytes::{f32, latin1},
     matrix::{Vec3, apply},
+    store,
 };
 
 use super::{
@@ -103,7 +104,7 @@ pub fn beside(p: &Package, name: &str) -> Option<PathBuf> {
     from.ancestors()
         .take(3)
         .map(|d| d.join(name))
-        .find(|f| f.is_file())
+        .find(|f| store::is_file(f))
 }
 
 /// A shared file: the package's, or the one beside it.
@@ -111,7 +112,7 @@ pub fn shared_file(p: &Package, name: &str) -> Option<Zed> {
     if let Some(z) = p.file(name).ok().and_then(|f| f.zed().ok()) {
         return Some(z.clone());
     }
-    Zed::parse(&std::fs::read(beside(p, name)?).ok()?).ok()
+    Zed::parse(&store::read(&beside(p, name)?).ok()?).ok()
 }
 
 /// A record of a shared file: the map's own, the package's, or the one beside it.
@@ -133,7 +134,7 @@ fn shared(p: &Package, file: &str, record: &str) -> Option<(Vec<u8>, String)> {
         return Some((d, file.into()));
     }
     let path = beside(p, file)?;
-    let z = Zed::parse(&std::fs::read(&path).ok()?).ok()?;
+    let z = Zed::parse(&store::read(&path).ok()?).ok()?;
     Some((of(&z)?, path.display().to_string()))
 }
 

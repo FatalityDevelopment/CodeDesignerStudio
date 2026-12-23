@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 
 use crate::{
     Res,
+    disc::Patched,
     matrix::{position_of, scale_of, yaw_of},
-    ops, people, prefabs,
+    ops, people, prefabs, store,
     zipper::{
         edits::Changed,
         geo::{At, Instance, Kind, Scene, is_sky},
@@ -50,7 +51,7 @@ pub struct Session {
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    store::modified(path)
 }
 
 impl Session {
@@ -272,6 +273,15 @@ impl Session {
             self.modified = modified(self.path());
         }
         Ok(written)
+    }
+
+    /// Writes a copy of the disc image `disc`, or of the one the package is in, with the changed files.
+    pub fn save_disc(&self, disc: Option<&Path>, to: &Path) -> Res<Patched> {
+        let dirty = self.dirty();
+        if dirty.is_empty() {
+            return Err("There are no edits to put on a disc.".into());
+        }
+        save::write_disc(&self.package, &dirty, disc, to)
     }
 
     /// Writes the changed files as a memory card pack.

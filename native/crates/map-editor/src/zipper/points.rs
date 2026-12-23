@@ -164,6 +164,39 @@ impl Grid {
     }
 }
 
+/// Changes the name, the bounds or the size of the cells of an AI map.
+pub fn set_grid(
+    mps: &[u8],
+    map: usize,
+    name: Option<&str>,
+    min: Option<[f32; 3]>,
+    max: Option<[f32; 3]>,
+    scale: Option<[f32; 2]>,
+) -> Res<Vec<u8>> {
+    let g = all_grids(mps)
+        .nth(map)
+        .ok_or_else(|| format!("There is no AI map {map}."))?;
+    let mut out = mps.to_vec();
+    if let Some(n) = name {
+        if n.trim().is_empty() || n.len() > 31 || !n.bytes().all(|b| (0x20..0x7F).contains(&b)) {
+            return Err("An AI map's name is 1 to 31 plain characters.".into());
+        }
+        out[g.offset + 0x38..g.offset + 0x58].fill(0);
+        put(&mut out, g.offset + 0x38, n.as_bytes());
+    }
+    let (min, max) = (min.unwrap_or(g.min), max.unwrap_or(g.max));
+    let scale = scale.unwrap_or([g.scale_x, g.scale_z]);
+    if (0..3).any(|k| min[k] > max[k]) || scale.iter().any(|s| *s <= 0. || *s >= 1e6) {
+        return Err("An AI map ends after it starts, and its cells are larger than 0.".into());
+    }
+    for (at, v) in [(4, &min[..]), (0x10, &max), (0x24, &scale)] {
+        for (k, v) in v.iter().enumerate() {
+            put(&mut out, g.offset + at + k * 4, &v.to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
 /// The table is found by its content: nothing in the file says where it is.
 fn table(mps: &[u8]) -> Option<Table> {
     let grid = grid(mps)?;
