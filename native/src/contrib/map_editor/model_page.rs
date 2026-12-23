@@ -115,6 +115,8 @@ pub struct ModelPage {
     pub thumb: super::model_side::Thumb,
     /// What is typed into the panels, until it is used.
     pub forms: super::model_side::Forms,
+    /// The frames and materials of the model, by the revision they are of.
+    pub parts: Option<(u64, super::model_view::Named, Value)>,
     uv: bool,
     list_width: f32,
     sizing: Option<(f32, f32)>,
@@ -172,6 +174,7 @@ impl ModelPage {
             texture: None,
             thumb: Default::default(),
             forms: Default::default(),
+            parts: None,
             uv: storage::get_bool(UV_KEY, true),
             list_width: storage::get_f32(LIST_KEY, LIST_WIDTH),
             sizing: None,
@@ -441,7 +444,9 @@ impl ModelPage {
                 }
             }
             Tab::Textures => {
-                for t in m.session.package.texture_list() {
+                let p = &m.session.package;
+                let of = v.model.as_ref().and_then(|n| n.find(p));
+                for t in p.textures_for(of) {
                     let size = t
                         .header
                         .map(|h| format!("{} × {}", h.width, h.height))

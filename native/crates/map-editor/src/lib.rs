@@ -10,6 +10,7 @@ pub mod crowd;
 pub mod disc;
 pub mod ftb3;
 pub mod gizmo;
+pub mod gta;
 pub mod guest;
 pub mod matrix;
 pub mod media;

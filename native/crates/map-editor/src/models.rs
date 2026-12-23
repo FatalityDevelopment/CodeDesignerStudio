@@ -56,7 +56,7 @@ fn byte(v: f32) -> u8 {
     v.round().clamp(0., 255.) as u8
 }
 
-fn changes(op: &Value) -> Res<Changes> {
+pub(crate) fn changes(op: &Value) -> Res<Changes> {
     let vertex = |v: &Value| {
         Some(Change {
             index: v["i"].as_u64()? as usize,
@@ -88,7 +88,17 @@ fn changes(op: &Value) -> Res<Changes> {
     Ok(out)
 }
 
-fn which(op: &Value) -> Res<Which> {
+pub(crate) fn tint_of(op: &Value) -> Res<Tint<'_>> {
+    Ok(Tint {
+        times: numbers(op, "multiply")?.unwrap_or([1.; 3]),
+        plus: numbers(op, "add")?.unwrap_or_default(),
+        alpha: number(op, "alpha")?.unwrap_or(1.),
+        visual: op["visual"].as_str(),
+        texture: op["texture"].as_str(),
+    })
+}
+
+pub(crate) fn which(op: &Value) -> Res<Which> {
     let mut out = Which {
         batches: batches(op)?,
         ..Which::default()
@@ -385,13 +395,7 @@ pub fn make(p: &Package, op: &Value) -> Option<Made> {
             }
             "tintVertexColors" => {
                 let m = model_of(p, op)?;
-                let tint = Tint {
-                    times: numbers(op, "multiply")?.unwrap_or([1.; 3]),
-                    plus: numbers(op, "add")?.unwrap_or_default(),
-                    alpha: number(op, "alpha")?.unwrap_or(1.),
-                    visual: op["visual"].as_str(),
-                    texture: op["texture"].as_str(),
-                };
+                let tint = tint_of(op)?;
                 let label = format!("Tint {}", m.name);
                 Ok((label, vertices::tint(p, m, &tint)?, none()))
             }

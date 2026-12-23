@@ -728,7 +728,7 @@ impl Guest for Ftb3 {
             out.push(Written {
                 source,
                 place: file.to_owned(),
-                data: a.to_bytes(),
+                data: a.to_bytes().into(),
             });
         }
         Ok(out)

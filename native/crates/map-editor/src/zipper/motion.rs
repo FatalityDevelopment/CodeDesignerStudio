@@ -6,7 +6,7 @@
 //! each: its kind, and one place and turn or one a frame. Places are the bone's under its parent, 256 to a unit; turns
 //! are quaternions of 16-bit integers.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use serde_json::{Value, json};
 
@@ -235,6 +235,13 @@ pub struct Keys {
     pub turns: Vec<[i16; 4]>,
 }
 
+/// The same as numbers, which are not yet as a clip has them.
+pub struct Moves {
+    pub bone: String,
+    pub places: Vec<Vec3>,
+    pub turns: Vec<[f32; 4]>,
+}
+
 impl Clip {
     /// A clip of tracks that each have some keys, spread evenly over its time.
     pub fn of_keys(seconds: f32, intervals: usize, all: Vec<Keys>) -> Res<Self> {
@@ -271,6 +278,26 @@ impl Clip {
             pad: Vec::new(),
             tail: Vec::new(),
         })
+    }
+
+    /// A clip with the places and turns of its bones at every frame.
+    pub fn of_moves(seconds: f32, intervals: usize, all: Vec<Moves>) -> Res<Self> {
+        let of = |m: Moves| {
+            let places = m
+                .places
+                .into_iter()
+                .map(|p| place(p).map(|p| [p[0], p[1], p[2]]));
+            Ok(Keys {
+                bone: m.bone,
+                places: places.collect::<Res<_>>()?,
+                turns: m.turns.into_iter().map(turn).collect(),
+            })
+        };
+        Self::of_keys(
+            seconds,
+            intervals,
+            all.into_iter().map(of).collect::<Res<_>>()?,
+        )
     }
 
     /// Other keys for the bones of this one: for each the places, none to stay where it is, and the turns.
@@ -468,11 +495,16 @@ const HUNG: [(&str, &str); 9] = [
 ];
 
 /// The names SOCOM 3 has for bones the clips name as SOCOM II does.
-const OTHERS: [(&str, &str); 4] = [
+const OTHERS: [(&str, &str); 9] = [
     ("rhand", "righthand"),
     ("lhand", "lefthand"),
     ("rfoot", "rightfoot"),
     ("lfoot", "leftfoot"),
+    ("hips", "pelvis"),
+    ("rhand", "r hand"),
+    ("lhand", "l hand"),
+    ("rfoot", "r foot"),
+    ("lfoot", "l foot"),
 ];
 
 /// A bone as it is posed: the skeleton's first, as they are there, then those only the clip has.
@@ -489,8 +521,8 @@ pub struct Posed {
 pub fn bone_of(bones: &[Posed], name: &str) -> Option<usize> {
     let find = |n: &str| bones.iter().position(|b| b.name.eq_ignore_ascii_case(n));
     let other = || {
-        let other = OTHERS.iter().find(|o| o.0.eq_ignore_ascii_case(name));
-        find(other?.1)
+        let mut others = OTHERS.iter().filter(|o| o.0.eq_ignore_ascii_case(name));
+        others.find_map(|o| find(o.1))
     };
     find(name).or_else(other)
 }
@@ -580,7 +612,7 @@ pub struct Library {
     pub path: Option<PathBuf>,
     clips: Vec<(String, Vec<u8>)>,
     /// Those of another game.
-    guests: Vec<(String, Clip)>,
+    guests: Arc<Vec<(String, Clip)>>,
 }
 
 impl Library {
@@ -603,7 +635,7 @@ impl Library {
         Self {
             clips: read().map(|z| clips_in(&z)).unwrap_or_default(),
             path,
-            guests: Vec::new(),
+            guests: Arc::default(),
         }
     }
 }

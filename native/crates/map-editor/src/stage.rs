@@ -11,7 +11,9 @@ use std::{
 use crate::{
     Res,
     arrange::Chance,
-    matrix::{IDENTITY, Matrix, Vec3, apply, axes_of, multiply, position_of, turn},
+    matrix::{
+        IDENTITY, Matrix, Vec3, apply, apply_direction, axes_of, multiply, position_of, turn,
+    },
     people::Cue,
     scene::{Mesh, Part, Scene, dot, length, mesh_from, part_light, sub},
     zipper::{
@@ -273,6 +275,13 @@ fn weapon_mesh(p: &Package, m: &Model, scene: &Scene) -> Res<Arc<Mesh>> {
     };
     if !chunks.iter().all(far) {
         chunks.retain(|c| !far(c));
+    }
+    if let Some(held) = p.guest.as_ref().and_then(|g| g.held()) {
+        for c in &mut chunks {
+            c.positions.iter_mut().for_each(|v| *v = apply(&held, *v));
+            let normals = c.normals.iter_mut();
+            normals.for_each(|n| *n = apply_direction(&held, *n));
+        }
     }
     Ok(Arc::new(mesh_from(scene.parts(p, m, &chunks))))
 }

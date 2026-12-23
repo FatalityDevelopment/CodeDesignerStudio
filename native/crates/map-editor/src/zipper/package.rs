@@ -11,6 +11,7 @@ use crate::{
     Res,
     ca::Ca,
     ftb3::Ftb3,
+    gta::Gta,
     guest::{Guest, Listed},
     matrix::IDENTITY,
     store,
@@ -577,6 +578,12 @@ impl Package {
             .collect()
     }
 
+    /// The textures to choose from for a model: all, but for a game with very many.
+    pub fn textures_for(&self, model: Option<&Model>) -> Vec<Listed> {
+        let near = self.guest.as_ref().and_then(|g| g.textures_of(model));
+        near.unwrap_or_else(|| self.texture_list())
+    }
+
     pub fn has_texture(&self, name: &str) -> bool {
         if let Some(g) = &self.guest {
             return g.has_texture(name);
@@ -654,6 +661,9 @@ impl Package {
 /// The reader of another game's files that knows `path`.
 fn guest(path: &Path) -> Res<Option<Arc<dyn Guest>>> {
     if let Some(g) = Ca::open(path)? {
+        return Ok(Some(Arc::new(g)));
+    }
+    if let Some(g) = Gta::open(path)? {
         return Ok(Some(Arc::new(g)));
     }
     if let Some(g) = Ftb3::open(path)? {

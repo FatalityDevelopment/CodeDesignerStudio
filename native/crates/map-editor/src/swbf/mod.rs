@@ -598,7 +598,7 @@ impl Guest for Swbf {
             out.push(Written {
                 source: path.clone(),
                 place: name.clone(),
-                data,
+                data: data.into(),
             });
         }
         Ok(out)

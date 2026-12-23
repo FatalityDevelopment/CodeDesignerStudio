@@ -480,7 +480,7 @@ pub fn is_sky(name: &str) -> bool {
 fn has_sky(lower: &str) -> bool {
     lower.match_indices("sky").any(|(at, _)| {
         let rest = &lower[at + 3..];
-        !["line", "light", "scraper"]
+        !["line", "light", "scra", "way"]
             .iter()
             .any(|s| rest.starts_with(s))
     })

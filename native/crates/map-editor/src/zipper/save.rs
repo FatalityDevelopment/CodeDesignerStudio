@@ -11,7 +11,8 @@ use crate::{
     bytes::{align, put, put_u32, to_latin1},
     disc::{self, Disc, Patched},
     guest::Written,
-    safe_file, store,
+    safe_file,
+    store::{self, Content},
 };
 
 use super::{package::Package, zdb::Archive};
@@ -53,7 +54,7 @@ pub fn write(p: &Package, names: &[String], to: Option<&Path>) -> Res<Vec<PathBu
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             }
-            safe_file::write(&path, &w.data, true)?;
+            safe_file::write_content(&path, &w.data, true)?;
             Ok(path)
         };
         return all.iter().map(write).collect();
@@ -90,10 +91,10 @@ pub fn write_disc(p: &Package, names: &[String], disc: Option<&Path>, to: &Path)
     let from =
         from.ok_or("Choose the disc image the package is from, which the copy is made of.")?;
     let on = store::disc(from).map_err(|e| e.to_string())?;
-    let mut files: Vec<(String, Arc<[u8]>)> = Vec::new();
+    let mut files: Vec<(String, Content)> = Vec::new();
     if let Some(g) = &p.guest {
         for w in g.save(names)? {
-            files.push((place_on(&on, &w.source)?, w.data.into()));
+            files.push((place_on(&on, &w.source)?, w.data));
         }
     } else if p.is_zdb {
         let place = place_on(&on, &p.source)?;
@@ -101,7 +102,8 @@ pub fn write_disc(p: &Package, names: &[String], disc: Option<&Path>, to: &Path)
     } else {
         for name in names {
             let f = p.file(name)?;
-            files.push((place_on(&on, Path::new(&f.path))?, f.data.clone()));
+            let data = Content::Whole(f.data.clone());
+            files.push((place_on(&on, Path::new(&f.path))?, data));
         }
     }
     disc::patch(from, to, &files)

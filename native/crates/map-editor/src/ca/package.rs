@@ -1154,7 +1154,7 @@ impl Guest for Ca {
         self.mission_tables()
     }
 
-    fn clips(&self) -> Vec<(String, Clip)> {
+    fn clips(&self) -> Arc<Vec<(String, Clip)>> {
         let mut banks: Vec<Arc<[u8]>> = self
             .resources
             .iter()
@@ -1192,7 +1192,7 @@ impl Guest for Ca {
                 }
             }
         }
-        out
+        out.into()
     }
 
     fn weapons(&self) -> Vec<(String, String)> {
@@ -1324,7 +1324,7 @@ impl Guest for Ca {
                     _ => format!("{}/{name}", folder.to_string_lossy()),
                 },
                 source: path.to_owned(),
-                data: a.to_bytes(),
+                data: a.to_bytes().into(),
             });
         }
         Ok(out)
