@@ -1,9 +1,6 @@
 //! What the pages in the editor area are made of, so that they look alike: one header, one toolbar and its buttons,
 //! section titles, side text, and what a page says when it has nothing to show.
 
-// The pages take these up one by one.
-#![allow(dead_code)]
-
 use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder, px, relative,
@@ -90,10 +87,100 @@ pub fn tool(
         .children(label)
 }
 
+/// A tool that opens a menu, as high as [`tool`]: give it `dropdown_menu`.
+pub fn picker(
+    id: impl Into<gpui_kit::ElementId>,
+    label: impl Into<SharedString>,
+) -> gpui_kit::component::button::Button {
+    menu_tool(id)
+        .label(label)
+        .dropdown_caret(true)
+        .max_w(px(260.))
+}
+
+/// The "…" beside tools: a menu of what is used less.
+pub fn more(id: impl Into<gpui_kit::ElementId>) -> gpui_kit::component::button::Button {
+    menu_tool(id).child(icon(crate::base::icons::ELLIPSIS, px(14.)))
+}
+
+fn menu_tool(id: impl Into<gpui_kit::ElementId>) -> gpui_kit::component::button::Button {
+    use gpui_kit::component::{Sizable, Size};
+    // The size whose text is the workbench's 13 px.
+    gpui_kit::component::button::Button::new(id)
+        .with_size(Size::Size(px(13. / 0.875)))
+        .h(px(24.))
+        .px(px(7.))
+        .rounded(px(4.))
+        .border_color(theme::input_border())
+        .bg(theme::input_bg())
+}
+
+/// The line between groups of tools.
+pub fn separator() -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(px(16.))
+        .mx(px(4.))
+        .bg(theme::widget_border())
+}
+
+/// A check box: filled while it is on, with a bar when only part of what it stands for is.
+pub fn check(on: bool, partly: bool) -> gpui_kit::Div {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if on {
+            theme::button_bg()
+        } else {
+            theme::input_border()
+        })
+        .bg(if on {
+            theme::button_bg()
+        } else {
+            theme::input_bg()
+        })
+        .when(on, |d| {
+            d.child(icon(crate::base::icons::CHECK, px(13.)).text_color(theme::button_fg()))
+        })
+        .when(partly && !on, |d| {
+            d.child(div().w(px(8.)).h(px(2.)).bg(theme::foreground()))
+        })
+}
+
+/// Watches how wide the page is, for one laid out another way below `at`: put it in the page, which is `relative`.
+pub fn measure(width: &std::rc::Rc<std::cell::Cell<f32>>, at: f32) -> impl IntoElement + use<> {
+    let width = width.clone();
+    gpui_kit::canvas(
+        move |b, window, _| {
+            let w = f32::from(b.size.width);
+            // Crossing the line lays the page out again.
+            if (w < at) != (width.get() < at) {
+                window.refresh();
+            }
+            width.set(w);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// What went wrong, in the workbench's error colour.
+pub fn problem(text: impl Into<SharedString>) -> gpui_kit::Div {
+    div().text_color(gpui_kit::rgb(0xf48771)).child(text.into())
+}
+
 /// Text that explains, beside what the page is about.
 pub fn muted(text: impl Into<SharedString>) -> gpui_kit::Div {
     div()
         .text_color(theme::description_foreground())
+        .line_height(relative(1.4))
         .child(text.into())
 }
 

@@ -64,6 +64,12 @@ The same split as `web/src`:
   back), compiles it with the emulator's compiler as you type, and adds it to the cheat list or applies it now.
 - Live Patch (CDS: Toggle Live Patch on Save, or `cds.livePatchOnSave`): while it is on (the status bar says so),
   saving a `.cds` file applies it to the running game as CDS: Apply does, its asserts checked first.
+- Cheat Manager: cheats are grouped by section, in the order of the list's file. Groups fold, their tick is for all of
+  their cheats, and cheats and groups are dragged to another place. The toolbar and a mark on each cheat say whether
+  the emulator holds them now or the list changed since it was sent.
+- Cheat Scanner: says what to do next at each step, with Saved Addresses beside the results (below them when narrow).
+- Tools (View › Tools, Run › All Tools): every tool by what it is for, with a filter; those that need an emulator say
+  so while none is connected. A page added to View › Emulator is listed by itself; its line is in `tools_page.rs`.
 - Check Conflicts in the Cheat Manager: compiles each ticked cheat and says which of them write the same memory
   (the 0/1/2 writes, increments, serial writes, copies and bit operations; pointer writes are counted apart).
 - Code Test Run (Cheats: Code Test Run): runs a piece of assembly on the game once. The registers and words you

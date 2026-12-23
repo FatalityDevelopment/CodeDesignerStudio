@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::{
     cheats::{self, Cheat},
-    hook_wizard::{STACK_AREA, free_space, heading, note, size_text, tool},
+    hook_wizard::{STACK_AREA, free_space, size_text},
     hooks::{self, FreeRun},
     joker::{self, Encoding},
     mod_menu::{self, BUTTONS, Item, MODIFIERS, Menu},
@@ -26,11 +26,15 @@ use super::{
 };
 use crate::{
     base::{
-        icons::{self, icon},
+        icons::{self},
         storage,
     },
     platform::{commands, contributions::EditorInput, output},
-    theme, workbench,
+    theme,
+    workbench::{
+        self,
+        page::{self, muted, problem, section_title, tool},
+    },
 };
 
 pub const MOD_MENU_BUILDER: &str = "console.modMenuBuilder";
@@ -299,20 +303,6 @@ impl Focusable for ModMenuBuilder {
     }
 }
 
-fn check(on: bool) -> gpui_kit::Div {
-    div()
-        .size(px(16.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(3.))
-        .border_1()
-        .border_color(theme::input_border())
-        .bg(theme::input_bg())
-        .when(on, |d| d.child(icon(icons::CHECK, px(14.))))
-}
-
 impl Render for ModMenuBuilder {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = target::is_connected(cx);
@@ -385,7 +375,7 @@ impl Render for ModMenuBuilder {
                     .py(px(3.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::list_hover()))
-                    .child(check(on))
+                    .child(page::check(on, false))
                     .child(div().flex_1().child(c.name.clone()))
                     .child(
                         div()
@@ -413,9 +403,8 @@ impl Render for ModMenuBuilder {
             );
         }
         if cheats.is_empty() {
-            list = list.child(div().p(px(8.)).child(note(
+            list = list.child(div().p(px(8.)).child(muted(
                 "The game's cheat list is empty: add cheats in the Cheat Manager first.",
-                None,
             )));
         }
         let mut runs = div().flex().flex_wrap().gap(px(6.));
@@ -472,20 +461,13 @@ impl Render for ModMenuBuilder {
                     .flex_col()
                     .gap(px(14.))
                     .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(12.))
-                            .child(div().text_size(px(20.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Mod-Menu Builder"))
-                            .child(div().text_color(theme::description_foreground()).child(
-                                "Turns the game's cheats on and off from the controller, in one cheat.",
-                            )),
+                        page::header("Mod-Menu Builder", "Turns the game's cheats on and off from the controller, in one cheat."),
                     )
-                    .child(heading(if list_name.is_empty() { "1. Cheats".to_owned() } else { format!("1. Cheats from \"{list_name}\"") }))
+                    .child(section_title(if list_name.is_empty() { "1. Cheats".to_owned() } else { format!("1. Cheats from \"{list_name}\"") }))
                     .child(list)
-                    .child(heading("2. The modifier: held to use the menu"))
+                    .child(section_title("2. The modifier: held to use the menu"))
                     .child(modifiers)
-                    .child(heading("3. The pad word"))
+                    .child(section_title("3. The pad word"))
                     .child(
                         div()
                             .flex()
@@ -499,7 +481,7 @@ impl Render for ModMenuBuilder {
                                     .items_center()
                                     .gap(px(6.))
                                     .cursor_pointer()
-                                    .child(check(high))
+                                    .child(page::check(high, false))
                                     .child("Pressed reads 1")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.enc.high = !high;
@@ -513,19 +495,19 @@ impl Render for ModMenuBuilder {
                                     .items_center()
                                     .gap(px(6.))
                                     .cursor_pointer()
-                                    .child(check(swap))
+                                    .child(page::check(swap, false))
                                     .child("Bytes swapped")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.enc.swap = !swap;
                                         this.changed(cx);
                                     })),
                             )
-                            .child(tool("menu-controller", icons::GAME, "Find It", true).on_click(|_, window, cx| {
+                            .child(tool("menu-controller", icons::GAME, Some("Find It".into()), true, false).on_click(|_, window, cx| {
                                 commands::execute("console.controller", window, cx)
                             })),
                     )
-                    .child(note("Where the game keeps the buttons held: the Controller's Joker panel finds it, and the builder starts from what it found.", None))
-                    .child(heading("4. Where the flags go"))
+                    .child(muted("Where the game keeps the buttons held: the Controller's Joker panel finds it, and the builder starts from what it found."))
+                    .child(section_title("4. Where the flags go"))
                     .child(
                         div()
                             .flex()
@@ -533,7 +515,7 @@ impl Render for ModMenuBuilder {
                             .gap(px(8.))
                             .child(div().w(px(110.)).child(Input::new(&self.flags).small()))
                             .child(
-                                tool("menu-find", icons::SEARCH, "Find Free Space", connected && !self.searching)
+                                tool("menu-find", icons::SEARCH, Some("Find Free Space".into()), connected && !self.searching, false)
                                     .tooltip(|w, cx| Tooltip::new("Look for runs of zeros in EE RAM").build(w, cx))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if connected && !this.searching {
@@ -541,9 +523,9 @@ impl Render for ModMenuBuilder {
                                         }
                                     })),
                             )
-                            .child(note("A word per cheat.", None)),
+                            .child(muted("A word per cheat.")),
                     )
-                    .when(self.searching, |d| d.child(note("Reading EE RAM…", None)))
+                    .when(self.searching, |d| d.child(muted("Reading EE RAM…")))
                     .child(runs)
                     .child(
                         div()
@@ -552,7 +534,7 @@ impl Render for ModMenuBuilder {
                             .items_center()
                             .gap(px(6.))
                             .child(
-                                tool("menu-build", icons::WAND, if self.busy { "Building…" } else { "Build Menu" }, !self.busy && !self.picked.is_empty())
+                                tool("menu-build", icons::WAND, Some((if self.busy { "Building…" } else { "Build Menu" }).into()), !self.busy && !self.picked.is_empty(), true)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if !this.busy {
                                             this.build(cx)
@@ -560,30 +542,30 @@ impl Render for ModMenuBuilder {
                                     })),
                             )
                             .child(div().flex_1())
-                            .child(tool("menu-copy", icons::COPY, "Copy Codes", has).on_click(move |_, _, cx| {
+                            .child(tool("menu-copy", icons::COPY, Some("Copy Codes".into()), has, false).on_click(move |_, _, cx| {
                                 if !codes_text.is_empty() {
                                     cx.write_to_clipboard(ClipboardItem::new_string(codes_text.clone()));
                                     output::log(cx, "Copied the mod menu's codes.");
                                 }
                             }))
-                            .child(tool("menu-add", icons::ADD, "Add to Cheats", has).on_click(cx.listener(move |this, _, window, cx| {
+                            .child(tool("menu-add", icons::ADD, Some("Add to Cheats".into()), has, false).on_click(cx.listener(move |this, _, window, cx| {
                                 if has {
                                     this.add_to_cheats(window, cx)
                                 }
                             })))
-                            .child(tool("menu-apply", icons::PLAY, "Apply Now", has && connected).on_click(cx.listener(move |this, _, _, cx| {
+                            .child(tool("menu-apply", icons::PLAY, Some("Apply Now".into()), has && connected, false).on_click(cx.listener(move |this, _, _, cx| {
                                 if has && connected {
                                     this.apply(cx)
                                 }
                             }))),
                     )
-                    .when_some(self.status.clone(), |d, (t, bad)| d.child(note(t, Some(if bad { ERROR } else { GOOD }))))
+                    .when_some(self.status.clone(), |d, (t, bad)| d.child(muted(t).text_color(rgb(if bad { ERROR } else { GOOD }))))
                     .when_some(self.built.clone(), |d, built| match built {
-                        Err(e) => d.child(note(e, Some(ERROR))),
+                        Err(e) => d.child(problem(e)),
                         Ok((codes, guide)) => d
-                            .child(heading("The buttons"))
+                            .child(section_title("The buttons"))
                             .child(div().flex().flex_col().gap(px(2.)).children(guide.lines().map(|l| div().child(l.to_owned())).collect::<Vec<_>>()))
-                            .child(heading(format!("The codes ({})", codes.len())))
+                            .child(section_title(format!("The codes ({})", codes.len())))
                             .child(
                                 div()
                                     .p(px(8.))

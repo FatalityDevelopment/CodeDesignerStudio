@@ -21,15 +21,18 @@ use gpui_kit::{
 
 use super::{
     cdp::{self, Cdp, pb},
-    hook_wizard::{heading, note, tool},
-    hooks,
+    hooks, no_emulator,
     structs::{self, Access, Field},
     target,
 };
 use crate::{
     base::{icons, storage},
     platform::{contributions::EditorInput, output},
-    theme, workbench,
+    theme,
+    workbench::{
+        self,
+        page::{self, muted, problem, section_title, tool},
+    },
 };
 
 pub const STRUCT_FINDER: &str = "console.structFinder";
@@ -38,7 +41,6 @@ const STORED_SIZE: &str = "structFinder.size";
 const STORED_SECONDS: &str = "structFinder.seconds";
 /// The most records read back from a trace.
 const MAX_RECORDS: u64 = 200_000;
-const ERROR: u32 = 0xf48771;
 
 pub fn show(window: &mut Window, cx: &mut App) {
     workbench::editors::open_editor(
@@ -348,12 +350,17 @@ impl StructFinder {
     fn render_found(&self) -> Option<gpui_kit::AnyElement> {
         let (base, size, records, fields) = match self.found.as_ref()? {
             Found::Watching(s) => {
-                return Some(note(format!("Watching for {s} seconds: play the part of the game that uses the object…"), None).into_any_element());
+                return Some(
+                    muted(format!(
+                        "Watching for {s} seconds: play the part of the game that uses the object…"
+                    ))
+                    .into_any_element(),
+                );
             }
             Found::Reading => {
-                return Some(note("Reading what the trace recorded…", None).into_any_element());
+                return Some(muted("Reading what the trace recorded…").into_any_element());
             }
-            Found::Failed(e) => return Some(note(e.clone(), Some(ERROR)).into_any_element()),
+            Found::Failed(e) => return Some(problem(e.clone()).into_any_element()),
             Found::Fields {
                 base,
                 size,
@@ -363,10 +370,7 @@ impl StructFinder {
         };
         if fields.is_empty() {
             return Some(
-                note(
-                    "Nothing touched this memory while it was watched: check the address, or play a part of the game that uses it.",
-                    Some(ERROR),
-                )
+                problem("Nothing touched this memory while it was watched: check the address, or play a part of the game that uses it.")
                 .into_any_element(),
             );
         }
@@ -447,26 +451,20 @@ impl StructFinder {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(heading("Fields"))
-                        .child(note(
-                            format!(
+                        .child(section_title("Fields"))
+                        .child(muted(format!(
                                 "{} fields from {records} accesses{}",
                                 fields.len(),
                                 if records >= MAX_RECORDS { " (the most kept)" } else { "" }
-                            ),
-                            None,
-                        ))
+                            )))
                         .child(div().flex_1())
-                        .child(tool("struct-copy", icons::COPY, "Copy as C Struct", true).on_click(move |_, _, cx| {
+                        .child(tool("struct-copy", icons::COPY, Some("Copy as C Struct".into()), true, false).on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(c_text.clone()));
                             output::log(cx, "Copied the struct.");
                         })),
                 )
                 .child(table)
-                .child(note(
-                    "Types are guesses: a float is what the FPU loads (lwc1), a pointer holds only EE RAM addresses, a flag only 0 and 1. Fields only show when the game touched them while it was watched.",
-                    None,
-                ))
+                .child(muted("Types are guesses: a float is what the FPU loads (lwc1), a pointer holds only EE RAM addresses, a flag only 0 and 1. Fields only show when the game touched them while it was watched."))
                 .into_any_element(),
         )
     }
@@ -475,17 +473,19 @@ impl StructFinder {
 impl Render for StructFinder {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = target::is_connected(cx);
+        let found = self.render_found();
+        if !connected && found.is_none() {
+            return no_emulator::page(
+                "The Struct Finder watches how the game's code uses an object. Start an emulator to watch one.",
+            );
+        }
         let can = connected && !self.busy();
         let labelled = |label: &'static str, input: &Entity<InputState>, width: f32| {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(
-                    div()
-                        .text_color(theme::description_foreground())
-                        .child(label),
-                )
+                .child(muted(label))
                 .child(div().w(px(width)).child(Input::new(input).small()))
         };
         div()
@@ -501,14 +501,7 @@ impl Render for StructFinder {
             .flex_col()
             .gap(px(14.))
             .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(12.))
-                    .child(div().text_size(px(20.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Struct Finder"))
-                    .child(div().text_color(theme::description_foreground()).child(
-                        "Works out a game object's fields from how the game's code reads and writes it.",
-                    )),
+                page::header("Struct Finder", "Works out a game object's fields from how the game's code reads and writes it."),
             )
             .child(
                 div()
@@ -519,7 +512,7 @@ impl Render for StructFinder {
                     .child(labelled("Size (hex)", &self.size, 80.))
                     .child(labelled("Seconds", &self.seconds, 60.))
                     .child(
-                        tool("struct-watch", icons::EYE, "Watch", can)
+                        tool("struct-watch", icons::EYE, Some("Watch".into()), can, true)
                             .tooltip(|w, cx| {
                                 Tooltip::new("Trace every access to the object while the game plays").build(w, cx)
                             })
@@ -530,11 +523,9 @@ impl Render for StructFinder {
                             })),
                     ),
             )
-            .when(!connected, |d| d.child(note("Start the game to watch an object.", None)))
-            .child(note(
-                "Find the object first: a value of it with the Cheat Scanner (your health, say), then the address it starts at, often in a register when the code reads it.",
-                None,
-            ))
-            .children(self.render_found())
+            .when(!connected, |d| d.child(muted("Start the game to watch an object.")))
+            .child(muted("Find the object first: a value of it with the Cheat Scanner (your health, say), then the address it starts at, often in a register when the code reads it."))
+            .children(found)
+            .into_any_element()
     }
 }

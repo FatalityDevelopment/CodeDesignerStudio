@@ -2,23 +2,28 @@
 //! cheat lists; each cheat ticked on or off, with its name, section, source (raw codes and Code Designer Script,
 //! compiled as you type) and notes; Compile, Send (once, as memory writes, or to the emulator's cheat engine, where
 //! the ticked cheats hold every frame) and Save .bin. Check Conflicts says which ticked cheats write the same memory.
+//! The list is shown in its file's order, a heading over each section's cheats (`cheat_groups`); a cheat or a whole
+//! group is dragged elsewhere. What the engine holds is asked for now and then, so each cheat shows whether it is on in
+//! the game, not only ticked here.
 
-use std::time::Duration;
+use std::{cell::Cell, ops::Range, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, PromptLevel, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window,
+    App, AppContext, ClipboardItem, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, PromptLevel, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window,
     component::Sizable,
     component::input::{Input, InputEvent, InputState, Textarea, TextareaState},
     component::menu::{DropdownMenu, PopupMenuItem},
+    component::tooltip::Tooltip,
     div,
     prelude::FluentBuilder,
     px, relative, rgb,
 };
 
 use super::{
-    cheats::{self, Cheat, CheatList},
+    cheat_groups::{self, Group, Ticks},
+    cheats::{self, Cheat, CheatList, Code},
     conflicts, target,
 };
 use crate::{
@@ -28,7 +33,10 @@ use crate::{
     },
     platform::{dialogs, notifications},
     theme,
-    workbench::{page::tool, quick_input},
+    workbench::{
+        page::{self, muted, tool},
+        parts, quick_input,
+    },
 };
 
 pub const CHEAT_MANAGER: &str = "console.cheatManager";
@@ -82,10 +90,103 @@ pub struct CheatManager {
     paste_open: bool,
     once: bool,
     busy: Busy,
-    engine_on: bool,
+    /// The codes the engine applies for the list, None when it applies none.
+    engine: Option<Vec<Code>>,
+    /// What the list as it is now would send; None while that is not known or does not compile.
+    ticked: Option<Vec<Code>>,
+    /// The list both were asked for.
+    seen: Option<cheats::ListFile>,
+    asking: Option<Task<()>>,
+    _poll: Task<()>,
+    /// The sections folded in the list `folded_in` ("" for the cheats without one).
+    folded: Vec<String>,
+    folded_in: String,
+    over: Option<Over>,
+    width: Rc<Cell<f32>>,
     message: Option<(String, bool)>,
     compiling: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Whether the engine applies the list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Engine {
+    Off,
+    /// The ticked cheats, as they are now.
+    On,
+    /// What was sent, and the list changed since.
+    Changed,
+    /// Something under the list's name, sent by another program or before Studio started: which codes is not known.
+    Unknown,
+}
+
+fn engine_state(engine: Option<&[Code]>, ticked: Option<&[Code]>) -> Engine {
+    match (engine, ticked) {
+        (None, _) => Engine::Off,
+        (Some([]), _) => Engine::Unknown,
+        (Some(held), Some(now)) if held == now => Engine::On,
+        _ => Engine::Changed,
+    }
+}
+
+/// A cheat in the game, beside its tick.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mark {
+    None,
+    /// Ticked, and the engine applies it.
+    Held,
+    /// Ticked, but the engine does not apply it, or not as it is now.
+    Waiting,
+    /// No longer ticked, but the engine applies it until the list is sent.
+    Stale,
+}
+
+fn mark(enabled: bool, engine: Option<&[Code]>, codes: Option<&[Code]>) -> Mark {
+    let held = engine
+        .zip(codes)
+        .is_some_and(|(held, codes)| cheats::holds(held, codes));
+    match (enabled, held) {
+        (true, true) => Mark::Held,
+        (true, false) => Mark::Waiting,
+        (false, true) => Mark::Stale,
+        (false, false) => Mark::None,
+    }
+}
+
+const GREEN: u32 = 0x89d185;
+const AMBER: u32 = 0xe8a030;
+
+/// What is dragged in the list: a cheat, or a whole group.
+#[derive(Clone)]
+struct Dragged {
+    file: String,
+    cheats: Range<usize>,
+    group: bool,
+    title: SharedString,
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .bg(theme::list_active_selection())
+            .opacity(0.9)
+            .font_family(theme::UI_FONT)
+            .text_size(px(13.))
+            .text_color(theme::foreground())
+            .child(self.title.clone())
+    }
+}
+
+/// Where the pointer is while something is dragged over the list.
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    /// The upper or lower half of a cheat's row.
+    Cheat { index: usize, below: bool },
+    /// The heading of the group that starts at this cheat.
+    Group(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +243,16 @@ impl CheatManager {
             }
         }));
         cheats::ensure_loaded(cx);
-        let mut this = Self {
+        // The engine's cheats change without this page: another chat or pane sends some, the emulator restarts.
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if this.update(cx, |this, cx| this.ask_engine(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
             focus: cx.focus_handle(),
             selected: 0,
             loaded: None,
@@ -155,13 +265,19 @@ impl CheatManager {
             paste_open: false,
             once: storage::get_string("cheatManager.mode").as_deref() == Some("once"),
             busy: Busy::None,
-            engine_on: false,
+            engine: None,
+            ticked: None,
+            seen: None,
+            asking: None,
+            _poll: poll,
+            folded: Vec::new(),
+            folded_in: String::new(),
+            over: None,
+            width: Rc::new(Cell::new(f32::MAX)),
             message: None,
             compiling: None,
             _subscriptions: subscriptions,
-        };
-        this.check_engine(cx);
-        this
+        }
     }
 
     fn entry(cx: &App) -> Option<cheats::ListFile> {
@@ -273,18 +389,204 @@ impl CheatManager {
         }));
     }
 
-    fn check_engine(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = Self::entry(cx) else {
-            self.engine_on = false;
+    /// Asks what the engine holds a moment after the list changed, whoever changed it.
+    fn follow_list(&mut self, entry: &Option<cheats::ListFile>, cx: &mut Context<Self>) {
+        if self.seen == *entry {
+            return;
+        }
+        if self.seen.as_ref().map(|e| &e.file) != entry.as_ref().map(|e| &e.file) {
+            self.engine = None;
+        }
+        self.seen = entry.clone();
+        self.asking = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.ticked = None;
+                this.ask_engine(cx);
+            });
+        }));
+    }
+
+    fn ask_engine(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.seen.clone() else {
             return;
         };
         let weak = cx.entity().downgrade();
-        cheats::engine_holds(cx, cheats::engine_name(&entry.list), move |on, cx| {
+        cheats::engine_codes(cx, cheats::engine_name(&entry.list), move |codes, cx| {
             let _ = weak.update(cx, |this, cx| {
-                this.engine_on = on;
-                cx.notify();
+                if this.seen.as_ref() != Some(&entry) {
+                    return;
+                }
+                if this.engine != codes {
+                    this.engine = codes;
+                    cx.notify();
+                }
+                // What the list says now only matters beside what the engine holds.
+                if this.engine.is_none() || this.ticked.is_some() {
+                    return;
+                }
+                let weak = cx.entity().downgrade();
+                cheats::list_codes(cx, entry.list.clone(), move |codes, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        let codes = codes.ok();
+                        if this.seen.as_ref() == Some(&entry) && this.ticked != codes {
+                            this.ticked = codes;
+                            cx.notify();
+                        }
+                    });
+                });
             });
         });
+    }
+
+    /// Takes the list's cheats out of the engine; they stay ticked.
+    fn stop_applying(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = Self::entry(cx) else { return };
+        let weak = cx.entity().downgrade();
+        cheats::send_to_engine(
+            cx,
+            cheats::engine_name(&entry.list),
+            Vec::new(),
+            move |result, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(_) => this.say("The engine no longer applies this list.", false, cx),
+                        Err(e) => this.say(e, true, cx),
+                    }
+                    this.ask_engine(cx);
+                });
+            },
+        );
+    }
+
+    fn is_folded(&self, section: &Option<String>) -> bool {
+        let section = section.as_deref().unwrap_or("");
+        self.folded.iter().any(|s| s == section)
+    }
+
+    fn fold(&mut self, section: &Option<String>, fold: bool, cx: &mut Context<Self>) {
+        let section = section.clone().unwrap_or_default();
+        self.folded.retain(|s| *s != section);
+        if fold {
+            self.folded.push(section);
+        }
+        storage::set(&self.folded_in, self.folded.clone());
+        cx.notify();
+    }
+
+    /// The folded sections kept for the list shown.
+    fn read_folded(&mut self, file: &str, cx: &App) {
+        let key = format!("cheatManager.folded.{}/{file}", cheats::loaded_game(cx));
+        if self.folded_in != key {
+            self.folded = storage::get(&key)
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            self.folded_in = key;
+        }
+    }
+
+    /// Reorders the list; `place` says where the cheat at a place is afterwards. The fields keep their cheat.
+    fn reorder(
+        &mut self,
+        change: impl FnOnce(&mut Vec<Cheat>),
+        place: impl Fn(usize) -> usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = |cx: &App, i: usize| Self::entry(cx).and_then(|e| e.list.cheats.get(i).cloned());
+        let before = at(cx, self.selected);
+        self.update_list(cx, |list| change(&mut list.cheats));
+        self.selected = place(self.selected);
+        if at(cx, self.selected) == before
+            && let Some(loaded) = &mut self.loaded
+        {
+            loaded.index = self.selected;
+        } else {
+            // It went to another section, which its field shows.
+            self.loaded = None;
+        }
+        self.load_selected(window, cx);
+        cx.notify();
+    }
+
+    fn drop_on(
+        &mut self,
+        dragged: &Dragged,
+        over: Over,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = Self::entry(cx)
+            .filter(|e| e.file == dragged.file && dragged.cheats.end <= e.list.cheats.len())
+        else {
+            return;
+        };
+        let index = match over {
+            Over::Cheat { index, .. } | Over::Group(index) => index,
+        };
+        let from = dragged.cheats.clone();
+        let groups = cheat_groups::groups(&entry.list.cheats);
+        let Some(target) = groups.iter().find(|g| g.cheats.contains(&index)) else {
+            return;
+        };
+        // A group takes the place of the one it is dropped on; a cheat goes to the half of the row it is over.
+        let to = if dragged.group {
+            if target.cheats.start > from.start {
+                target.cheats.end
+            } else {
+                target.cheats.start
+            }
+        } else {
+            index + usize::from(matches!(over, Over::Cheat { below: true, .. }))
+        };
+        let section = target.section.clone();
+        let group = dragged.group;
+        let moved = from.clone();
+        self.reorder(
+            move |cheats| {
+                if group {
+                    cheat_groups::move_group(cheats, &from, to);
+                } else {
+                    cheat_groups::move_cheat(cheats, from.start, to, section);
+                }
+            },
+            |i| cheat_groups::place_after_move(i, &moved, to),
+            window,
+            cx,
+        );
+    }
+
+    /// Puts the cheats of each section together.
+    fn gather(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = Self::entry(cx) else { return };
+        let order = cheat_groups::gathered(&entry.list.cheats);
+        let places = order.clone();
+        self.reorder(
+            move |cheats| *cheats = order.iter().map(|i| cheats[*i].clone()).collect(),
+            |i| places.iter().position(|p| *p == i).unwrap_or(i),
+            window,
+            cx,
+        );
+    }
+
+    /// A new cheat at the end of a group.
+    fn add_to_group(&mut self, group: &Group, window: &mut Window, cx: &mut Context<Self>) {
+        let (at, section) = (group.cheats.end, group.section.clone());
+        self.fold(&section, false, cx);
+        self.update_list(cx, |list| {
+            let cheat = Cheat {
+                name: "New cheat".into(),
+                enabled: true,
+                section,
+                ..Default::default()
+            };
+            list.cheats.insert(at.min(list.cheats.len()), cheat);
+        });
+        self.loaded = None;
+        self.select(at, window, cx);
+        self.name.update(cx, |s, cx| s.focus(window, cx));
     }
 
     fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
@@ -376,47 +678,43 @@ impl CheatManager {
         let last = Self::entry(cx)
             .map(|e| e.list.cheats.len().saturating_sub(1))
             .unwrap_or(0);
+        self.fold(&None, false, cx);
+        self.loaded = None;
         self.select(last, window, cx);
         self.name.update(cx, |s, cx| s.focus(window, cx));
     }
 
     fn remove_cheat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.selected;
-        let Some((file, cheat)) =
-            Self::entry(cx).and_then(|e| Some((e.file, e.list.cheats.get(index)?.clone())))
-        else {
+        let Some(mut entry) = Self::entry(cx) else {
             return;
         };
-        self.update_list(cx, |list| {
-            list.cheats.remove(index);
-        });
+        let Some(removed) = cheat_groups::remove(&mut entry.list.cheats, index) else {
+            return;
+        };
+        let file = entry.file;
+        cheats::put_list(cx, &file, entry.list);
         self.loaded = None;
         let count = Self::entry(cx).map(|e| e.list.cheats.len()).unwrap_or(0);
         self.select(index.min(count.saturating_sub(1)), window, cx);
-        let name = if cheat.name.is_empty() {
-            "Untitled"
-        } else {
-            &cheat.name
-        };
+        let name = title(&removed.cheat);
         let text = format!("Deleted the cheat \"{name}\".");
         let game = cheats::loaded_game(cx);
         let weak = cx.entity().downgrade();
         notifications::with_action(cx, text, "Undo", move |window, cx| {
-            if !cheats::restore_cheat(cx, &game, &file, index, cheat.clone()) {
+            let Some(at) = cheats::restore_cheat(cx, &game, &file, removed.clone()) else {
                 notifications::error(
                     cx,
-                    format!(
-                        "\"{}\" could not be put back: its list is not open.",
-                        cheat.name
-                    ),
+                    format!("\"{name}\" could not be put back: its list is not open."),
                     target::OUTPUT_CHANNEL,
                 );
                 return;
-            }
+            };
             let _ = weak.update(cx, |this, cx| {
                 if Self::entry(cx).is_some_and(|e| e.file == file) {
+                    this.fold(&removed.cheat.section, false, cx);
                     this.loaded = None;
-                    this.select(index, window, cx);
+                    this.select(at, window, cx);
                 }
             });
         });
@@ -537,7 +835,7 @@ impl CheatManager {
                             Ok(t) => this.say(t, false, cx),
                             Err(e) => this.say(e, true, cx),
                         }
-                        this.check_engine(cx);
+                        this.ask_engine(cx);
                     });
                 }
             };
@@ -585,92 +883,77 @@ impl Focusable for CheatManager {
     }
 }
 
-fn tick(checked: bool, partly: bool) -> gpui_kit::Div {
-    div()
-        .size(px(15.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(3.))
-        .bg(theme::input_bg())
-        .border_1()
-        .border_color(theme::input_border())
-        .when(checked, |d| d.child(icon(icons::CHECK, px(13.))))
-        .when(partly && !checked, |d| {
-            d.child(div().w(px(7.)).h(px(2.)).bg(theme::foreground()))
-        })
+fn title(c: &Cheat) -> String {
+    if c.name.is_empty() {
+        "Untitled".into()
+    } else {
+        c.name.clone()
+    }
 }
 
-impl Render for CheatManager {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        cheats::ensure_loaded(cx);
-        let entry = Self::entry(cx);
-        let lists: Vec<cheats::ListFile> = cheats::lists(cx).to_vec();
-        let shown = match (&entry, &self.loaded) {
-            (Some(e), Some(l)) => {
-                l.file == e.file
-                    && l.index == self.selected
-                    && l.place(&e.list.cheats) == Some(self.selected)
-            }
-            (None, None) => true,
-            _ => false,
-        };
-        if !shown {
-            cx.defer_in(window, |this, window, cx| this.load_selected(window, cx));
-        }
-        let connected = target::is_connected(cx);
-        let cheats_list: Vec<Cheat> = entry
-            .as_ref()
-            .map(|e| e.list.cheats.clone())
-            .unwrap_or_default();
-        let enabled = cheats_list.iter().filter(|c| c.enabled).count();
-        let busy = self.busy;
-        let once = self.once;
+fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
+    move |window, cx| Tooltip::new(text).build(window, cx)
+}
 
-        // ── Toolbar ──
+/// Below this width the toolbar's less needed words go, so it stays one row.
+const NARROW: f32 = 800.;
+
+impl CheatManager {
+    fn toolbar(
+        &self,
+        entry: Option<&cheats::ListFile>,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let narrow = self.width.get() < NARROW;
+        let (busy, once) = (self.busy, self.once);
+        let has_list = entry.is_some();
+        let ready = has_list && busy == Busy::None;
+        let state = engine_state(self.engine.as_deref(), self.ticked.as_deref());
+        let word = |text: &str| (!narrow).then(|| text.to_owned());
+
+        let lists: Vec<cheats::ListFile> = cheats::lists(cx).to_vec();
+        let active = entry.map(|e| e.file.clone()).unwrap_or_default();
+        let label: SharedString = entry
+            .map(|e| e.list.title.clone().into())
+            .unwrap_or_else(|| "No cheat lists".into());
         let weak = cx.entity().downgrade();
-        let list_label: SharedString = entry
-            .as_ref()
-            .map(|e| format!("{} ({})", e.list.title, e.list.cheats.len()))
-            .unwrap_or_else(|| "No cheat lists".into())
-            .into();
-        let active_file = entry.as_ref().map(|e| e.file.clone()).unwrap_or_default();
-        let picker = gpui_kit::component::button::Button::new("cm-list")
-            .label(list_label)
-            .dropdown_caret(true)
-            .xsmall()
+        let picker = page::picker("cm-list", label)
+            .max_w(px(if narrow { 130. } else { 200. }))
             .dropdown_menu(move |mut menu, _, _| {
                 for l in &lists {
                     let file = l.file.clone();
                     let weak = weak.clone();
                     menu = menu.item(
                         PopupMenuItem::new(format!("{} ({})", l.list.title, l.list.cheats.len()))
-                            .checked(l.file == active_file)
+                            .checked(l.file == active)
                             .on_click(move |_, window, cx| {
                                 cheats::set_active(cx, &file);
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.select(0, window, cx);
-                                    this.check_engine(cx);
-                                });
+                                let _ = weak.update(cx, |this, cx| this.select(0, window, cx));
                             }),
                     );
                 }
-                menu
+                let item =
+                    |name: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                        let weak = weak.clone();
+                        PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| run(this, window, cx));
+                        })
+                    };
+                if !lists.is_empty() {
+                    menu = menu.separator();
+                }
+                menu.item(item("New List…", Self::new_list))
+                    .item(item("Rename List…", Self::rename_list).disabled(!has_list))
+                    .item(item("Delete List…", Self::delete_list).disabled(!has_list))
             });
+
         let weak = cx.entity().downgrade();
-        let mode = gpui_kit::component::button::Button::new("cm-mode")
-            .label(if once {
-                "Once (memory write)"
-            } else {
-                "Cheat engine (every frame)"
-            })
-            .dropdown_caret(true)
-            .xsmall()
+        let mode = page::picker("cm-mode", if once { "Once" } else { "Every frame" })
             .dropdown_menu(move |mut menu, _, _| {
                 for (value, title) in [
-                    (false, "Cheat engine (every frame)"),
-                    (true, "Once (memory write)"),
+                    (false, "Every frame (the cheat engine)"),
+                    (true, "Once (a memory write)"),
                 ] {
                     let weak = weak.clone();
                     menu = menu.item(PopupMenuItem::new(title).checked(value == once).on_click(
@@ -688,89 +971,133 @@ impl Render for CheatManager {
                 }
                 menu
             });
-        let has_list = entry.is_some();
-        let idle = busy == Busy::None;
-        let toolbar = div()
+
+        let apart = entry.is_some_and(|e| {
+            cheat_groups::gathered(&e.list.cheats)
+                .windows(2)
+                .any(|w| w[0] > w[1])
+        });
+        let applies = self.engine.is_some();
+        let weak = cx.entity().downgrade();
+        let more = page::more("cm-more").dropdown_menu(move |menu, _, _| {
+            let item =
+                |name: &'static str,
+                 enabled: bool,
+                 run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(name)
+                        .disabled(!enabled)
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| run(this, window, cx));
+                        })
+                };
+            menu.item(item("Compile the Ticked Cheats", ready, |this, w, cx| {
+                this.run(Busy::Compile, w, cx)
+            }))
+            .item(item("Check Conflicts", ready, |this, _, cx| {
+                this.check_conflicts(cx)
+            }))
+            .item(item("Save as .bin…", ready, |this, w, cx| {
+                this.run(Busy::Save, w, cx)
+            }))
+            .separator()
+            .item(item("Put Each Section Together", apart, Self::gather))
+            .separator()
+            .item(item("Stop Applying This List", applies, |this, _, cx| {
+                this.stop_applying(cx)
+            }))
+        });
+
+        let (colour, words, about) = match state {
+            _ if !connected => (
+                None,
+                "No emulator",
+                "Start an emulator to send cheats to its game.",
+            ),
+            Engine::Off => (
+                None,
+                "Not applied",
+                "The cheat engine holds nothing of this list: send it.",
+            ),
+            Engine::On => (
+                Some(GREEN),
+                "Applied",
+                "The cheat engine holds the ticked cheats, as they are now.",
+            ),
+            Engine::Unknown => (
+                None,
+                "Applied before",
+                "The cheat engine holds codes of this list, but not sent from here: send it to be sure they are these.",
+            ),
+            Engine::Changed => (
+                Some(AMBER),
+                "Changed since sent",
+                "The cheat engine still holds what was sent before: send the list again.",
+            ),
+        };
+        let pill = div()
+            .id("cm-engine")
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
-            .gap(px(4.))
-            .px(px(10.))
-            .py(px(6.))
-            .border_b_1()
-            .border_color(theme::widget_border())
+            .gap(px(6.))
+            .px(px(4.))
+            .text_color(colour.map(rgb).unwrap_or(theme::description_foreground()))
+            .child(dot(colour, colour.is_some()))
+            .child(words)
+            .tooltip(tip(about));
+
+        page::toolbar()
+            .flex_nowrap()
+            .overflow_hidden()
             .child(picker)
+            .child(page::separator())
             .child(
-                tool(
-                    "cm-new-list",
-                    icons::NEW_FILE,
-                    Some("New List".into()),
-                    true,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.new_list(window, cx))),
-            )
-            .child(
-                tool("cm-rename", icons::EDIT, None, has_list, false)
-                    .on_click(cx.listener(|this, _, window, cx| this.rename_list(window, cx))),
-            )
-            .child(
-                tool("cm-delete-list", icons::TRASH, None, has_list, false)
-                    .on_click(cx.listener(|this, _, window, cx| this.delete_list(window, cx))),
-            )
-            .child(div().w(px(8.)))
-            .child(
-                tool(
-                    "cm-new-cheat",
-                    icons::ADD,
-                    Some("New Cheat".into()),
-                    true,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.add_cheat(window, cx))),
+                tool("cm-new-cheat", icons::ADD, word("New Cheat"), true, false)
+                    .flex_none()
+                    .tooltip(tip("New Cheat"))
+                    .on_click(cx.listener(|this, _, window, cx| this.add_cheat(window, cx))),
             )
             .child(
                 tool(
                     "cm-paste",
                     icons::CLIPPY,
-                    Some("Paste".into()),
+                    word("Paste"),
                     true,
                     self.paste_open,
                 )
+                .flex_none()
+                .tooltip(tip(
+                    "Add cheats from text: names, each with its codes under it",
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.paste_open = !this.paste_open;
                     cx.notify();
                 })),
             )
-            .child(div().w(px(8.)))
-            .child(
-                tool(
-                    "cm-compile",
-                    icons::SYMBOL_EVENT,
-                    Some(if busy == Busy::Compile {
-                        "Compiling…".into()
-                    } else {
-                        "Compile".into()
-                    }),
-                    has_list && idle,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.run(Busy::Compile, window, cx))),
-            )
+            .child(div().flex_1())
+            .child(pill)
+            .child(page::separator())
             .child(
                 tool(
                     "cm-send",
                     icons::PLAY,
-                    Some(if busy == Busy::Send {
-                        "Sending…".into()
-                    } else if once {
-                        "Send Once".into()
-                    } else {
-                        "Send to Engine".into()
+                    Some(match busy {
+                        Busy::Send => "Sending…".into(),
+                        Busy::Compile => "Compiling…".into(),
+                        Busy::Check => "Checking…".into(),
+                        _ => "Send".into(),
                     }),
-                    has_list && idle && connected,
-                    true,
+                    ready && connected,
+                    // Quiet once there is nothing new to send.
+                    once || state != Engine::On,
                 )
+                .flex_none()
+                .tooltip(tip(if once {
+                    "Write the ticked cheats' codes to memory once"
+                } else {
+                    "Have the cheat engine apply the ticked cheats, every frame"
+                }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if connected {
                         this.run(Busy::Send, window, cx)
@@ -778,194 +1105,98 @@ impl Render for CheatManager {
                 })),
             )
             .child(mode)
-            .child(
-                tool(
-                    "cm-conflicts",
-                    icons::WARNING,
-                    Some(if busy == Busy::Check {
-                        "Checking…".into()
-                    } else {
-                        "Check Conflicts".into()
-                    }),
-                    has_list && idle,
-                    false,
-                )
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        "Which ticked cheats write the same memory",
-                    )
-                    .build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.check_conflicts(cx))),
-            )
-            .child(
-                tool(
-                    "cm-save",
-                    icons::SAVE,
-                    Some("Save .bin".into()),
-                    has_list && idle,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.run(Busy::Save, window, cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .px(px(8.))
-                    .h(px(22.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if self.engine_on {
-                        rgb(0x3c8a3c)
-                    } else {
-                        theme::widget_border()
-                    })
-                    .text_size(px(11.5))
-                    .text_color(if self.engine_on {
-                        rgb(0x89d185)
-                    } else {
-                        theme::description_foreground()
-                    })
-                    .child(div().size(px(7.)).rounded_full().bg(if self.engine_on {
-                        rgb(0x89d185)
-                    } else {
-                        rgb(0x6e6e6e)
-                    }))
-                    .child(if self.engine_on {
-                        "Engine on"
-                    } else {
-                        "Engine off"
-                    }),
-            )
-            .when(!connected, |d| {
-                d.child(
-                    div()
-                        .text_color(theme::description_foreground())
-                        .child("No emulator"),
-                )
-            });
+            .child(more)
+    }
 
-        // ── The list ──
+    fn list_pane(
+        &mut self,
+        entry: Option<&cheats::ListFile>,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let cheats_list: &[Cheat] = entry.map(|e| e.list.cheats.as_slice()).unwrap_or_default();
+        let file = entry.map(|e| e.file.clone()).unwrap_or_default();
+        self.read_folded(&file, cx);
         let query = self.filter.read(cx).value().to_lowercase();
+        let found = |c: &Cheat| {
+            query.is_empty()
+                || c.name.to_lowercase().contains(&query)
+                || c.source.to_lowercase().contains(&query)
+                || c.section
+                    .as_ref()
+                    .is_some_and(|s| s.to_lowercase().contains(&query))
+        };
+        // Where a drag would drop, while there is one.
+        let over = self.over.filter(|_| cx.has_active_drag());
         let mut rows = div()
             .id("cm-rows")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
-        if lists_empty(cx) {
-            rows = rows.child(
-                div()
-                    .p(px(10.))
-                    .text_color(theme::description_foreground())
-                    .line_height(relative(1.5))
-                    .child(
-                        "This game has no cheat lists yet. Make one with New List, or paste codes.",
-                    ),
-            );
+            .pb(px(12.))
+            .overflow_y_scroll()
+            .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| {
+                if let Some(over) = this.over.take() {
+                    this.drop_on(dragged, over, window, cx);
+                }
+            }));
+        let hint = |text: &'static str| muted(text).p(px(10.)).line_height(relative(1.5));
+        if entry.is_none() {
+            rows = rows.child(hint(
+                "This game has no cheat lists yet. Add a cheat with New Cheat, or paste codes.",
+            ));
         } else if cheats_list.is_empty() {
-            rows = rows.child(
-                div()
-                    .p(px(10.))
-                    .text_color(theme::description_foreground())
-                    .child("This list is empty: add cheats with New Cheat or Paste."),
-            );
+            rows = rows.child(hint(
+                "This list is empty: add cheats with New Cheat or Paste.",
+            ));
+        } else if !cheats_list.iter().any(&found) {
+            rows = rows.child(hint("No cheat has that in its name, section or codes."));
         }
-        for (index, c) in cheats_list.iter().enumerate() {
-            if !query.is_empty()
-                && !c.name.to_lowercase().contains(&query)
-                && !c
-                    .section
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&query)
-                && !c.source.to_lowercase().contains(&query)
-            {
+        let groups = cheat_groups::groups(cheats_list);
+        // A list without sections needs no headings.
+        let headings = groups.len() > 1 || groups.iter().any(|g| g.section.is_some());
+        for g in &groups {
+            let shown: Vec<usize> = g
+                .cheats
+                .clone()
+                .filter(|i| found(&cheats_list[*i]))
+                .collect();
+            if shown.is_empty() {
                 continue;
             }
-            let dot =
-                cheats::compiled(cx, &c.source).map(|r| if r.errors { 0xf14c4c } else { 0x89d185 });
-            let selected = index == self.selected;
-            let on = c.enabled;
-            rows = rows.child(
-                div()
-                    .id(SharedString::from(format!("cm-row-{index}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .h(px(24.))
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(theme::list_active_selection()))
-                    .when(!selected, |d| d.hover(|s| s.bg(theme::toolbar_hover())))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select(index, window, cx)),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("cm-tick-{index}")))
-                            .child(tick(on, false))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.update_list(cx, |list| {
-                                    if let Some(c) = list.cheats.get_mut(index) {
-                                        c.enabled = !c.enabled;
-                                    }
-                                });
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(!on, |d| d.text_color(theme::description_foreground()))
-                            .child(match &c.section {
-                                Some(s) => format!(
-                                    "{s} › {}",
-                                    if c.name.is_empty() {
-                                        "Untitled"
-                                    } else {
-                                        &c.name
-                                    }
-                                ),
-                                None => {
-                                    if c.name.is_empty() {
-                                        "Untitled".into()
-                                    } else {
-                                        c.name.clone()
-                                    }
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme::description_foreground())
-                            .text_size(px(11.))
-                            .child(
-                                c.source
-                                    .lines()
-                                    .filter(|l| !l.trim().is_empty())
-                                    .count()
-                                    .to_string(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .size(px(7.))
-                            .rounded_full()
-                            .when_some(dot, |d, color| d.bg(rgb(color))),
-                    ),
-            );
+            // What the filter found is never hidden in a fold.
+            let folded = headings && query.is_empty() && self.is_folded(&g.section);
+            if headings {
+                rows = rows.child(self.heading(
+                    &file,
+                    g,
+                    &cheats_list[g.cheats.clone()],
+                    folded,
+                    over,
+                    cx,
+                ));
+            }
+            if folded {
+                continue;
+            }
+            for index in shown {
+                rows = rows.child(self.row(
+                    &file,
+                    index,
+                    &cheats_list[index],
+                    connected,
+                    headings,
+                    over,
+                    cx,
+                ));
+            }
         }
-        let all = !cheats_list.is_empty() && enabled == cheats_list.len();
-        let list_pane = div()
-            .w(px(280.))
+
+        let all = cheat_groups::ticks(cheats_list);
+        let on = cheats_list.iter().filter(|c| c.enabled).count();
+        div()
+            .w(px(290.))
             .flex_none()
             .flex()
             .flex_col()
@@ -975,31 +1206,307 @@ impl Render for CheatManager {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
+                    .gap(px(8.))
+                    .px(px(10.))
                     .py(px(6.))
                     .child(
                         div()
                             .id("cm-tick-all")
-                            .child(tick(all, enabled > 0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .cursor_pointer()
+                            .child(page::check(all == Ticks::All, all == Ticks::Some))
+                            .tooltip(tip("Tick every cheat, or none"))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.update_list(cx, |list| {
-                                    for c in &mut list.cheats {
-                                        c.enabled = !all;
-                                    }
+                                    cheat_groups::toggle_all(&mut list.cheats)
                                 })
                             })),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(theme::description_foreground())
-                            .child(format!("{enabled} / {} on", cheats_list.len())),
-                    )
+                    .child(muted(format!("{on} of {} on", cheats_list.len())).flex_none())
                     .child(div().flex_1().child(Input::new(&self.filter).xsmall())),
             )
-            .child(rows);
+            .child(rows)
+    }
+
+    /// A section's heading: folds it, ticks all of it, drags all of it.
+    fn heading(
+        &self,
+        file: &str,
+        group: &Group,
+        cheats: &[Cheat],
+        folded: bool,
+        over: Option<Over>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let start = group.cheats.start;
+        let range = group.cheats.clone();
+        let state = cheat_groups::ticks(cheats);
+        let on = cheats.iter().filter(|c| c.enabled).count();
+        let name: SharedString = group
+            .section
+            .clone()
+            .unwrap_or_else(|| "No section".into())
+            .into();
+        let hovered: SharedString = format!("cm-group-{start}").into();
+        let (section, adding) = (group.section.clone(), group.clone());
+        self.draggable(
+            div().id(hovered.clone()),
+            Dragged {
+                file: file.to_owned(),
+                cheats: range.clone(),
+                group: true,
+                title: format!("{name} ({})", cheats.len()).into(),
+            },
+            move |_| Over::Group(start),
+            cx,
+        )
+        .group(hovered.clone())
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .h(px(26.))
+        .mt(px(2.))
+        .pl(px(6.))
+        .pr(px(10.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::list_hover()))
+        .when(over == Some(Over::Group(start)), |d| {
+            d.bg(theme::editor_group_drop_bg())
+        })
+        .on_click(cx.listener(move |this, _, _, cx| this.fold(&section, !folded, cx)))
+        .child(icon(
+            if folded {
+                icons::CHEVRON_RIGHT
+            } else {
+                icons::CHEVRON_DOWN
+            },
+            px(14.),
+        ))
+        .child(
+            div()
+                .id(SharedString::from(format!("cm-group-tick-{start}")))
+                .child(page::check(state == Ticks::All, state == Ticks::Some))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.update_list(cx, |list| {
+                        if let Some(cheats) = list.cheats.get_mut(range.clone()) {
+                            cheat_groups::toggle_all(cheats);
+                        }
+                    });
+                })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .when(group.section.is_none(), |d| {
+                    d.text_color(theme::description_foreground())
+                })
+                .child(name),
+        )
+        .child(
+            parts::action_button(format!("cm-group-add-{start}"), icons::ADD)
+                .invisible()
+                .group_hover(hovered, |s| s.visible())
+                .tooltip(tip("New cheat in this section"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.add_to_group(&adding, window, cx)
+                })),
+        )
+        .child(muted(format!("{on}/{}", cheats.len())).text_size(px(12.)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn row(
+        &self,
+        file: &str,
+        index: usize,
+        c: &Cheat,
+        connected: bool,
+        indented: bool,
+        over: Option<Over>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let compiled = cheats::compiled(cx, &c.source);
+        let wrong = compiled.as_ref().is_some_and(|r| r.errors);
+        let codes = compiled.map(|r| r.code_list());
+        let selected = index == self.selected;
+        let on = c.enabled;
+        let mark = if connected {
+            mark(on, self.engine.as_deref(), codes.as_deref())
+        } else {
+            Mark::None
+        };
+        let line = match over {
+            Some(Over::Cheat { index: i, below }) if i == index => Some(below),
+            _ => None,
+        };
+        self.draggable(
+            div().id(SharedString::from(format!("cm-row-{index}"))),
+            Dragged {
+                file: file.to_owned(),
+                cheats: index..index + 1,
+                group: false,
+                title: title(c).into(),
+            },
+            move |below| Over::Cheat { index, below },
+            cx,
+        )
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .pl(px(if indented { 26. } else { 10. }))
+        .pr(px(10.))
+        .h(px(24.))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(theme::list_active_selection()))
+        .when(!selected, |d| d.hover(|s| s.bg(theme::toolbar_hover())))
+        .on_click(cx.listener(move |this, _, window, cx| this.select(index, window, cx)))
+        .child(
+            div()
+                .id(SharedString::from(format!("cm-tick-{index}")))
+                .child(page::check(on, false))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.update_list(cx, |list| {
+                        if let Some(c) = list.cheats.get_mut(index) {
+                            c.enabled = !c.enabled;
+                        }
+                    });
+                })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(!on, |d| d.text_color(theme::description_foreground()))
+                .child(title(c)),
+        )
+        .when(wrong, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("cm-wrong-{index}")))
+                    .child(icon(icons::ERROR, px(14.)).text_color(rgb(0xf14c4c)))
+                    .tooltip(tip("Its codes do not compile")),
+            )
+        })
+        .when_some(
+            match mark {
+                Mark::None => None,
+                Mark::Held => Some((GREEN, true, "The cheat engine applies it")),
+                Mark::Waiting => Some((
+                    if self.engine.as_ref().is_some_and(|e| !e.is_empty()) {
+                        AMBER
+                    } else {
+                        0x8b8b8b
+                    },
+                    false,
+                    if self.engine.as_ref().is_some_and(|e| e.is_empty()) {
+                        "Ticked; whether the cheat engine applies it is not known: send the list"
+                    } else {
+                        "Ticked, but the cheat engine does not apply it yet: send the list"
+                    },
+                )),
+                Mark::Stale => Some((
+                    AMBER,
+                    true,
+                    "No longer ticked, but the cheat engine applies it until the list is sent",
+                )),
+            },
+            |d, (colour, filled, about)| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("cm-mark-{index}")))
+                        .p(px(2.))
+                        .child(dot(Some(colour), filled))
+                        .tooltip(tip(about)),
+                )
+            },
+        )
+        .when_some(line, |d, below| {
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .bg(theme::focus_border())
+                    .when(below, |d| d.bottom_0())
+                    .when(!below, |d| d.top_0()),
+            )
+        })
+    }
+
+    /// Makes a row something to drag, and to drag over: `over` says where the pointer is, given whether it is in the
+    /// row's lower half.
+    fn draggable(
+        &self,
+        row: gpui_kit::Stateful<gpui_kit::Div>,
+        dragged: Dragged,
+        over: impl Fn(bool) -> Over + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let weak = cx.entity().downgrade();
+        row.on_drag(dragged, move |dragged, _, _, cx| {
+            let _ = weak.update(cx, |this, _| this.over = None);
+            cx.new(|_| dragged.clone())
+        })
+        .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Dragged>, _, cx| {
+            if !e.bounds.contains(&e.event.position) {
+                return;
+            }
+            let over = Some(over(e.event.position.y > e.bounds.center().y));
+            if this.over != over {
+                this.over = over;
+                cx.notify();
+            }
+        }))
+    }
+}
+
+/// A round mark: filled, or a ring.
+fn dot(colour: Option<u32>, filled: bool) -> gpui_kit::Div {
+    let colour = rgb(colour.unwrap_or(0x6e6e6e));
+    div()
+        .size(px(8.))
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(colour)
+        .when(filled, |d| d.bg(colour))
+}
+
+impl Render for CheatManager {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cheats::ensure_loaded(cx);
+        let entry = Self::entry(cx);
+        self.follow_list(&entry, cx);
+        let shown = match (&entry, &self.loaded) {
+            (Some(e), Some(l)) => {
+                l.file == e.file
+                    && l.index == self.selected
+                    && l.place(&e.list.cheats) == Some(self.selected)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !shown {
+            cx.defer_in(window, |this, window, cx| this.load_selected(window, cx));
+        }
+        let connected = target::is_connected(cx);
+        let toolbar = self.toolbar(entry.as_ref(), connected, cx);
+        let list_pane = self.list_pane(entry.as_ref(), connected, cx);
+        let cheats_list: &[Cheat] = entry
+            .as_ref()
+            .map(|e| e.list.cheats.as_slice())
+            .unwrap_or_default();
 
         // ── The selected cheat ──
         let cheat = cheats_list.get(self.selected).cloned();
@@ -1007,8 +1514,7 @@ impl Render for CheatManager {
             None => div()
                 .flex_1()
                 .p(px(16.))
-                .text_color(theme::description_foreground())
-                .child("Select a cheat to edit it.")
+                .child(muted("Select a cheat to edit it."))
                 .into_any_element(),
             Some(c) => {
                 let result = cheats::compiled(cx, &c.source);
@@ -1038,7 +1544,7 @@ impl Render for CheatManager {
                                     .items_center()
                                     .gap(px(5.))
                                     .cursor_pointer()
-                                    .child(tick(on, false))
+                                    .child(page::check(on, false))
                                     .child("On")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let index = this.selected;
@@ -1096,21 +1602,17 @@ impl Render for CheatManager {
                                     .items_center()
                                     .gap(px(6.))
                                     .child(
-                                        div()
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .child("Compiled"),
+                                        page::section_title("Compiled"),
                                     )
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .text_color(theme::description_foreground())
-                                            .child(match &result {
+                                        muted(match &result {
                                                 Some(r) => cheats::plural(r.codes.len(), "code"),
                                                 None if c.source.trim().is_empty() => {
                                                     "no source".into()
                                                 }
                                                 None => "compiling…".into(),
-                                            }),
+                                            })
+                                            .flex_1(),
                                     )
                                     .child(
                                         tool(
@@ -1131,10 +1633,7 @@ impl Render for CheatManager {
                             )
                             .when_some(result.filter(|r| r.errors), |d, r| {
                                 d.children(r.diagnostics.into_iter().filter(|d| d.error).map(|x| {
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(0xf48771))
-                                        .child(format!("line {}: {}", x.line, x.message))
+                                    page::problem(format!("line {}: {}", x.line, x.message))
                                 }))
                             })
                             .child(
@@ -1156,10 +1655,12 @@ impl Render for CheatManager {
         div()
             .id("cheat-manager")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::editor_bg())
+            .child(page::measure(&self.width, NARROW))
             .child(toolbar)
             .when(self.paste_open, |d| {
                 d.child(
@@ -1187,19 +1688,38 @@ impl Render for CheatManager {
                                 .items_center()
                                 .gap(px(6.))
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .text_size(px(12.))
-                                        .text_color(theme::description_foreground())
-                                        .child("One cheat per #Name, [Name] or name line above its codes."),
+                                    muted(
+                                        "One cheat per #Name, [Name] or name line above its codes.",
+                                    )
+                                    .flex_1(),
                                 )
-                                .child(tool("cm-paste-cancel", icons::CLOSE, Some("Cancel".into()), true, false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.paste_open = false;
-                                        cx.notify();
-                                    })))
-                                .child(tool("cm-paste-add", icons::ADD, Some("Add".into()), true, true)
-                                    .on_click(cx.listener(|this, _, window, cx| this.paste(window, cx)))),
+                                .child(
+                                    tool(
+                                        "cm-paste-cancel",
+                                        icons::CLOSE,
+                                        Some("Cancel".into()),
+                                        true,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.paste_open = false;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    tool(
+                                        "cm-paste-add",
+                                        icons::ADD,
+                                        Some("Add".into()),
+                                        true,
+                                        true,
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.paste(window, cx)),
+                                    ),
+                                ),
                         ),
                 )
             })
@@ -1208,24 +1728,51 @@ impl Render for CheatManager {
                     div()
                         .px(px(10.))
                         .py(px(5.))
-                        .text_size(px(12.))
                         .border_b_1()
                         .border_color(theme::widget_border())
-                        .text_color(if error { rgb(0xf48771) } else { theme::description_foreground() })
+                        .text_color(if error {
+                            rgb(0xf48771)
+                        } else {
+                            theme::description_foreground()
+                        })
                         .child(text),
                 )
             })
-            .child(div().flex().flex_1().min_h_0().child(list_pane).child(editor))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list_pane)
+                    .child(editor),
+            )
     }
-}
-
-fn lists_empty(cx: &App) -> bool {
-    cheats::lists(cx).is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn code(code: u32) -> Code {
+        Code { code, value: 1 }
+    }
+
+    #[test]
+    fn says_what_the_engine_holds() {
+        let (a, b) = (code(0x2010_0000), code(0x2010_0004));
+        assert_eq!(engine_state(None, Some(&[a])), Engine::Off);
+        assert_eq!(engine_state(Some(&[a, b]), Some(&[a, b])), Engine::On);
+        assert_eq!(engine_state(Some(&[a, b]), Some(&[a])), Engine::Changed);
+        assert_eq!(engine_state(Some(&[]), Some(&[a])), Engine::Unknown);
+        // It does not compile any more.
+        assert_eq!(engine_state(Some(&[a]), None), Engine::Changed);
+        let held: &[Code] = &[a];
+        assert_eq!(mark(true, Some(held), Some(&[a])), Mark::Held);
+        assert_eq!(mark(true, Some(held), Some(&[b])), Mark::Waiting);
+        assert_eq!(mark(true, None, Some(&[a])), Mark::Waiting);
+        assert_eq!(mark(false, Some(held), Some(&[a])), Mark::Stale);
+        assert_eq!(mark(false, Some(held), Some(&[b])), Mark::None);
+    }
 
     #[test]
     fn the_fields_follow_their_cheat_not_its_place() {

@@ -1,16 +1,22 @@
 //! The Cheat Scanner (`web/src/contrib/console/scanner.ts`, `scannerEditor.tsx`), as Code Designer's: a Cheat
 //! Engine-style first scan / next scan for values in memory, run in the emulator (CDP's Search, so memory never leaves
 //! it), with the results' values now, write a value, open an address in Memory, copy results as cheat codes, and look
-//! for pointer chains that lead to a result.
+//! for pointer chains that lead to a result. The page says which step comes next, and keeps the results and the saved
+//! addresses beside each other (one above the other in a narrow tab), each scrolling by itself.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     App, AppContext, AsyncApp, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window,
-    component::input::{Input, InputState},
+    StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    component::input::{Input, InputEvent, InputState},
     component::menu::{DropdownMenu, PopupMenuItem},
+    component::tooltip::Tooltip,
     component::{Disableable, Sizable},
     div,
     prelude::FluentBuilder,
@@ -27,8 +33,8 @@ use crate::{
     base::icons::{self, icon},
     theme,
     workbench::{
-        page::{muted, tool},
-        quick_input,
+        page::{self, muted, problem, section_title, tool},
+        parts, quick_input,
     },
 };
 
@@ -321,6 +327,46 @@ pub fn format_value(bytes: &[u8], t: ScanType, hex: bool, big_endian: bool) -> S
     }
 }
 
+// ── The steps ───────────────────────────────────────────────────────────────
+
+const STEPS: [&str; 3] = [
+    "Choose the type and value",
+    "Change it in the game",
+    "Next scan",
+];
+
+/// What to do now, given what the scan so far found (None: there is none yet).
+fn next_step(results: Option<u64>) -> String {
+    match results {
+        None => "Type what the value is in the game now, then First Scan. Not a number you can see (a health bar)? Choose Unknown initial value.".into(),
+        Some(0) => "Nothing is left. Undo Scan and compare another way, or start a New Scan with another type.".into(),
+        Some(n @ 1..=10) => format!(
+            "{} left: write another value to {} (the pencil) and see whether the game follows, then keep the right one with +.",
+            if n == 1 { "One address is".into() } else { format!("{n} addresses are") },
+            if n == 1 { "it" } else { "each" },
+        ),
+        Some(_) => "Make the value change in the game, say how it changed (or type what it is now), then Next Scan. Again, until few are left.".into(),
+    }
+}
+
+/// Below this width the saved addresses go under the results.
+const NARROW: f32 = 860.;
+
+fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
+    move |window, cx| Tooltip::new(text).build(window, cx)
+}
+
+/// A button in a row of results or saved addresses.
+fn row_button(
+    id: String,
+    glyph: icons::Glyph,
+    about: &'static str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    parts::action_button(id, glyph)
+        .cursor_pointer()
+        .tooltip(tip(about))
+}
+
 // ── The editor ──────────────────────────────────────────────────────────────
 
 /// A running search: what it looks for, and how far it got.
@@ -350,13 +396,23 @@ pub struct Scanner {
     busy: Option<String>,
     problem: Option<String>,
     pointers: Option<(u64, Result<Vec<String>, String>)>,
+    width: Rc<Cell<f32>>,
     _poll: Task<()>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Scanner {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
         let value2 = cx.new(|cx| InputState::new(window, cx).placeholder("and"));
+        let enter = |input: &Entity<InputState>, cx: &mut Context<Self>| {
+            cx.subscribe(input, |this, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) && this.busy.is_none() {
+                    this.scan(cx)
+                }
+            })
+        };
+        let subscriptions = [enter(&value, cx), enter(&value2, cx)];
         // The values now, while results show.
         let poll = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
@@ -393,7 +449,9 @@ impl Scanner {
             busy: None,
             problem: None,
             pointers: None,
+            width: Rc::new(Cell::new(f32::MAX)),
             _poll: poll,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -696,17 +754,9 @@ impl Scanner {
     /// The addresses kept for this game: held, renamed, written, opened in Memory, copied as codes.
     fn saved(&self, console: &str, cx: &mut Context<Self>) -> gpui_kit::Div {
         let list = saved_addresses::list(cx).to_vec();
-        let mut section = div().flex().flex_col().px(px(12.)).py(px(8.)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(26.))
-                .child(
-                    div()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("Saved Addresses"),
-                )
+        let section = div().flex().flex_col().min_h_0().child(
+            title_row(section_title("Saved Addresses"))
+                .child(muted(format!("{}", list.len())))
                 .child(div().flex_1())
                 .child(
                     tool(
@@ -722,9 +772,18 @@ impl Scanner {
         if list.is_empty() {
             return section.child(
                 muted("Keep an address with + beside a result. Its value can be named, changed and frozen here.")
-                    .text_size(px(12.)),
+                    .px(px(12.))
+                    .line_height(relative(1.5)),
             );
         }
+        let mut rows = div()
+            .id("saved-rows")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pb(px(8.));
         for (i, s) in list.into_iter().enumerate() {
             let be = Self::is_big_endian(&s.space, cx);
             let frozen = saved_addresses::is_frozen(&s, cx);
@@ -739,32 +798,15 @@ impl Scanner {
                 .unwrap_or_default()
                 .join("\n");
             let [go, freeze, name, write, gone] = std::array::from_fn(|_| s.clone());
-            section = section.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .h(px(24.))
-                    .text_size(px(12.5))
+            let about = s.t.label();
+            rows = rows.child(
+                result_row()
                     .child(
                         div()
                             .id(SharedString::from(format!("saved-freeze-{i}")))
-                            .size(px(16.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(3.))
-                            .bg(theme::input_bg())
-                            .border_1()
-                            .border_color(theme::input_border())
-                            .when(frozen, |d| d.child(icon(icons::CHECK, px(14.))))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Freeze: keep writing this value",
-                                )
-                                .build(window, cx)
-                            })
+                            .cursor_pointer()
+                            .child(page::check(frozen, false))
+                            .tooltip(tip("Freeze: keep writing this value"))
                             .on_click(move |_, _, cx| {
                                 saved_addresses::set_frozen(
                                     &freeze.space,
@@ -777,7 +819,8 @@ impl Scanner {
                     .child(
                         div()
                             .id(SharedString::from(format!("saved-name-{i}")))
-                            .w(px(150.))
+                            .flex_1()
+                            .min_w(px(60.))
                             .truncate()
                             .cursor_pointer()
                             .child(if s.name.is_empty() {
@@ -788,6 +831,7 @@ impl Scanner {
                             .when(s.name.is_empty(), |d| {
                                 d.text_color(theme::description_foreground())
                             })
+                            .tooltip(tip("Rename"))
                             .on_click(move |_, window, cx| {
                                 let (space, address) = (name.space.clone(), name.address);
                                 quick_input::prompt_with(
@@ -801,59 +845,49 @@ impl Scanner {
                                 )
                             }),
                     )
+                    .child(address_link(format!("saved-go-{i}"), go.space, go.address))
                     .child(
                         div()
-                            .id(SharedString::from(format!("saved-go-{i}")))
-                            .w(px(80.))
-                            .font_family(theme::MONO_FONT)
-                            .text_color(theme::text_link())
-                            .cursor_pointer()
-                            .child(format!("{:08X}", s.address))
-                            .on_click(move |_, window, cx| {
-                                super::memory::show(go.space.clone(), go.address, window, cx)
-                            }),
-                    )
-                    .child(muted(s.t.label()).w(px(120.)).truncate().text_size(px(12.)))
-                    .child(
-                        div()
-                            .w(px(140.))
+                            .id(SharedString::from(format!("saved-now-{i}")))
+                            .w(px(100.))
+                            .flex_none()
                             .truncate()
                             .font_family(theme::MONO_FONT)
                             .when(frozen, |d| d.text_color(theme::text_link()))
-                            .child(now),
+                            .child(now)
+                            .tooltip(tip(about)),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .child(
-                                tool(format!("saved-write-{i}"), icons::EDIT, None, true, false)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.write_saved(&write, window, cx)
-                                    })),
-                            )
-                            .child(
-                                tool(
-                                    format!("saved-code-{i}"),
-                                    icons::COPY,
-                                    None,
-                                    !codes.is_empty(),
-                                    false,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(codes.clone()))
-                                }),
-                            )
-                            .child(
-                                tool(format!("saved-x-{i}"), icons::CLOSE, None, true, false)
-                                    .on_click(move |_, _, cx| {
-                                        saved_addresses::remove(&gone.space, gone.address, cx)
-                                    }),
-                            ),
+                        row_button(
+                            format!("saved-write-{i}"),
+                            icons::EDIT,
+                            "Write another value",
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.write_saved(&write, window, cx),
+                        )),
+                    )
+                    .child(
+                        row_button(
+                            format!("saved-code-{i}"),
+                            icons::COPY,
+                            "Copy as a cheat code",
+                        )
+                        .when(codes.is_empty(), |d| d.opacity(0.4))
+                        .on_click(move |_, _, cx| {
+                            if !codes.is_empty() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(codes.clone()))
+                            }
+                        }),
+                    )
+                    .child(
+                        row_button(format!("saved-x-{i}"), icons::CLOSE, "Remove").on_click(
+                            move |_, _, cx| saved_addresses::remove(&gone.space, gone.address, cx),
+                        ),
                     ),
             );
         }
-        section
+        section.child(rows)
     }
 
     fn write(&mut self, address: pb::Address, window: &mut Window, cx: &mut Context<Self>) {
@@ -944,6 +978,99 @@ impl Scanner {
     }
 }
 
+/// The line over the results and over the saved addresses.
+fn title_row(title: gpui_kit::Div) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .h(px(38.))
+        .px(px(12.))
+        .child(title)
+}
+
+fn result_row() -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .h(px(24.))
+        .px(px(12.))
+        .hover(|s| s.bg(theme::list_hover()))
+}
+
+/// An address that opens in Memory.
+fn address_link(id: String, space: String, address: u64) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .w(px(72.))
+        .flex_none()
+        .font_family(theme::MONO_FONT)
+        .text_color(theme::text_link())
+        .cursor_pointer()
+        .child(format!("{address:08X}"))
+        .tooltip(tip("Show in Memory"))
+        .on_click(move |_, window, cx| super::memory::show(space.clone(), address, window, cx))
+}
+
+/// The three steps, the ones to do now standing out.
+fn steps(first: bool) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .children(STEPS.iter().enumerate().flat_map(|(i, text)| {
+            let now = first == (i == 0);
+            let done = !first && i == 0;
+            [
+                (i > 0).then(|| {
+                    icon(icons::CHEVRON_RIGHT, px(14.))
+                        .text_color(theme::description_foreground())
+                        .into_any_element()
+                }),
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(!now, |d| d.text_color(theme::description_foreground()))
+                        .child(
+                            div()
+                                .size(px(18.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .text_size(px(11.))
+                                .border_1()
+                                .border_color(if now {
+                                    theme::button_bg()
+                                } else {
+                                    theme::input_border()
+                                })
+                                .when(now, |d| {
+                                    d.bg(theme::button_bg()).text_color(theme::button_fg())
+                                })
+                                .map(|d| {
+                                    if done {
+                                        d.child(icon(icons::CHECK, px(12.)))
+                                    } else {
+                                        d.child((i + 1).to_string())
+                                    }
+                                }),
+                        )
+                        .child(*text)
+                        .into_any_element(),
+                ),
+            ]
+            .into_iter()
+            .flatten()
+        }))
+}
+
 impl Focusable for Scanner {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -956,8 +1083,9 @@ impl Render for Scanner {
         let page = div()
             .id("scanner")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
-            .overflow_y_scroll()
+            .overflow_hidden()
             .bg(theme::editor_bg());
         if !connected {
             return page
@@ -968,9 +1096,11 @@ impl Render for Scanner {
         }
         if !target::has_capability(cx, "search") {
             return page
-                .child(div().p(px(16.)).child(muted(
+                .child(page::empty(
+                    icons::SEARCH,
                     "This emulator does not search memory (no Search service).",
-                )))
+                    None,
+                ))
                 .into_any_element();
         }
         let first = self.session.is_none();
@@ -1000,10 +1130,7 @@ impl Render for Scanner {
         let idle = self.busy.is_none();
 
         let weak = cx.entity().downgrade();
-        let type_picker = gpui_kit::component::button::Button::new("scan-type")
-            .label(t.label())
-            .dropdown_caret(true)
-            .xsmall()
+        let type_picker = page::picker("scan-type", t.label())
             .disabled(!first)
             .dropdown_menu(move |mut menu, _, _| {
                 for (value, title) in TYPES {
@@ -1021,11 +1148,8 @@ impl Render for Scanner {
             });
         let weak = cx.entity().downgrade();
         let current = self.compare;
-        let compare_picker = gpui_kit::component::button::Button::new("scan-compare")
-            .label(current.info().0)
-            .dropdown_caret(true)
-            .xsmall()
-            .dropdown_menu(move |mut menu, _, _| {
+        let compare_picker =
+            page::picker("scan-compare", current.info().0).dropdown_menu(move |mut menu, _, _| {
                 for c in &compares {
                     let weak = weak.clone();
                     let c = *c;
@@ -1048,10 +1172,7 @@ impl Render for Scanner {
             .find(|s| s.id == space_id)
             .map(|s| s.name.clone())
             .unwrap_or_default();
-        let space_picker = gpui_kit::component::button::Button::new("scan-space")
-            .label(space_label)
-            .dropdown_caret(true)
-            .xsmall()
+        let space_picker = page::picker("scan-space", space_label)
             .disabled(!first)
             .dropdown_menu(move |mut menu, _, _| {
                 for s in &spaces {
@@ -1077,27 +1198,18 @@ impl Render for Scanner {
                 .items_center()
                 .gap(px(5.))
                 .cursor_pointer()
-                .child(
-                    div()
-                        .size(px(15.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(theme::input_border())
-                        .bg(theme::input_bg())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(on, |d| d.child(icon(icons::CHECK, px(13.)))),
-                )
+                .child(page::check(on, false))
                 .child(label)
         };
         let form = div()
             .flex()
             .flex_col()
             .gap(px(8.))
+            .flex_none()
             .p(px(12.))
             .border_b_1()
             .border_color(theme::widget_border())
+            .child(steps(first))
             .child(
                 div()
                     .flex()
@@ -1107,10 +1219,10 @@ impl Render for Scanner {
                     .child(type_picker)
                     .child(compare_picker)
                     .when(need >= 1, |d| {
-                        d.child(div().w(px(160.)).child(Input::new(&self.value).xsmall()))
+                        d.child(div().w(px(160.)).child(Input::new(&self.value).small()))
                     })
                     .when(need >= 2, |d| {
-                        d.child(div().w(px(160.)).child(Input::new(&self.value2).xsmall()))
+                        d.child(div().w(px(160.)).child(Input::new(&self.value2).small()))
                     })
                     .when(!t.is_pattern(), |d| {
                         d.child(check("scan-hex", self.hex, "Hex").on_click(cx.listener(
@@ -1179,26 +1291,32 @@ impl Render for Scanner {
                         |d, m| d.child(muted(m)),
                     ),
             )
-            .when_some(self.problem.clone(), |d, p| {
-                d.child(div().text_color(rgb(0xf48771)).child(p))
-            });
+            .child(
+                match self.problem.clone() {
+                    Some(p) => problem(p),
+                    None => muted(next_step(self.session.as_ref().map(|s| s.results))),
+                }
+                .line_height(relative(1.4)),
+            );
 
         // ── Results ──
         let be = self.big_endian(cx);
         let console = super::cheats::console_id(cx);
         let hex = self.session.as_ref().map(|s| s.hex).unwrap_or(self.hex);
-        let mut table = div().flex().flex_col().px(px(12.)).py(px(8.)).child(
-            div()
-                .flex()
-                .gap(px(12.))
-                .py(px(3.))
-                .text_size(px(11.5))
-                .text_color(theme::description_foreground())
-                .child(div().w(px(100.)).child("Address"))
-                .child(div().w(px(160.)).child("Value"))
-                .child(div().w(px(160.)).child("Previous"))
-                .child(div().flex_1()),
-        );
+        let head = result_row()
+            .text_size(px(12.))
+            .text_color(theme::description_foreground())
+            .child(div().w(px(72.)).flex_none().child("Address"))
+            .child(div().flex_1().child("Value"))
+            .child(div().flex_1().child("Before"))
+            .child(div().w(px(112.)).flex_none());
+        let mut table = div()
+            .id("scan-rows")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
         let mut codes_all: Vec<String> = Vec::new();
         for (i, r) in self.rows.iter().enumerate() {
             let address = r.address.clone().unwrap_or_default();
@@ -1232,73 +1350,69 @@ impl Render for Scanner {
             );
             let copy = codes.join("\n");
             table = table.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .h(px(24.))
-                    .font_family(theme::MONO_FONT)
-                    .text_size(px(12.5))
+                result_row()
+                    .child(address_link(format!("scan-go-{i}"), go.space, go.address))
                     .child(
                         div()
-                            .id(SharedString::from(format!("scan-go-{i}")))
-                            .w(px(100.))
-                            .text_color(theme::text_link())
-                            .cursor_pointer()
-                            .child(format!("{:08X}", address.address))
-                            .on_click(move |_, window, cx| {
-                                super::memory::show(go.space.clone(), go.address, window, cx)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(px(160.))
+                            .flex_1()
+                            .min_w_0()
                             .truncate()
+                            .font_family(theme::MONO_FONT)
                             .when(changed, |d| d.text_color(rgb(0xe8a030)))
                             .child(now),
                     )
                     .child(
-                        div()
-                            .w(px(160.))
+                        muted(before)
+                            .flex_1()
+                            .min_w_0()
                             .truncate()
-                            .text_color(theme::description_foreground())
-                            .child(before),
+                            .font_family(theme::MONO_FONT),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_none()
+                            .w(px(112.))
+                            .justify_end()
                             .gap(px(4.))
                             .child(
-                                tool(format!("scan-write-{i}"), icons::EDIT, None, true, false)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.write(wr.clone(), window, cx)
-                                    })),
+                                row_button(
+                                    format!("scan-write-{i}"),
+                                    icons::EDIT,
+                                    "Write another value",
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| this.write(wr.clone(), window, cx),
+                                )),
                             )
                             .child(
-                                tool(format!("scan-save-{i}"), icons::ADD, None, true, false)
-                                    .on_click(move |_, _, cx| {
-                                        saved_addresses::add(keep.clone(), cx)
-                                    }),
+                                row_button(
+                                    format!("scan-save-{i}"),
+                                    icons::ADD,
+                                    "Keep in Saved Addresses",
+                                )
+                                .on_click(move |_, _, cx| saved_addresses::add(keep.clone(), cx)),
                             )
                             .child(
-                                tool(
+                                row_button(
                                     format!("scan-code-{i}"),
                                     icons::COPY,
-                                    None,
-                                    !copy.is_empty(),
-                                    false,
+                                    "Copy as a cheat code",
                                 )
+                                .when(copy.is_empty(), |d| d.opacity(0.4))
                                 .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                                    if !copy.is_empty() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy.clone(),
+                                        ))
+                                    }
                                 }),
                             )
                             .child(
-                                tool(
+                                row_button(
                                     format!("scan-ptr-{i}"),
                                     icons::REFERENCES,
-                                    None,
-                                    true,
-                                    false,
+                                    "Find pointers that lead here",
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| this.find_pointers(ptr.clone(), cx),
@@ -1309,60 +1423,56 @@ impl Render for Scanner {
         }
         let total = self.session.as_ref().map(|s| s.results).unwrap_or(0);
         let offset = self.offset;
-        let pager = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(12.))
-            .when(total > 0, |d| {
-                d.child(
-                    muted(format!(
-                        "{}–{} of {total}",
-                        offset + 1,
-                        (offset + PAGE as u64).min(total)
-                    ))
-                    .text_size(px(12.)),
-                )
-                .child(
-                    tool("scan-prev", icons::CHEVRON_LEFT, None, offset > 0, false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.offset = this.offset.saturating_sub(PAGE as u64);
-                            this.page(this.offset, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    tool(
-                        "scan-next",
-                        icons::CHEVRON_RIGHT,
-                        None,
-                        offset + (PAGE as u64) < total,
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.offset += PAGE as u64;
+        let results = title_row(section_title("Results")).when(total > 0, |d| {
+            d.child(muted(format!(
+                "{}–{} of {total}",
+                offset + 1,
+                (offset + PAGE as u64).min(total)
+            )))
+            .child(
+                tool("scan-prev", icons::CHEVRON_LEFT, None, offset > 0, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.offset = this.offset.saturating_sub(PAGE as u64);
                         this.page(this.offset, cx);
-                    })),
-                )
-                .child(div().flex_1())
-                .child(
-                    tool(
-                        "scan-codes",
-                        icons::COPY,
-                        Some("Copy Page as Codes".into()),
-                        !codes_all.is_empty(),
-                        false,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(codes_all.join("\n")))
                     }),
+                ),
+            )
+            .child(
+                tool(
+                    "scan-next",
+                    icons::CHEVRON_RIGHT,
+                    None,
+                    offset + (PAGE as u64) < total,
+                    false,
                 )
-            });
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.offset += PAGE as u64;
+                    this.page(this.offset, cx);
+                })),
+            )
+            .child(div().flex_1())
+            .child(
+                tool(
+                    "scan-codes",
+                    icons::COPY,
+                    Some("Copy Page as Codes".into()),
+                    !codes_all.is_empty(),
+                    false,
+                )
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(codes_all.join("\n")))
+                }),
+            )
+        });
         let pointers = self.pointers.as_ref().map(|(at, chains)| {
             let mut d = div()
+                .id("scan-pointers")
                 .flex()
                 .flex_col()
+                .flex_none()
                 .gap(px(3.))
+                .max_h(px(200.))
+                .overflow_y_scroll()
                 .m(px(12.))
                 .p(px(8.))
                 .rounded(px(4.))
@@ -1373,11 +1483,7 @@ impl Render for Scanner {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(
-                            div()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child(format!("Pointers to {at:08X}")),
-                        )
+                        .child(section_title(format!("Pointers to {at:08X}")))
                         .child(div().flex_1())
                         .child(
                             tool("scan-ptr-close", icons::CLOSE, None, true, false).on_click(
@@ -1390,9 +1496,7 @@ impl Render for Scanner {
                 );
             match chains {
                 Ok(c) if c.is_empty() => {
-                    d = d.child(
-                        muted("Looking… (no chains of up to 3 pointers yet)").text_size(px(12.)),
-                    )
+                    d = d.child(muted("Looking… (no chains of up to 3 pointers yet)"))
                 }
                 Ok(c) => {
                     for line in c.iter().take(200) {
@@ -1404,19 +1508,45 @@ impl Render for Scanner {
                         );
                     }
                 }
-                Err(e) => d = d.child(div().text_color(rgb(0xf48771)).child(e.clone())),
+                Err(e) => d = d.child(problem(e.clone())),
             }
             d
         });
-        page.child(form)
-            .when(self.session.is_some(), |d| d.child(table).child(pager))
-            .children(pointers)
-            .child(self.saved(&console, cx))
-            .when(self.session.is_none(), |d| {
-                d.child(div().p(px(12.)).line_height(relative(1.5)).child(muted(
-                    "Pick a value type and what to look for, then First Scan. Change the value in the game, then Next Scan (Changed, Increased…) until few addresses are left.",
-                )))
+        let narrow = self.width.get() < NARROW;
+        let scanned = self.session.is_some();
+        let results = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(results)
+            .map(|d| {
+                if scanned {
+                    d.child(head).child(table)
+                } else {
+                    d.child(muted("The addresses a scan finds are listed here.").px(px(12.)))
+                }
             })
+            .children(pointers);
+        let saved = self
+            .saved(&console, cx)
+            .border_color(theme::widget_border())
+            .when(narrow, |d| d.flex_none().h(relative(0.4)).border_t_1())
+            .when(!narrow, |d| d.w(relative(0.5)).flex_none().border_l_1());
+        page.flex()
+            .flex_col()
+            .child(page::measure(&self.width, NARROW))
+            .child(form)
+            .child(
+                div()
+                    .flex()
+                    .when(narrow, |d| d.flex_col())
+                    .flex_1()
+                    .min_h_0()
+                    .child(results)
+                    .child(saved),
+            )
             .into_any_element()
     }
 }
@@ -1424,6 +1554,15 @@ impl Render for Scanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_what_comes_next() {
+        assert!(next_step(None).contains("First Scan"));
+        assert!(next_step(Some(0)).contains("Undo Scan"));
+        assert!(next_step(Some(1)).starts_with("One address is left"));
+        assert!(next_step(Some(10)).starts_with("10 addresses are left"));
+        assert!(next_step(Some(11)).contains("Next Scan"));
+    }
 
     #[test]
     fn encodes_and_formats_values() {
