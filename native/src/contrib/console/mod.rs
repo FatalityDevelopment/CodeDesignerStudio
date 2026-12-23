@@ -808,7 +808,9 @@ pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
     });
 }
 
-pub use cds_language::fence_tokens;
+pub use cds_language::{assembly_of, fence_tokens};
+pub use cheats::is_raw_line;
+pub use disassembly::operand_tokens;
 pub use launch::{LaunchConfig, Resolve, emulator_mcp_servers, resolve_from_settings};
 
 /// Opens Disassembly on a CPU at an address (the chat's ui_open).

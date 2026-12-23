@@ -45,6 +45,8 @@ pub enum Token {
     Keyword,
     Comment,
     String,
+    /// Commas, brackets and the like between operands.
+    Punctuation,
 }
 
 /// Every colour code is drawn in.
@@ -197,6 +199,7 @@ impl Palette {
             Token::Keyword => self.keyword,
             Token::Comment => self.comment,
             Token::String => self.string,
+            Token::Punctuation => self.punctuation,
         }
     }
 

@@ -64,6 +64,9 @@ pub fn describe_tool(name: &str, input: &Value) -> ToolDisplay {
 
 /// The question an approval asks: "Allow Claude to run npm test?"
 pub fn permission_question(name: &str, input: &Value) -> String {
+    if let Some((server, tool)) = super::look::mcp_parts(name) {
+        return format!("Allow Claude to use {tool} ({server})?");
+    }
     let d = describe_tool(name, input);
     let verb = match d.verb.as_str() {
         "Ran" => "run".to_owned(),
@@ -79,40 +82,109 @@ pub fn permission_question(name: &str, input: &Value) -> String {
     }
 }
 
-/// An Edit call's old and new text, line by line (false: removed, true: added); a Write's content as added.
-pub fn edit_diff(input: &Value) -> Option<Vec<(bool, String)>> {
-    let lines = |v: Option<&Value>, added: bool| -> Vec<(bool, String)> {
-        v.and_then(Value::as_str)
-            .map(|t| t.lines().map(|l| (added, l.to_owned())).collect())
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    Same,
+    Removed,
+    Added,
+    /// Unchanged lines left out.
+    Gap,
+}
+
+pub type Diff = Vec<(DiffKind, String)>;
+
+/// Unchanged lines shown around a change.
+const CONTEXT: usize = 3;
+
+/// What changed between two texts, line by line, with a few unchanged lines around each change.
+fn diff(old: &str, new: &str) -> Diff {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (ma, mb) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+    let mut all: Vec<(DiffKind, &str)> = a[..head].iter().map(|l| (DiffKind::Same, *l)).collect();
+    // The longest common lines of the middle, unless it is so large that comparing it would hold the window up.
+    let (n, m) = (ma.len(), mb.len());
+    let common = if n * m <= 250_000 { m + 1 } else { 0 };
+    let mut best = vec![0u32; (n + 1) * common];
+    if common > 0 {
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                best[i * common + j] = if ma[i] == mb[j] {
+                    best[(i + 1) * common + j + 1] + 1
+                } else {
+                    best[(i + 1) * common + j].max(best[i * common + j + 1])
+                };
+            }
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        if common > 0 && i < n && j < m && ma[i] == mb[j] {
+            all.push((DiffKind::Same, ma[i]));
+            i += 1;
+            j += 1;
+        } else if i < n
+            && (common == 0 || j == m || best[(i + 1) * common + j] >= best[i * common + j + 1])
+        {
+            all.push((DiffKind::Removed, ma[i]));
+            i += 1;
+        } else {
+            all.push((DiffKind::Added, mb[j]));
+            j += 1;
+        }
+    }
+    all.extend(a[a.len() - tail..].iter().map(|l| (DiffKind::Same, *l)));
+
+    let mut keep = vec![false; all.len()];
+    for (i, _) in all
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.0 != DiffKind::Same)
+    {
+        let end = (i + CONTEXT + 1).min(all.len());
+        keep[i.saturating_sub(CONTEXT)..end].fill(true);
+    }
+    let mut out: Diff = Vec::new();
+    for ((kind, text), keep) in all.into_iter().zip(keep) {
+        if keep {
+            out.push((kind, text.to_owned()));
+        } else if out.last().is_none_or(|l| l.0 != DiffKind::Gap) {
+            out.push((DiffKind::Gap, String::new()));
+        }
+    }
+    out
+}
+
+/// What an Edit call changes, or the text a Write call writes (all added). None for any other call.
+pub fn edit_diff(input: &Value) -> Option<Diff> {
+    let s = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
             .unwrap_or_default()
+            .to_owned()
     };
+    let one = |v: &Value| diff(&s(v, "old_string"), &s(v, "new_string"));
     if input.get("old_string").is_some() || input.get("new_string").is_some() {
-        return Some(
-            [
-                lines(input.get("old_string"), false),
-                lines(input.get("new_string"), true),
-            ]
-            .concat(),
-        );
+        return Some(one(input));
     }
     if let Some(edits) = input.get("edits").and_then(Value::as_array) {
-        return Some(
-            edits
-                .iter()
-                .flat_map(|e| {
-                    [
-                        lines(e.get("old_string"), false),
-                        lines(e.get("new_string"), true),
-                    ]
-                    .concat()
-                })
-                .collect(),
-        );
+        return Some(edits.iter().flat_map(one).collect());
     }
-    input
-        .get("content")
-        .and_then(Value::as_str)
-        .map(|_| lines(input.get("content"), true))
+    // A Write: other tools have a `content` too, but no file it goes to.
+    input.get("file_path")?;
+    let content = input.get("content")?.as_str()?;
+    Some(
+        content
+            .lines()
+            .map(|l| (DiffKind::Added, l.to_owned()))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -144,16 +216,52 @@ mod tests {
             "Allow Claude to run ls?"
         );
         assert_eq!(
+            permission_question("mcp__studio__cheat_apply", &json!({})),
+            "Allow Claude to use cheat_apply (studio)?"
+        );
+        assert_eq!(
             permission_question("WebSearch", &json!({"query": "x"})),
             "Allow Claude to use WebSearch on x?"
         );
         assert_eq!(
             edit_diff(&json!({"old_string": "a", "new_string": "b\nc"})),
             Some(vec![
-                (false, "a".into()),
-                (true, "b".into()),
-                (true, "c".into())
+                (DiffKind::Removed, "a".into()),
+                (DiffKind::Added, "b".into()),
+                (DiffKind::Added, "c".into())
             ])
         );
+    }
+
+    #[test]
+    fn a_diff_shows_only_what_changed_and_the_lines_around_it() {
+        let old: Vec<String> = (0..20).map(|i| format!("line {i}")).collect();
+        let mut new = old.clone();
+        new[10] = "changed".into();
+        let text: Vec<String> = diff(&old.join("\n"), &new.join("\n"))
+            .into_iter()
+            .map(|(k, t)| format!("{k:?} {t}"))
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "Gap ",
+                "Same line 7",
+                "Same line 8",
+                "Same line 9",
+                "Removed line 10",
+                "Added changed",
+                "Same line 11",
+                "Same line 12",
+                "Same line 13",
+                "Gap "
+            ]
+        );
+        // A line put between two others leaves both as they were.
+        let kinds: Vec<DiffKind> = diff("a\nb", "a\nx\nb").into_iter().map(|l| l.0).collect();
+        assert_eq!(kinds, [DiffKind::Same, DiffKind::Added, DiffKind::Same]);
+        assert!(diff("same", "same").iter().all(|l| l.0 == DiffKind::Gap));
+        // Another tool's `content` is not a file written.
+        assert_eq!(edit_diff(&json!({"content": "hello"})), None);
     }
 }

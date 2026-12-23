@@ -119,6 +119,10 @@ The same split as `web/src`:
   closed or crashed) offers Continue; when Claude Code no longer has the conversation, or another account is chosen,
   Claude is given the saved chat as text. A chat left while Claude works goes on in the background and says when it is
   done or needs an answer. Continue a Claude Code Session... opens one begun in a terminal.
+  Code is coloured as the Disassembly colours it, in replies (fences cds, mips, arm, x86, listing, hexdump, codes,
+  registers), tool results, approvals and diffs. A code block has Copy, and for the game's code Disassembly, Open as
+  Script, Apply and Stop; addresses in replies open the Disassembly, file links the editor. What Studio's tools did
+  shows as cards (chat.view.cards): listings, memory, cheats and labels.
   Every chat gets Code Designer's own MCP server, studio, built into this executable (`--mcp-studio`, which
   Claude Code starts; it reaches the app over loopback with a per-run token): ui_state, ui_screenshot (the window
   as a picture), ui_click (with Shift, Ctrl or Alt) / ui_type / ui_key / ui_scroll at the screenshot's positions, ui_commands and
