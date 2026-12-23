@@ -114,7 +114,11 @@ The same split as `web/src`:
   calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,
   Always Allow, Deny), with cards for Claude's questions and plans; a turn ends with its time, tokens and cost.
   Model, effort and permission mode pickers; messages sent while Claude works wait in a queue; Stop interrupts.
-  Chats are saved where the web build saves them and continue with --resume (Show Chats..., New Chat).
+  Chats are saved where the web build saves them and continue with --resume (Show Chats..., New Chat), in the folder
+  they began in with the open one beside it (--add-dir). A chat is saved as Claude works, so one cut off (Studio
+  closed or crashed) offers Continue; when Claude Code no longer has the conversation, or another account is chosen,
+  Claude is given the saved chat as text. A chat left while Claude works goes on in the background and says when it is
+  done or needs an answer. Continue a Claude Code Session... opens one begun in a terminal.
   Every chat gets Code Designer's own MCP server, studio, built into this executable (`--mcp-studio`, which
   Claude Code starts; it reaches the app over loopback with a per-run token): ui_state, ui_screenshot (the window
   as a picture), ui_click (with Shift, Ctrl or Alt) / ui_type / ui_key / ui_scroll at the screenshot's positions, ui_commands and

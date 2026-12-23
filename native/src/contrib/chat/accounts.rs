@@ -278,6 +278,14 @@ pub fn chat_auth(cx: &App) -> Result<Auth, String> {
     Ok(Auth::Subscription(None))
 }
 
+/// The configuration folder a sign-in uses, where Claude Code keeps its conversations.
+pub fn config_dir(auth: &Result<Auth, String>) -> PathBuf {
+    match auth {
+        Ok(Auth::Subscription(Some(dir))) => dir.clone(),
+        _ => default_config_dir(),
+    }
+}
+
 /// The default account's folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
 fn default_config_dir() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR")
