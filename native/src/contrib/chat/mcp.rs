@@ -2,8 +2,8 @@
 //! scope, each with a live status (checked by connecting the way a client does: initialize, then tools/list), its
 //! tools, an In chat switch (chat.disabledMcpServers), and a form to register a local command or a URL. Servers
 //! are Claude Code's own (~/.claude.json and the folder's .mcp.json), added and removed through `claude mcp`, so
-//! the `claude` command sees them too. Code Designer's own servers (studio, and the emulator's debugger) are listed
-//! first.
+//! the `claude` command sees them too. Code Designer's own servers (studio, those of features such as the Map Editor,
+//! and the emulator's debugger) are listed first.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -35,7 +35,7 @@ use super::{
 };
 use crate::{
     base::icons::{self, icon},
-    platform::{configuration, dialogs, output},
+    platform::{ai_tools, configuration, dialogs, output},
     theme,
 };
 
@@ -596,25 +596,34 @@ impl McpEditor {
         (!path.is_empty()).then(|| PathBuf::from(path))
     }
 
-    /// Code Designer's own servers: studio, and the emulator's debugger while its path is set.
+    /// Code Designer's own servers: studio, the features', and the emulator's debugger while its path is set.
     fn builtin(cx: &App) -> Vec<Server> {
         let mut out = Vec::new();
-        if let Some(server) = super::ui_control::server(cx)
-            && let Ok(exe) = std::env::current_exe()
+        let token = super::ui_control::server(cx).map(|s| s.token.clone());
+        let studio = (
+            ai_tools::STUDIO,
+            "Code Designer Studio itself: the AI reads the screen, clicks, types, runs commands and opens editors, and works with \
+             the emulator's memory cards, hard disk and accessories.",
+        );
+        let features = ai_tools::servers(cx);
+        for (name, description) in
+            std::iter::once(studio).chain(features.iter().map(|s| (s.id, s.description)))
         {
+            let Some((command, args)) = super::ui_control::mcp_command(cx, name) else {
+                continue;
+            };
             out.push(Server {
-                name: "studio".into(),
+                name: name.into(),
                 scope: Scope::App,
                 kind: "stdio".into(),
-                command: exe.display().to_string(),
-                args: vec!["--mcp-studio".into(), "--port".into(), server.port.to_string()],
-                env: HashMap::from([(super::ui_control::TOKEN_ENV.into(), server.token.clone())]),
+                command,
+                args,
+                env: token
+                    .iter()
+                    .map(|t| (super::ui_control::TOKEN_ENV.into(), t.clone()))
+                    .collect(),
                 url: String::new(),
-                description: Some(
-                    "Code Designer Studio itself: the AI reads the screen, clicks, types, runs commands and opens editors, and works with \
-                     the emulator's memory cards, hard disk and accessories."
-                        .into(),
-                ),
+                description: Some(description.into()),
             });
         }
         for (name, command, args, description) in crate::contrib::console::emulator_mcp_servers(cx)

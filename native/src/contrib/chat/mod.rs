@@ -410,14 +410,13 @@ fn looking_tools(cx: &App) -> Vec<String> {
         "device_list",
     ];
     ui.iter()
-        .map(|t| (*t).to_owned())
+        .map(|t| format!("mcp__studio__{t}"))
         .chain(
             crate::platform::ai_tools::tools(cx)
                 .into_iter()
                 .filter(|t| t.risk == crate::platform::ai_tools::Risk::Read)
-                .map(|t| t.name.to_owned()),
+                .map(|t| format!("mcp__{}__{}", t.server, t.name)),
         )
-        .map(|t| format!("mcp__studio__{t}"))
         .collect()
 }
 
@@ -432,25 +431,30 @@ fn disabled_servers(cx: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The MCP servers Code Designer adds to every chat, as Claude Code's --mcp-config takes them: studio (this
-/// executable in its MCP mode, told where the app listens) and each emulator's debugger whose path is set. Servers
+/// The MCP servers Code Designer adds to every chat, as Claude Code's --mcp-config takes them: studio and those of
+/// features (this executable in its MCP mode, told where the app listens), and each emulator's debugger whose path is
+/// set. Servers
 /// the user switched off (chat.disabledMcpServers, MCP Servers' In chat) are not started at all.
 fn app_servers(cx: &App) -> Option<String> {
     let off = disabled_servers(cx);
     let mut servers = serde_json::Map::new();
-    if let (Some(server), Ok(exe)) = (ui_control::server(cx), std::env::current_exe())
-        && !off.iter().any(|n| n == "studio")
-    {
-        servers.insert(
-            "studio".into(),
-            json!({
-                "command": exe.to_string_lossy(),
-                "args": ["--mcp-studio", "--port", server.port.to_string()],
-                // Claude Code fills it in from its own environment (session.rs): on its command line every program
-                // on this machine could read it.
-                "env": { ui_control::TOKEN_ENV: format!("${{{}}}", ui_control::TOKEN_ENV) },
-            }),
-        );
+    let own = crate::platform::ai_tools::servers(cx);
+    for name in std::iter::once("studio").chain(own.iter().map(|s| s.id)) {
+        if off.iter().any(|n| n == name) {
+            continue;
+        }
+        if let Some((command, args)) = ui_control::mcp_command(cx, name) {
+            servers.insert(
+                name.into(),
+                json!({
+                    "command": command,
+                    "args": args,
+                    // Claude Code fills it in from its own environment (session.rs): on its command line every program
+                    // on this machine could read it.
+                    "env": { ui_control::TOKEN_ENV: format!("${{{}}}", ui_control::TOKEN_ENV) },
+                }),
+            );
+        }
     }
     for (name, command, args, _) in crate::contrib::console::emulator_mcp_servers(cx) {
         if !off.contains(&name) {

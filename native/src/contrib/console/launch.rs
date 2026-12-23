@@ -18,6 +18,22 @@ pub struct LaunchConfig {
     pub cwd: Option<String>,
 }
 
+impl LaunchConfig {
+    /// The files it asks for, by the titles of their dialogs.
+    pub fn files(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for text in self.args.iter().chain([&self.program]) {
+            for part in text.split("${pickFile:").skip(1) {
+                let title = part.split('}').next().unwrap_or_default();
+                if !out.iter().any(|t| t == title) {
+                    out.push(title.to_owned());
+                }
+            }
+        }
+        out
+    }
+}
+
 fn parse(list: &Value) -> Vec<LaunchConfig> {
     list.as_array()
         .map(|items| {
@@ -564,6 +580,7 @@ mod tests {
             "--disc",
             "${pickFile:Choose a game disc}",
         ]);
+        assert_eq!(c.files(), ["Choose a game disc"]);
         assert_eq!(
             resolve(&c, &[], &settings, &|_| false, &|_| None, ""),
             Resolve::NeedsFile("Choose a game disc".into())

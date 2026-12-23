@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use super::{
     game_art::{self, Cover, Game},
-    launch, run_info, snapshots, target, workspace,
+    launch::{self, LaunchConfig},
+    run_info, snapshots, target, workspace,
 };
 use crate::{
     base::{
@@ -33,6 +34,7 @@ use crate::{
 
 const KEY: &str = "console.recentGames";
 const MOST: usize = 20;
+const START_FILE: &str = "console.startGame";
 const START: &str = "console.startRecentGame";
 const REMOVE: &str = "console.removeRecentGame";
 const CLEAR: &str = "console.clearRecentGames";
@@ -490,7 +492,51 @@ fn card(g: RecentGame, now: u64, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// The configuration that starts a game's file on `console`, with what the file answers: the one used last of those
+/// that ask for one file only, else the first.
+fn starter(console: &str, file: &str, cx: &App) -> Option<(LaunchConfig, Vec<(String, String)>)> {
+    let fits = |c: &LaunchConfig| {
+        let own = console_of(&c.name, cx);
+        own.is_empty() || own == console
+    };
+    let all = launch::configurations(cx).into_iter().filter(fits);
+    let mut all: Vec<_> = all
+        .filter_map(|c| match &c.files()[..] {
+            [one] => Some((c.clone(), vec![(one.clone(), file.to_owned())])),
+            _ => None,
+        })
+        .collect();
+    let used = list().into_iter().map(|g| g.configuration);
+    let at = used.filter_map(|name| all.iter().position(|(c, _)| c.name == name));
+    let at = at.into_iter().next().unwrap_or(0);
+    (at < all.len()).then(|| all.swap_remove(at))
+}
+
+/// Starts a game another feature names: `{"console": "ps2", "file": "D:\\game.iso"}`.
+fn start_file(game: &str, window: &mut Window, cx: &mut App) {
+    let game: Value = serde_json::from_str(game).unwrap_or_default();
+    let text = |key: &str| game[key].as_str().unwrap_or_default().to_owned();
+    let (console, file) = (text("console"), text("file"));
+    match starter(&console, &file, cx) {
+        Some((c, answers)) => {
+            super::show_run(cx);
+            launch::start_with_files(c, answers, window, cx);
+        }
+        None => notifications::info(
+            cx,
+            format!(
+                "No launch configuration starts {file}: Studio has no emulator set up for {} games.",
+                console.to_uppercase()
+            ),
+        ),
+    }
+}
+
 pub fn activate(cx: &mut App) {
+    let by_file = Command::with_arg(START_FILE, "Start Game", |game, window, cx| {
+        start_file(&game.unwrap_or_default(), window, cx)
+    });
+    commands::register(cx, by_file.category("Run").hidden());
     for command in [
         Command::with_arg(START, "Start Recent Game…", |arg, window, cx| match arg {
             Some(key) => start(key.to_string(), window, cx),
@@ -520,6 +566,37 @@ mod tests {
             when,
             ..Default::default()
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_file_is_started_by_what_asks_for_one(cx: &mut gpui_kit::TestAppContext) {
+        use crate::platform::configuration::{self, Kind, Section, Setting};
+        const KEY: &str = "console.launchConfigurations";
+        cx.update(|cx| {
+            let setting = Setting::new(KEY, Kind::Json, json!([]), "");
+            let section = Section {
+                id: "test",
+                title: "Test",
+                order: 0,
+                settings: vec![setting],
+                parent: None,
+            };
+            configuration::register(cx, section);
+            configuration::set_unsaved(
+                cx,
+                KEY,
+                json!([
+                    { "name": "BIOS", "program": "a.exe", "args": [] },
+                    { "name": "Two", "program": "a.exe", "args": ["${pickFile:A}", "${pickFile:B}"] },
+                    { "name": "Disc", "program": "a.exe", "args": ["--disc", "${pickFile:A game}"] },
+                ]),
+            );
+            let (c, answers) = starter("ps2", "D:\\a.iso", cx).unwrap();
+            assert_eq!(c.name, "Disc");
+            assert_eq!(answers, [("A game".to_owned(), "D:\\a.iso".to_owned())]);
+            configuration::set_unsaved(cx, KEY, json!([]));
+            assert!(starter("psp", "a.iso", cx).is_none());
+        });
     }
 
     #[test]

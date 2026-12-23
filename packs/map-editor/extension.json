@@ -1,0 +1,58 @@
+{
+  "id": "map-editor",
+  "name": "Map Editor",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Opens the maps of the SOCOM games, Star Wars: Battlefront and Grand Theft Auto: San Andreas: see one in 3D, move, copy, place and delete its props, clutter and points, and save it or make a memory card pack. Its MCP server gives Claude the same.",
+  "feature": "map-editor",
+  "contributes": {
+    "configuration": {
+      "title": "Map Editor",
+      "properties": {
+        "mapEditor.folderCard": {
+          "type": "string",
+          "path": "folder",
+          "default": "",
+          "description": "The emulator's folder memory card (a folder) that Save as Memory Card Pack also puts packs on.",
+          "common": true
+        },
+        "mapEditor.socom2": {
+          "type": "string",
+          "path": "file",
+          "default": "",
+          "description": "SOCOM II's disc image, or its RUN folder: models of other games are exported to SOCOM II on pieces from it."
+        },
+        "mapEditor.autosaveMinutes": {
+          "type": "number",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 60,
+          "description": "Keeps unsaved edits every so many minutes, to put back if Studio ends before they are saved. The map's own files are not touched. 0 does not keep them."
+        },
+        "mapEditor.moveSpeed": {
+          "type": "number",
+          "default": 40,
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "How fast W, A, S and D fly, in units a second. Shift is four times as fast."
+        },
+        "mapEditor.fieldOfView": {
+          "type": "number",
+          "default": 60,
+          "minimum": 20,
+          "maximum": 110,
+          "description": "How much the 3D view takes in from top to bottom, in degrees."
+        }
+      }
+    },
+    "fileEditors": [
+      { "pattern": "*.ZDB", "editor": "mapEditor.map" },
+      { "pattern": "*.CDB", "editor": "mapEditor.map" },
+      { "pattern": "*.ZAR", "editor": "mapEditor.map" },
+      { "pattern": "*.SSG", "editor": "mapEditor.map" },
+      { "pattern": "*.LVL", "editor": "mapEditor.map" },
+      { "pattern": "*.IMG", "editor": "mapEditor.model" },
+      { "pattern": "*.DFF", "editor": "mapEditor.model" }
+    ]
+  }
+}

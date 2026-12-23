@@ -142,7 +142,7 @@ fn run(
         args,
         cx,
         Box::new(|r, cx| {
-            then(r);
+            then(r.map(|a| a.text));
             cx.refresh_windows();
         }),
     );

@@ -196,7 +196,7 @@ fn run(tool: &str, args: Value, cx: &mut App) {
         args,
         cx,
         Box::new(|result, cx| match result {
-            Ok(text) => notifications::info(cx, text),
+            Ok(text) => notifications::info(cx, text.text),
             Err(text) => notifications::info(cx, format!("Not applied: {text}")),
         }),
     );

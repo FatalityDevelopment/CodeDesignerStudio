@@ -1,16 +1,19 @@
 //! The studio MCP server (`server/src/mcp/studio.ts`), built into the app: Claude Code starts this same executable
 //! as `--mcp-studio --port N` for every chat (the token in its environment), and it serves MCP over stdio (newline-delimited JSON-RPC),
 //! passing each tool call to the running app over loopback (ui_control.rs), which carries it out in the window
-//! the user is looking at and answers what happened. Nothing here touches the window itself.
+//! the user is looking at and answers what happened. Nothing here touches the window itself. With `--server <name>`
+//! it is one of the servers features add (`platform::ai_tools`), with that one's tools alone.
 
 use std::{
-    cell::RefCell,
+    cell::OnceCell,
     io::{BufRead, BufReader, Write},
     net::TcpStream,
     time::Duration,
 };
 
 use serde_json::{Value, json};
+
+use crate::platform::ai_tools::STUDIO;
 
 const INSTRUCTIONS: &str = "Code Designer Studio, the workbench the user is looking at, for whichever console it runs \
 (PS2, DS, Xbox and the rest). Its own data comes first: start with studio_status (the game, the emulator, the label \
@@ -260,79 +263,114 @@ fn call(port: u16, token: &str, tool: &str, args: &Value) -> (Vec<Value>, bool) 
     )
 }
 
-thread_local! {
-    /// The tools the app's features registered, as it last listed them.
-    static FEATURE_TOOLS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+/// The server this process is.
+pub struct Studio {
+    /// Where the app listens; 0 for nowhere.
+    port: u16,
+    token: String,
+    name: String,
+    /// What the app's features registered on it, asked for once.
+    features: OnceCell<Value>,
 }
 
-/// The app's feature tools (labels, cheats, analysis...), asked for once per server and kept.
-fn feature_tools(port: u16, token: &str) -> Vec<Value> {
-    let known = FEATURE_TOOLS.with(|t| t.borrow().clone());
-    if !known.is_empty() || port == 0 {
-        return known;
-    }
-    let (content, error) = call(port, token, super::ui_control::TOOL_LIST, &json!({}));
-    let list: Vec<Value> = (!error)
-        .then(|| content.first()?.get("text")?.as_str().map(str::to_owned))
-        .flatten()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    FEATURE_TOOLS.with(|t| *t.borrow_mut() = list.clone());
-    list
-}
-
-/// Every tool: the UI's, then the features'.
-fn all_tools(port: u16, token: &str) -> Vec<Value> {
-    let mut list = tools().as_array().cloned().unwrap_or_default();
-    list.extend(feature_tools(port, token));
-    list
-}
-
-/// Answers one JSON-RPC message (None for notifications).
-pub fn handle(message: &Value, port: u16, token: &str) -> Option<Value> {
-    let id = message.get("id").cloned();
-    let method = message
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
-    let reply = |result: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-    match method {
-        "initialize" => reply(json!({
-            "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "studio", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": INSTRUCTIONS,
-        })),
-        "ping" => reply(json!({})),
-        "tools/list" => reply(json!({ "tools": all_tools(port, token) })),
-        "tools/call" => {
-            let name = params
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let known = all_tools(port, token).iter().any(|x| x["name"] == name);
-            if !known {
-                return Some(
-                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("No tool {name}") } }),
-                );
-            }
-            let (content, is_error) = call(
-                port,
-                token,
-                name,
-                params.get("arguments").unwrap_or(&json!({})),
-            );
-            reply(json!({ "content": content, "isError": is_error }))
+impl Studio {
+    pub fn new(port: u16, token: String, name: Option<String>) -> Self {
+        Self {
+            port,
+            token,
+            name: name.unwrap_or_else(|| STUDIO.into()),
+            features: OnceCell::new(),
         }
-        _ if id.is_none() => None,
-        _ => Some(
-            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("No method {method}") } }),
-        ),
+    }
+
+    /// `{"tools", "instructions"}`, or nothing while the app does not answer.
+    fn features(&self) -> Option<&Value> {
+        if self.features.get().is_none() && self.port != 0 {
+            let args = json!({ "server": self.name });
+            let (content, error) =
+                call(self.port, &self.token, super::ui_control::TOOL_LIST, &args);
+            let text = content.first().and_then(|c| c["text"].as_str());
+            if let Some(list) = text
+                .filter(|_| !error)
+                .and_then(|t| serde_json::from_str(t).ok())
+            {
+                let _ = self.features.set(list);
+            }
+        }
+        self.features.get()
+    }
+
+    /// Every tool: on studio the UI's, then the features'.
+    fn all_tools(&self) -> Vec<Value> {
+        let mut list = if self.name == STUDIO {
+            tools().as_array().cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        list.extend(
+            self.features()
+                .and_then(|f| f["tools"].as_array())
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+        list
+    }
+
+    fn instructions(&self) -> &str {
+        if self.name == STUDIO {
+            return INSTRUCTIONS;
+        }
+        self.features()
+            .and_then(|f| f["instructions"].as_str())
+            .unwrap_or_default()
+    }
+
+    /// Answers one JSON-RPC message (None for notifications).
+    pub fn handle(&self, message: &Value) -> Option<Value> {
+        let id = message.get("id").cloned();
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let reply = |result: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        match method {
+            "initialize" => reply(json!({
+                "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": self.name, "version": env!("CARGO_PKG_VERSION") },
+                "instructions": self.instructions(),
+            })),
+            "ping" => reply(json!({})),
+            "tools/list" => reply(json!({ "tools": self.all_tools() })),
+            "tools/call" => {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !self.all_tools().iter().any(|x| x["name"] == name) {
+                    return Some(
+                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("No tool {name}") } }),
+                    );
+                }
+                let (content, is_error) = call(
+                    self.port,
+                    &self.token,
+                    name,
+                    params.get("arguments").unwrap_or(&json!({})),
+                );
+                reply(json!({ "content": content, "isError": is_error }))
+            }
+            _ if id.is_none() => None,
+            _ => Some(
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("No method {method}") } }),
+            ),
+        }
     }
 }
 
-/// `--mcp-studio --port N`: serves MCP on stdin/stdout until stdin closes. True when asked to.
+/// `--mcp-studio --port N [--server <name>]`: serves MCP on stdin/stdout until stdin closes. True when asked to.
 pub fn serve_if_asked() -> bool {
     let args: Vec<String> = std::env::args().collect();
     if !args.iter().any(|a| a == "--mcp-studio") {
@@ -347,6 +385,7 @@ pub fn serve_if_asked() -> bool {
     let port: u16 = after("--port").and_then(|p| p.parse().ok()).unwrap_or(0);
     // The token comes in the environment, so other programs listing processes do not see it.
     let token = std::env::var(super::ui_control::TOKEN_ENV).unwrap_or_default();
+    let studio = Studio::new(port, token, after("--server"));
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -354,7 +393,7 @@ pub fn serve_if_asked() -> bool {
         let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
-        if let Some(answer) = handle(&message, port, &token) {
+        if let Some(answer) = studio.handle(&message) {
             let _ = writeln!(stdout, "{answer}");
             let _ = stdout.flush();
         }
@@ -368,14 +407,12 @@ mod tests {
 
     #[test]
     fn answers_mcp_as_the_web_builds_server() {
-        let init = handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}), 0, "").unwrap();
+        let studio = Studio::new(0, String::new(), None);
+        let init = studio.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "studio");
-        let list = handle(
-            &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-            0,
-            "",
-        )
-        .unwrap();
+        let list = studio
+            .handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .unwrap();
         let names: Vec<&str> = list["result"]["tools"]
             .as_array()
             .unwrap()
@@ -388,19 +425,30 @@ mod tests {
                 && names.contains(&"device_list")
         );
         assert!(
-            handle(
-                &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-                0,
-                ""
-            )
-            .is_none()
+            studio
+                .handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+                .is_none()
         );
-        let unknown = handle(
-            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}}),
-            0,
-            "",
-        )
-        .unwrap();
+        let unknown = studio
+            .handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}}))
+            .unwrap();
         assert_eq!(unknown["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn a_features_server_has_its_own_tools_alone() {
+        let maps = Studio::new(0, String::new(), Some("map-editor".into()));
+        let ask = |method: &str| maps.handle(&json!({ "id": 1, "method": method })).unwrap();
+        assert_eq!(ask("tools/list")["result"]["tools"], json!([]));
+        let list =
+            json!({ "tools": [{ "name": "assets_open" }], "instructions": "Open a map first." });
+        maps.features.set(list).unwrap();
+        assert_eq!(
+            ask("tools/list")["result"]["tools"][0]["name"],
+            "assets_open"
+        );
+        let init = ask("initialize");
+        assert_eq!(init["result"]["serverInfo"]["name"], "map-editor");
+        assert_eq!(init["result"]["instructions"], "Open a map first.");
     }
 }
