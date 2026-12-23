@@ -16,6 +16,8 @@ The same split as `web/src`:
   panel, status bar, quick input). It owns no feature.
 - `src/contrib`: every feature, each registering itself in `contrib/mod.rs` and using only `platform`
   (and the workbench's editor service).
+- `crates/map-editor`: the Map Editor's file formats, edits and renderer, which know nothing of GPUI. Its tests make
+  their own small map: no game files are in the repository.
 
 ## What works
 
@@ -169,9 +171,29 @@ The same split as `web/src`:
   (Claude Code's sign-in in its own window) and Sign Out, added Claude accounts (each in a configuration folder of
   its own), which one the chat uses (chat.claude.account), and an Anthropic API key, shown masked.
   Kept in the same files as the web build's (a GitHub token saved there is shown to be removed: Studio does not use it).
-- MCP Servers: Code Designer's own servers (studio, and the emulator's debugger once its path is set), then Claude
+- MCP Servers: Code Designer's own servers (studio, those of features such as the Map Editor, and the emulator's debugger once its path is set), then Claude
   Code's (User, and the open folder's), each checked by connecting to it, with its tools, an In chat switch, and a
   form to add a local command or a URL (through `claude mcp add-json`) or remove one.
+- Map Editor (File > Open Map…, or a .ZDB or .CDB from the Explorer): SOCOM II's maps in 3D, the feature of the Map
+  Editor extension pack. What the map places, its models and its problems are listed on the left; what is selected is
+  moved, turned and scaled with its handles or by numbers, copied, deleted, and any of the package's props is placed
+  with a click. Undo and redo, Save (the original stays once as .bak), Save to a Copy, and Save as Memory Card Pack.
+  Its MCP server, map-editor, is listed on MCP Servers and in every chat while the pack is enabled: Claude opens a
+  map, reads what it places, edits it, looks at it from anywhere (assets_view) and saves it, on the same map and with
+  the same undo as the page. It also opens the maps and models of SOCOM, SOCOM 3, Combined Assault, the Fireteam
+  Bravos, Star Wars: Battlefront and Grand Theft Auto: San Andreas, with fewer edits, and exports their models to
+  SOCOM II. Save to a New Disc Image writes a copy of the game's disc with the edits, and Play in the Emulator starts
+  one. Unsaved edits are kept every few minutes (Map Editor: Autosave Minutes) and offered again after a crash.
+  Shift and drag (or Shift+click) works on several things at once: moved, turned, scaled, lined up, stood on the
+  ground, hidden, copied to another map or kept as a prefab. Drags keep to a grid, the ground or corners as the Snap
+  menu says. A model is placed with a click (P) or painted with a brush (B). The panels on the right have what is
+  selected, the map's actions, its mission (objectives, actors, weapons, texts) and every edit made; the View menu
+  has the layers, what is solid among them, shading, light, bookmarks and walking. M measures, N is the minimap.
+  Double-click a prop, or Map Editor: Open Models…, for the Model Editor: the package's models, their parts and
+  textures. 1 to 5 choose what a click takes (the model, a drawing, a batch, vertices, faces); it is moved, turned and
+  scaled as on the map, extruded, inset (I), copied, mirrored and added to with shapes or an OBJ. The UV editor is under
+  it. P paints the model's colours, T its texture; textures are replaced, added, imported and exported as PNG, and
+  palettes changed colour by colour. Models come from other packages and go out as OBJ. Undo and Save are the map's.
 - Controller (Run > Controller, or the Emulator view's controller button): the pack's controller picture, live.
   Click to press a button (Shift-click holds it), drag the sticks, and the keys bound in Console Setup work while it
   has the focus; what is sent lights up, and what the game reads is outlined once its pad word is known. The Joker
@@ -231,7 +253,7 @@ one's, and `STUDIO_RUN_DELAY_MS` between them.
 ## Checks
 
 ```powershell
-cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test
+cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace
 ```
 
 GitHub runs them on every pull request that touches this folder (`.github/workflows/native.yml`).

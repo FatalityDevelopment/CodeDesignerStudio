@@ -122,6 +122,35 @@ Browse opens a slot's medium in such an editor.
 Everything registered through `api` is taken back when the pack is disabled, reinstalled or uninstalled, without a
 reload.
 
+## Extension packs
+
+A pack that is not for a console has an `extension.json` in place of the console.json, and is listed under
+Extensions in the Consoles view. It turns on a feature that is compiled into Studio, and says what comes with it:
+
+```json
+{
+  "id": "map-editor",
+  "name": "Map Editor",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Shown in the Consoles view.",
+  "feature": "map-editor",
+  "contributes": {
+    "configuration": { "title": "Map Editor", "properties": {} },
+    "fileEditors": [{ "pattern": "*.ZDB", "editor": "mapEditor.map" }]
+  }
+}
+```
+
+`id`, `name`, `version` and `feature` are needed. Settings and file editors are as in a console pack; the settings
+have a section of their own. Installing, disabling (also in `console.disabledPacks`) and uninstalling are the same.
+While the pack is disabled, the feature's commands, editor and MCP server are not there. A pack for a feature this
+Studio does not have is listed with that problem.
+
+In the code, a feature calls `packs::register_feature` when it registers itself, and asks `packs::is_feature_on`
+before it does anything. An MCP server of its own is `ai_tools::register_server`, with the tools put on it by
+`AiTool::on`.
+
 ## Installing emulators: the catalog
 
 Packs say *which* emulators run a console; the catalog says *where to get them*. Studio ships

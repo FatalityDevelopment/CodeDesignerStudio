@@ -28,7 +28,8 @@ use crate::{
 };
 
 const CHANNEL: &str = "Claude";
-/// The call studio.rs makes for the tools features registered (`platform::ai_tools`), as `tools/list` entries.
+/// The call studio.rs makes for what features registered on a server (`platform::ai_tools`): its instructions, and its
+/// tools as `tools/list` entries.
 pub const TOOL_LIST: &str = "studio_tools_list";
 
 /// The environment variable the studio MCP server gets the token in.
@@ -48,6 +49,17 @@ impl Global for Server {}
 
 pub fn server(cx: &App) -> Option<&Server> {
     cx.try_global::<Server>()
+}
+
+/// How Claude Code starts the app's MCP server called `name`: this executable, told where the app listens.
+pub fn mcp_command(cx: &App, name: &str) -> Option<(String, Vec<String>)> {
+    let port = server(cx)?.port.to_string();
+    let exe = std::env::current_exe().ok()?.display().to_string();
+    let mut args = vec!["--mcp-studio".to_owned(), "--port".into(), port];
+    if name != ai_tools::STUDIO {
+        args.extend(["--server".into(), name.into()]);
+    }
+    Some((exe, args))
 }
 
 /// A token nobody else can guess: two hashes keyed by the process's random hasher seeds.
@@ -257,12 +269,16 @@ async fn run_feature(tool: ai_tools::AiTool, args: Value, cx: &mut AsyncApp) -> 
         )
     });
     match rx.await {
-        Ok(Ok(text)) => {
+        Ok(Ok(ai_tools::Answer { text, png })) => {
             if tool.risk == ai_tools::Risk::Write {
                 let first = text.lines().next().unwrap_or_default().to_owned();
                 log(cx, format!("Claude: {} — {first}", tool.name));
             }
-            Reply::ok(text)
+            Reply {
+                text,
+                png,
+                error: false,
+            }
         }
         Ok(Err(e)) => Reply::err(e),
         Err(_) => Reply::err(format!("{} gave no answer.", tool.name)),
@@ -271,13 +287,19 @@ async fn run_feature(tool: ai_tools::AiTool, args: Value, cx: &mut AsyncApp) -> 
 
 async fn run(tool: &str, args: &Value, cx: &mut AsyncApp) -> Reply {
     if tool == TOOL_LIST {
-        let list: Vec<Value> = cx.update(|cx| {
-            ai_tools::tools(cx)
+        let server = s(args, "server").unwrap_or_else(|| ai_tools::STUDIO.into());
+        return Reply::ok(cx.update(|cx| {
+            let tools: Vec<Value> = ai_tools::tools(cx)
                 .iter()
+                .filter(|t| t.server == server)
                 .map(ai_tools::AiTool::listing)
-                .collect()
-        });
-        return Reply::ok(Value::Array(list).to_string());
+                .collect();
+            let instructions = ai_tools::servers(cx)
+                .into_iter()
+                .find(|s| s.id == server)
+                .map(|s| s.instructions);
+            json!({ "tools": tools, "instructions": instructions }).to_string()
+        }));
     }
     if let Some(feature) = cx.update(|cx| ai_tools::find(cx, tool)) {
         return run_feature(feature, args.clone(), cx).await;

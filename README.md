@@ -225,6 +225,9 @@ This lists both builds; "(native)" marks what only the native app has.
 - **Access Trace** (native, Run: Access Trace, or Trace Accesses on a Memory Map row): records which instructions
   load and store in chosen ranges (the emulator's Trace service), listed with the CPU, PC, function, register and
   value.
+- **Extension packs** (native, the Consoles view): a pack with an extension.json turns on a feature Studio has that is
+  no console's, with its settings, file types and MCP server. The first is the Map Editor (`packs/map-editor`), for
+  SOCOM II's maps.
 - **Console packs** (native, the Consoles view): packs are read from disk at run time, never compiled into Studio:
   the repository's `packs/` folder, and packs the user installs (Install from Folder copies a pack folder into
   `%APPDATA%\CodeDesignerStudio\packs`, taking the place of the repository's with its id). A pack's console.json gives the console's launch configurations, emulators, settings, game list, cover source and
@@ -310,7 +313,8 @@ web/      React 18 + TypeScript + Vite: the workbench (no UI framework; VS Code'
 server/   Node: the local host. Files, terminals (node-pty over WebSockets), the chat (Claude Code), Studio's MCP
           server, the emulators (launch, the debug protocol, the Code Designer Bridge), packs, artwork, and the app
 desktop/  Rust: CodeDesignerStudio.exe, the workbench in a WebView2 window (wry + tao), starting the server
-packs/    Console packs: one folder per console (console.json, its script, art, game list); see docs/console-packs.md
+packs/    Console packs: one folder per console (console.json, its script, art, game list), and extension packs
+          (extension.json); see docs/console-packs.md
 catalog/  Where each emulator is released, for Install and Update
 docs/     The console pack format and the multi-console plan
 ```
@@ -379,7 +383,7 @@ own (a terminal is a shell; another web page must not be able to open one).
 ## Checks
 
 ```powershell
-cd native; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test   # GitHub runs these too
+cd native; cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace   # GitHub runs these too
 cd web; npm run typecheck; npm test; npm run build
 cd server; npm run typecheck; npm test
 cd desktop; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test
