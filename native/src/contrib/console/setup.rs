@@ -37,7 +37,7 @@ use super::{
 };
 use crate::{
     base::icons::{self, Glyph, icon},
-    platform::{dialogs, output},
+    platform::{commands, dialogs, output},
     theme,
 };
 
@@ -1170,6 +1170,25 @@ impl Setup {
                             ))
                         }),
                 );
+            // The PS2's cards and disks can be looked into, by their files.
+            let browser = match pb::StorageKind::try_from(slot.kind) {
+                _ if d.system.as_ref().is_none_or(|s| s.id != "ps2") => None,
+                Ok(pb::StorageKind::MemoryCard) => Some("console.memoryCardBrowser"),
+                Ok(pb::StorageKind::HardDisk) => Some("console.hddBrowser"),
+                _ => None,
+            };
+            if let Some(command) = browser
+                && let Some(m) = slot.current.as_ref().filter(|m| !m.path.is_empty())
+            {
+                let path = m.path.clone();
+                buttons = buttons.child(
+                    button(id("browse"), Some(icons::SEARCH), "Browse", false).on_click(
+                        move |_, window, cx| {
+                            commands::execute_with(command, Some(path.clone().into()), window, cx)
+                        },
+                    ),
+                );
+            }
             list = list.child(
                 card(
                     if disk { icons::SERVER } else { icons::SAVE },

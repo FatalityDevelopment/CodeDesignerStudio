@@ -416,6 +416,35 @@ pub fn active(cx: &App) -> Vec<Arc<Pack>> {
         .collect()
 }
 
+/// Whether a file name fits a pattern with * and ?, in any case.
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    fn fits(pattern: &[char], name: &[char]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some(('*', rest)) => (0..=name.len()).any(|n| fits(rest, &name[n..])),
+            Some((c, rest)) => name
+                .split_first()
+                .is_some_and(|(n, name)| (*c == '?' || c == n) && fits(rest, name)),
+        }
+    }
+    let chars = |s: &str| s.to_lowercase().chars().collect::<Vec<_>>();
+    fits(&chars(pattern), &chars(name))
+}
+
+/// The editor a pack's `contributes.fileEditors` give a file or folder, when Studio has it.
+fn pack_editor(cx: &App, path: &Path, folder: bool) -> Option<EditorInput> {
+    let name = path.file_name()?.to_string_lossy();
+    active(cx).iter().find_map(|p| {
+        p.manifest["contributes"]["fileEditors"]
+            .as_array()?
+            .iter()
+            .filter(|f| !folder || f["folders"].as_bool() == Some(true))
+            .filter(|f| glob_matches(&text(f, "pattern"), &name))
+            .find_map(|f| contributions::named_editor(cx, &text(f, "editor")))
+            .map(|input| input(path))
+    })
+}
+
 /// Where an emulator is: its own setting's path, else console.emulatorPaths.
 pub fn emulator_path(cx: &App, e: &Emulator) -> String {
     match &e.path_setting {
@@ -1182,6 +1211,8 @@ fn register_pack_settings(cx: &mut App, list: &[Arc<Pack>]) {
     }
 }
 pub fn activate(cx: &mut App) {
+    contributions::register_file_editor(cx, |path, cx| pack_editor(cx, path, false));
+    contributions::register_folder_editor(cx, |path, cx| pack_editor(cx, path, true));
     crate::platform::menus::register(
         cx,
         crate::platform::menus::MenuEntry::new("view", "5_more", 1., "packs.show")
@@ -1445,6 +1476,34 @@ mod tests {
         );
         assert!(read_file(&ps2, "console.json").is_some());
         assert!(read_file(&ps2, "../ps2/console.json").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn opens_files_in_the_editors_packs_name(cx: &mut gpui_kit::TestAppContext) {
+        assert!(glob_matches("*.ps2", "Mcd001.PS2"));
+        assert!(!glob_matches("*.ps2", "Mcd001.ps2.txt"));
+        assert!(glob_matches("*hdd*.raw", "DEV9hdd.raw") && glob_matches("?.a", "x.a"));
+        assert!(!glob_matches("*hdd*.raw", "disk.raw") && !glob_matches("?.a", ".a"));
+        cx.update(|cx| {
+            let open = |cx: &App, name: &str, folder| pack_editor(cx, Path::new(name), folder);
+            // An editor Studio does not have: the file opens as any other.
+            assert!(open(cx, "Card.ps2", false).is_none());
+            for id in ["ps2.memoryCard", "ps2.hdd"] {
+                contributions::register_named_editor(cx, id, move |path| EditorInput {
+                    type_id: id,
+                    resource: path.display().to_string().into(),
+                    title: "".into(),
+                    icon: icons::FILE,
+                    description: None,
+                });
+            }
+            let id = |name: &str, folder| open(cx, name, folder).map(|i| i.type_id);
+            assert_eq!(id("Card.ps2", false), Some("ps2.memoryCard"));
+            assert_eq!(id("Card.ps2", true), Some("ps2.memoryCard"));
+            assert_eq!(id("my HDD 1.raw", false), Some("ps2.hdd"));
+            assert_eq!(id("my HDD 1.raw", true), None);
+            assert_eq!(id("notes.txt", false), None);
+        });
     }
 
     #[test]

@@ -104,6 +104,11 @@ The same split as `web/src`:
   picture from the pack, each control's key and gamepad input bound by clicking then pressing, with a live test;
   kept in `console.controllers`, which the Game view plays with), Memory Cards & Storage (New, Insert, Eject and
   Save Now per slot, card files and folder cards) and Accessories (each expansion slot's option).
+- The PS2 Memory Card Browser and HDD Browser (Run menu, Browse on a slot in Console Setup, or by opening a `.ps2`
+  card, a folder card or an `*hdd*.raw` image, as the pack's `fileEditors` say). A card's saves with their 3D icons,
+  Export as .psu, Import (.psu, .max, .cbs, .sps, .xps, .psv, folders, drag and drop), Delete, Format; a change keeps
+  a copy of the card beside it, and is refused while the card is in a running emulator. A disk's partitions and
+  their PFS files with Export, read only. Reopen Editor With Text Editor shows such a file's bytes.
 - Chat: Claude in the secondary side bar (Ctrl+Alt+I; Ctrl+Alt+B shows the bar), running the Claude Code CLI
   directly in stream-json mode with your own sign-in, in the open folder. Replies stream in as Markdown; tool
   calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,

@@ -223,6 +223,10 @@ impl Render for ExplorerTree {
                         let active =
                             !is_dir && editors::is_active_resource(cx, &path.display().to_string());
                         let p = path.clone();
+                        // A folder that opens in an editor (a folder memory card) shows that one's icon.
+                        let own = is_dir
+                            .then(|| contributions::folder_editor(cx, &path))
+                            .flatten();
                         parts::list_row(("explorer-row", ix), is_selected || active, is_selected)
                             .pl(px(8. + depth as f32 * 8.))
                             .gap(px(4.))
@@ -236,7 +240,9 @@ impl Render for ExplorerTree {
                             } else {
                                 div().w(px(16.)).flex_none().into_any_element()
                             })
-                            .child(if is_dir {
+                            .child(if let Some(input) = &own {
+                                icon16(input.icon).into_any_element()
+                            } else if is_dir {
                                 icon16(if expanded {
                                     icons::FOLDER_OPENED
                                 } else {
@@ -252,10 +258,18 @@ impl Render for ExplorerTree {
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 this.selected = Some(p.clone());
                                 if is_dir {
+                                    // Such a folder opens with a double click, whose first one is undone here.
                                     if !this.expanded.remove(&p) {
                                         this.expanded.insert(p.clone());
                                     }
                                     cx.notify();
+                                    if event.click_count() == 2
+                                        && let Some(input) = own.clone()
+                                    {
+                                        window.defer(cx, move |window, cx| {
+                                            editors::open_editor(input, true, window, cx)
+                                        });
+                                    }
                                 } else {
                                     let path = p.clone();
                                     // Previews (single-click) only while workbench.editor.enablePreview is on.
