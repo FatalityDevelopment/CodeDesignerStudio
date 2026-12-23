@@ -79,6 +79,25 @@ impl Camera {
         self.pitch = (self.pitch + pitch).clamp(-89., 89.);
     }
 
+    /// Turns towards a place.
+    pub fn look_at(&mut self, p: Vec3) {
+        let d = sub(p, self.eye);
+        if length(d) > 1e-6 {
+            self.yaw = (-d[0]).atan2(-d[2]).to_degrees().rem_euclid(360.);
+            self.pitch = d[1].atan2(d[0].hypot(d[2])).to_degrees().clamp(-89., 89.);
+        }
+    }
+
+    /// Goes round a place: turns, with the place staying where it is in the picture.
+    pub fn orbit(&mut self, around: Vec3, yaw: f32, pitch: f32) {
+        let d = sub(around, self.eye);
+        let far = [self.right(), self.up(), self.forward()].map(|a| dot(a, d));
+        self.turn(yaw, pitch);
+        let axes = [self.right(), self.up(), self.forward()];
+        self.eye =
+            std::array::from_fn(|k| around[k] - (0..3).map(|a| axes[a][k] * far[a]).sum::<f32>());
+    }
+
     fn eye_space(&self, size: [usize; 2]) -> Eye {
         let half = [size[0] as f32 / 2., size[1] as f32 / 2.];
         Eye {
@@ -839,5 +858,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_camera_turns_to_and_round_a_place() {
+        let mut c = Camera {
+            eye: [3., 8., -4.],
+            yaw: 10.,
+            pitch: 0.,
+            fov: 60.,
+        };
+        let p = [-20., 1., 6.];
+        c.look_at(p);
+        let [x, y, far] = c.project(p, [200, 100]).unwrap();
+        assert!((x - 100.).abs() < 0.01 && (y - 50.).abs() < 0.01, "{x} {y}");
+        let aside = [-18., 3., 6.];
+        let before = c.project(aside, [200, 100]).unwrap();
+        c.orbit(aside, 40., -20.);
+        let after = c.project(aside, [200, 100]).unwrap();
+        assert!(before.iter().zip(after).all(|(a, b)| (a - b).abs() < 0.05));
+        assert!(far > 0. && c.project(p, [200, 100]).is_some());
     }
 }
