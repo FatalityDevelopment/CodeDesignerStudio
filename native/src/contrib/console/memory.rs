@@ -141,7 +141,7 @@ pub struct MemoryEditor {
 }
 
 /// The ASCII a byte shows as ('.' for what does not print).
-fn ascii(b: u8) -> char {
+pub(super) fn ascii(b: u8) -> char {
     if (0x20..0x7f).contains(&b) {
         b as char
     } else {
@@ -1072,7 +1072,7 @@ impl Render for MemoryEditor {
                         let cpu = cpu.clone();
                         let space_id = space.id.clone();
                         let editor = weak.clone();
-                        move |menu, _, _| {
+                        move |menu, window, cx| {
                             // What the menu does to the bytes selected.
                             let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                                 let editor = editor.clone();
@@ -1118,30 +1118,36 @@ impl Render for MemoryEditor {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
                                 },
                             ))
-                            .item(PopupMenuItem::new("Ask Claude About This Address").on_click({
-                                let (text, space) = (text.clone(), space_id.clone());
-                                move |_, window, cx| {
-                                    super::ai_studio::ask_claude(
-                                        format!(
-                                            "What is at {text} in {space}? Check its label with label_at and its value across snapshots with code_value_history, then find what reads and writes it with the emulator's watchpoints or trace. Tell me what it is, and label it with label_add once you are sure."
-                                        ),
-                                        window,
-                                        cx,
-                                    )
-                                }
-                            }))
-                            .item(PopupMenuItem::new("Save Address in Cheat Scanner").on_click({
-                                let space = space_id.clone();
-                                move |_, _, cx| {
-                                    let saved = super::saved_addresses::Saved::new(
-                                        space.clone(),
-                                        address,
-                                        super::scanner::ScanType::U32,
-                                        4,
-                                    );
-                                    super::saved_addresses::add(saved, cx);
-                                }
-                            }))
+                            .map(|menu| {
+                                let (asked, space) = (editor.clone(), space_id.clone());
+                                let of = move |cx: &App| {
+                                    let (first, length) = asked
+                                        .upgrade()
+                                        .and_then(|e| e.read(cx).selection())
+                                        .unwrap_or((address, 1));
+                                    super::ask::Bytes {
+                                        space: space.clone(),
+                                        base,
+                                        first,
+                                        length,
+                                    }
+                                };
+                                super::ask::memory_menu(menu, of, window, cx)
+                            })
+                            .item(
+                                PopupMenuItem::new("Save Address in Cheat Scanner").on_click({
+                                    let space = space_id.clone();
+                                    move |_, _, cx| {
+                                        let saved = super::saved_addresses::Saved::new(
+                                            space.clone(),
+                                            address,
+                                            super::scanner::ScanType::U32,
+                                            4,
+                                        );
+                                        super::saved_addresses::add(saved, cx);
+                                    }
+                                }),
+                            )
                             .item(
                                 PopupMenuItem::new("Show in Disassembly")
                                     .disabled(code.is_none())

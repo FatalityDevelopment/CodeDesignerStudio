@@ -18,6 +18,7 @@ mod manager;
 mod mcp;
 mod resume;
 mod session;
+mod stop_card;
 pub mod studio;
 mod suggest;
 mod tab;
@@ -1365,7 +1366,7 @@ impl ChatView {
                                 .border_1()
                                 .border_color(theme::input_border())
                                 .when(*queued, |d| d.opacity(0.7))
-                                .child(text.clone())
+                                .children(stop_card::message(&id, text, cx))
                                 .when(*queued, |d| {
                                     d.child(
                                         div()
@@ -3818,6 +3819,12 @@ impl Render for ChatView {
         } else {
             self.render_task_panel(&all_items, busy, cx)
         };
+        let stop = stop_card::render(self, cx).map(|card| {
+            div()
+                .w_full()
+                .when(wide, |d| d.max_w(px(COLUMN)).mx_auto())
+                .child(card)
+        });
         let preview = self.preview.clone().map(|path| {
             div()
                 .id("chat-preview")
@@ -3915,6 +3922,7 @@ impl Render for ChatView {
                     ),
             )
             .children(tasks)
+            .children(stop)
             .child(
                 div()
                     .w_full()
@@ -4271,6 +4279,13 @@ fn register_settings(cx: &mut App) {
                     "Show what Studio's tools did as cards: code listings, memory, cheats (with Apply and Stop) and labels. Off: one line each, as other tools.",
                 )
                 .order(17),
+                s(
+                    "chat.view.stops",
+                    Kind::Boolean,
+                    json!(true),
+                    "Show a card above the input when the game stops at a breakpoint, watchpoint or exception: the code there, its registers, and Ask Claude Why.",
+                )
+                .order(18),
                 s(
                     "chat.view.thumbnails",
                     Kind::Boolean,
