@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::{
     Res,
     matrix::{IDENTITY, Matrix, compose, inverse, multiply, position_of, yaw_of},
-    models,
+    models, people,
     zipper::{
         collision::{self, Face, Profile},
         edits::{self, Changed},
@@ -364,6 +364,7 @@ pub fn make(p: &Package, op: &Value) -> Res<(String, Changed, Value)> {
         let file = p.aimaps()?;
         Ok(vec![(file.name.clone(), f(&file.data)?)])
     };
+    people::guard(p, op)?;
     match text(op, "op")? {
         "moveClutter" => {
             let i = index(op, "clutterIndex")?;
@@ -627,8 +628,8 @@ pub fn make(p: &Package, op: &Value) -> Res<(String, Changed, Value)> {
             let label = format!("Extrude {} faces of {}", total(&faces), m.name);
             Ok((label, topology::extrude(p, m, &faces, far, by)?, none()))
         }
-        other => {
-            models::make(p, op).unwrap_or_else(|| Err(format!("There is no edit \"{other}\".")))
-        }
+        other => people::make(p, op)
+            .or_else(|| models::make(p, op))
+            .unwrap_or_else(|| Err(format!("There is no edit \"{other}\"."))),
     }
 }

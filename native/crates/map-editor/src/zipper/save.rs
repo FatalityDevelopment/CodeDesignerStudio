@@ -1,7 +1,10 @@
 //! Writing an edited package: into its archive or a copy of it, into its loose files, or as a memory card pack, which
 //! the game loads instead of its own files.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use crate::{
     Res,
@@ -67,6 +70,19 @@ pub fn write_pack(
     dir: &Path,
     card: Option<&Path>,
 ) -> Res<Vec<PathBuf>> {
+    check_pack_name(name)?;
+    let files = names
+        .iter()
+        .map(|n| {
+            let f = p.file(n)?;
+            Ok((game_path(p, &f.path, &f.name), f.data.clone()))
+        })
+        .collect::<Res<Vec<_>>>()?;
+    write_files(files, name, dir, card)
+}
+
+/// What the game's loader wants of a pack's name.
+pub fn check_pack_name(name: &str) -> Res<()> {
     let fits = (2..=7).contains(&name.len())
         && name.starts_with(['m', 'M'])
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -76,13 +92,17 @@ pub fn write_pack(
                 .into(),
         );
     }
-    let files = names
-        .iter()
-        .map(|n| {
-            let f = p.file(n)?;
-            Ok((game_path(p, &f.path, &f.name), f.data.clone()))
-        })
-        .collect::<Res<Vec<_>>>()?;
+    Ok(())
+}
+
+/// Writes files, each with its path in the game, as a pack; see [`write_pack`].
+pub fn write_files(
+    files: Vec<(String, Arc<[u8]>)>,
+    name: &str,
+    dir: &Path,
+    card: Option<&Path>,
+) -> Res<Vec<PathBuf>> {
+    check_pack_name(name)?;
     let pack = memory_card_pack(files.iter().map(|(n, d)| (n.as_str(), &**d)))?;
     let name = name.to_uppercase();
     let mut to = vec![dir.join(format!("{name}.CDB"))];

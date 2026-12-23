@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::{
     Res,
     matrix::{position_of, scale_of, yaw_of},
-    ops, prefabs,
+    ops, people, prefabs,
     zipper::{
         edits::Changed,
         geo::{At, Instance, Kind, Scene, is_sky},
@@ -43,6 +43,8 @@ pub struct Session {
     redo: Vec<Step>,
     /// The folder prefabs are kept in.
     pub prefabs: Option<PathBuf>,
+    /// The folder the user's presets for characters are kept in.
+    pub presets: Option<PathBuf>,
     /// Goes up with every change, so that what is made from the package knows when it is old.
     pub revision: u64,
 }
@@ -61,8 +63,18 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             prefabs: None,
+            presets: None,
             revision: 0,
         })
+    }
+
+    /// The package as it is on disk.
+    pub fn saved(&self) -> Package {
+        let mut out = self.package.clone();
+        for (name, data) in &self.saved {
+            let _ = out.replace(name, data.clone());
+        }
+        out
     }
 
     pub fn path(&self) -> &Path {
@@ -142,7 +154,8 @@ impl Session {
         let mut package = self.package.clone();
         let mut before: Vec<(String, Arc<[u8]>)> = Vec::new();
         let (mut labels, mut results) = (Vec::new(), Vec::new());
-        let batch = op["op"] == "batch" || op["op"] == "placePrefab";
+        let batch = ["batch", "placePrefab", "applyCharacterPreset"]
+            .contains(&op["op"].as_str().unwrap_or_default());
         let mut ops = Vec::new();
         self.flatten(op, 0, &mut ops)?;
         for (i, op) in ops.iter().enumerate() {
@@ -222,6 +235,9 @@ impl Session {
                 let name = ops::text(op, "prefab")?;
                 let yaw = op["yaw"].as_f64().unwrap_or(0.) as f32;
                 prefabs::edits(dir, name, ops::position(op)?, yaw)?
+            }
+            Some("applyCharacterPreset") => {
+                people::preset_edits(&self.package, self.presets.as_deref(), op)?
             }
             _ => {
                 out.push(op.clone());
@@ -425,6 +441,7 @@ impl Session {
         Ok(json!({
             "archive": model.archive, "name": model.name, "kind": model.kind.name(),
             "size": model.size, "definition": definition, "chunks": chunks,
+            "skeleton": people::skeleton_json(p, model),
         }))
     }
 

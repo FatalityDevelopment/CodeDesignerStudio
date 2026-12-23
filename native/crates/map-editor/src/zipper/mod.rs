@@ -1,14 +1,18 @@
 //! Zipper Interactive's formats, as SOCOM II uses them.
 
+pub mod character;
 pub mod clutter;
 pub mod collision;
 pub mod edits;
+pub mod effects;
 pub mod encode;
 pub mod geo;
 pub mod import;
 pub mod layout;
 pub mod mission;
 pub mod model;
+pub mod motion;
+pub mod pack;
 pub mod package;
 pub mod paint;
 pub mod pictures;

@@ -4,7 +4,7 @@
 //! A batch: a 0x50 byte header (counts at 0x30, origin at 0x38, scale at 0x44), 16 bytes a vertex (x, y, z, nx, u, v,
 //! ny, nz as 16-bit integers), 8 bytes, then 4 bytes a triangle (its corners times three).
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::{
     Res,
@@ -12,7 +12,7 @@ use crate::{
     matrix::{Matrix, Vec3, apply, apply_direction},
 };
 
-use super::zed::Zed;
+use super::{character::Skin, zed::Zed};
 
 pub const HEADER: usize = 0x50;
 pub const VERTEX: usize = 0x10;
@@ -87,12 +87,17 @@ pub struct Chunk {
     /// 0x80 is full brightness.
     pub colors: Option<Vec<[u8; 4]>>,
     pub triangles: Vec<[u16; 3]>,
+    /// The bones a character's vertices follow.
+    pub skin: Option<Arc<Skin>>,
 }
 
 impl Chunk {
-    /// The part of the model a triangle is of, for painting: its drawing.
-    pub fn part(&self, _triangle: [usize; 3]) -> String {
-        self.visual.clone()
+    /// The part of the model a triangle is of, for painting: a character's bone, else its drawing.
+    pub fn part(&self, triangle: [usize; 3]) -> String {
+        match &self.skin {
+            Some(s) => s.of_triangle(triangle).to_owned(),
+            None => self.visual.clone(),
+        }
     }
 }
 

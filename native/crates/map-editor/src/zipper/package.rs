@@ -10,7 +10,7 @@ use std::{
 use crate::{Res, matrix::IDENTITY};
 
 use super::{
-    clutter,
+    character, clutter,
     geo::{Instance, Kind as InstanceKind, Scene, clutter_instances, is_sky, variants},
     model::{Chunk, Unit, chains_of, parse_chains, read_batch},
     points,
@@ -395,6 +395,10 @@ impl Package {
     pub fn mesh(&self, model: &Model) -> Res<Vec<Chunk>> {
         let z = self.file(&model.archive)?.zed()?;
         let data = &z.nodes[model.index].data;
+        if let Some(at) = character::start(z, model.index) {
+            let skeleton = Arc::new(character::skeleton(self, model)?);
+            return character::chunks(data, at, &skeleton);
+        }
         let chains = parse_chains(data, &chains_of(z, model.index));
         if chains.is_empty() {
             return Err(format!("{} has nothing that draws it.", model.name));

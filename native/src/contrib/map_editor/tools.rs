@@ -6,11 +6,17 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use gpui_kit::{App, Entity};
 use map_editor::{
     matrix::{Vec3, position_of},
-    models, ops, prefabs,
+    models, ops, people, prefabs,
     render::{self, Camera, Light, View},
     scene::{Layer, Scene, Target},
     session,
-    zipper::{collision, geo::At, mission},
+    zipper::{
+        collision, effects,
+        geo::At,
+        mission, motion,
+        pack::{self, Pack},
+        package::Package,
+    },
 };
 use serde_json::{Value, json};
 
@@ -47,6 +53,18 @@ scale?}, box {min, max, radius?, puff?, lean?, faceUv?}, strap {path, width, thi
 {op: tintVertexColors, model, multiply?, add?, alpha?, visual?, texture?} (128 is full colour)\n\
 - {op: newProp | newWeapon, template, name}: a copy to change; {op: importModel, source (a package's path), name, archive?, targetArchive?, \
 newName?}: with its textures; {op: fitBounds, model}: its box, after its shape changed; {op: hideVisual, model, visuals}\n\
+Characters with bones (MESH_seal_A_woodland_LO) have edits of their own, which do the same to the one with less detail (lowDetail: false \
+leaves it) and answer a check of what stretched; look at the result with assets_view:\n\
+- {op: addCharacterMesh, model, texture, bone? (moves with it alone; without, it bends with the body under it), conform?: true or {offset \
+(0.06), reach (0.5)} to fit it onto this body, lowDetail? (0.05 to 1, 0.5)} and a shape as addMesh takes, in the model's space at rest\n\
+- {op: scaleBones, model, bones: {name: number | {scale?, thickness?, length?}}}; {op: transformCharacter, model, translate?, rotate?, \
+scale?, pivot?, matrix?, bones?: [names], texture?, section?}; {op: removeCharacterSection, model, texture | section}; {op: \
+setSkinWeights, model, vertices: [{group, vertex, weights: {bone: number}}]}; {op: applyCharacterPreset, model, preset}\n\
+Clips (the package's own are in MOTION_S.ZAR; shared ones have to be copied first):\n\
+- {op: addAnimation, name, from? (seal_stand), fromSource?: package | shared, after?, frames?, duration?}; {op: deleteAnimation, name}; \
+{op: renameAnimation, name, newName}; {op: setAnimation, name, frames?, duration?, bones?: [{name, positions?: [[x, y, z]], rotations?: \
+[[x, y, z, w]]}]} with 1 key or one a frame; {op: setAnimationKey, name, bone, frame | allFrames: true, position?, rotation?}: under its parent\n\
+- {op: setEffectField, effect, offset, field, value}: an argument of an instruction, as assets_effects shows them\n\
 Textures:\n\
 - {op: addTexture, name, imagePath | pngBase64 | materials: [{color | light, dark?}], width?, height?, maxSize?, paletteId?, namespace?}; \
 {op: replaceTexture, texture, imagePath | pngBase64, namespace?}; {op: importTexture, source, name, newName?}; {op: retexture, model, \
@@ -275,6 +293,7 @@ fn tools() -> Vec<AiTool> {
     ];
     out.extend(mission_tools());
     out.extend(prefab_tools());
+    out.extend(people_tools());
     out.extend(model_tools());
     out.extend([texture(), uv_layout(), view()]);
     out.extend(changes());
@@ -445,6 +464,213 @@ fn mission_tools() -> Vec<AiTool> {
             |m, _| Ok(mission::weapons(&m.session.package)),
         ),
     ]
+}
+
+/// Characters, their clips, and what the game does beside them.
+fn people_tools() -> Vec<AiTool> {
+    let model = || string("The character (MESH_seal_A_woodland_LO).");
+    vec![
+        reads(
+            "assets_list_animations",
+            "The clips characters move by: the package's own, which can be edited, and those all maps share.",
+            json!({
+                "query": string("Only those with this in their name."),
+                "source": { "type": "string", "enum": ["package", "shared"], "description": "Only those from there." },
+            }),
+            &[],
+            |m, args| {
+                let p = &m.session.package;
+                let (query, source) = (arg(args, "query"), arg(args, "source"));
+                let shared = motion::Library::of(p);
+                Ok(motion::list_json(
+                    p,
+                    &shared,
+                    query.as_deref(),
+                    source.as_deref(),
+                ))
+            },
+        ),
+        reads(
+            "assets_animation",
+            "A clip: for each bone its places and turns under its parent, one for all frames or one a frame, and the effects the \
+             game starts while it plays.",
+            json!({
+                "name": string("The clip."),
+                "source": { "type": "string", "enum": ["package", "shared"], "description": "Where to take it from; the package first." },
+            }),
+            &["name"],
+            |m, args| {
+                let source = arg(args, "source");
+                people::clip_json(&m.session.package, &need(args, "name")?, source.as_deref())
+            },
+        ),
+        reads(
+            "assets_effects",
+            "The package's effects (muzzle flashes, shells, smoke, what clips show in a hand): without name all of them, with it one \
+             with every instruction and where setEffectField finds it.",
+            json!({ "name": string("One effect."), "query": string("Only those with this in their name.") }),
+            &[],
+            |m, args| {
+                let p = &m.session.package;
+                match arg(args, "name") {
+                    Some(name) => {
+                        let all = effects::of(p)?;
+                        let e = effects::find(&all, &name);
+                        let e = e.ok_or_else(|| format!("The package has no effect {name}."))?;
+                        Ok(effects::json(p, e))
+                    }
+                    None => effects::list_json(p, &arg(args, "query").unwrap_or_default()),
+                }
+            },
+        ),
+        reads(
+            "assets_weapon_fx",
+            "What firing a weapon plays: its settings and its effect with all it starts. Needs the game's ZWEAPON.ZAR beside the map.",
+            json!({ "weapon": string("The weapon's model or its name in the game.") }),
+            &["weapon"],
+            |m, args| people::weapon_effects(&m.session.package, &need(args, "weapon")?),
+        ),
+        reads(
+            "characters_check",
+            "What the edits since the last save did to a character: how far its surface stretched or folded and where, wrong weights, \
+             missing textures, and how far what was added is from the body. Read the warnings before calling a character done.",
+            json!({ "model": model() }),
+            &["model"],
+            |m, args| {
+                let s = &m.session;
+                let r = people::check(&s.saved(), &s.package, args)?;
+                Ok(people::report_json(&r))
+            },
+        ),
+        AiTool::sync(
+            "characters_presets",
+            Risk::Read,
+            "The presets for characters: body shapes and gear to put on any of them with the op applyCharacterPreset. With name, one \
+             with its edits.",
+            object(json!({ "name": string("One preset.") }), &[]),
+            |args, _| {
+                let folder = maps::preset_folder();
+                Ok(text(match arg(args, "name") {
+                    Some(name) => people::preset(folder.as_deref(), &name)?,
+                    None => people::list_presets(folder.as_deref()),
+                }))
+            },
+        ),
+        AiTool::sync(
+            "characters_save_preset",
+            Risk::Write,
+            "Keeps edits of a character as a preset for others: addTexture, replaceTexture, paintTexture, retexture, scaleBones, \
+             transformCharacter, addCharacterMesh (with conform, to fit other bodies), removeCharacterSection and setSkinWeights.",
+            object(
+                json!({
+                    "name": string("Its name: letters, digits, spaces, _, . and -."),
+                    "description": string("What it does."),
+                    "ops": array("The edits, without archive and model.", json!({ "type": "object" })),
+                    "replace": boolean("Write over a preset of the same name."),
+                }),
+                &["name", "ops"],
+            ),
+            |args, _| {
+                let folder = maps::preset_folder().ok_or("There is no folder for presets.")?;
+                let (name, about) = (need(args, "name")?, arg(args, "description"));
+                let replace = flag(args, "replace") == Some(true);
+                let path =
+                    people::save_preset(&folder, &name, about.as_deref(), &args["ops"], replace)?;
+                Ok(format!("Wrote {}.", path.display()))
+            },
+        ),
+        AiTool::sync(
+            "characters_delete_preset",
+            Risk::Write,
+            "Deletes a preset the user saved, for good. Only when the user asks.",
+            object(json!({ "name": string("Its name.") }), &["name"]),
+            |args, _| {
+                let folder = maps::preset_folder().ok_or("There is no folder for presets.")?;
+                let name = need(args, "name")?;
+                people::delete_preset(&folder, &name)?;
+                Ok(format!("Deleted {name}."))
+            },
+        ),
+        packs(
+            "characters_pack",
+            "Writes a character as edited as a memory card pack that takes another's name: one the map does not load itself \
+             (con_pow01 on MP10 and MP11), which the game then makes from the pack.",
+            json!({ "model": model(), "donor": string("The character whose name it takes (con_pow01).") }),
+            &["model", "donor", "pack"],
+            |p, args| {
+                let m = ops::model_of(p, args)?;
+                pack::of_character(p, m, &need(args, "donor")?, &need(args, "pack")?)
+            },
+        ),
+        packs(
+            "weapons_pack",
+            "Writes a weapon of the package (made with the op newWeapon) as a memory card pack that takes the place of one of the \
+             game's: its model, textures and icon, and the game's tables with its name and settings. Needs the game's ZWEAPON.ZAR and \
+             LOCALE folder beside the map.",
+            json!({
+                "model": string("The weapon's model."),
+                "donor": string("The weapon it takes the place of, by its name in the game or its model."),
+                "name": string("What it is called in the armoury."),
+                "caption": string("Its line in the armoury (AUTOMATIC PISTOL: MODEL 18)."),
+                "description": string("Its description; the name in capitals unless given."),
+                "stats": { "type": "object", "description": "Fields of the weapon as assets_weapons names them (FireWait, Ammo_Capacity)." },
+                "ammo": { "type": "object", "description": "Fields of its own copy of its ammunition (ImpactDamage, Stun, Piercing)." },
+                "texts": { "type": "object", "description": "Other texts of the game, by their keys." },
+                "icon": boolean("Draw an icon of it; true unless given."),
+            }),
+            &["model", "donor", "pack"],
+            |p, args| {
+                let m = ops::model_of(p, args)?;
+                let pairs = |key: &str| -> Vec<(String, String)> {
+                    let all = args[key].as_object().into_iter().flatten();
+                    all.map(|(k, v)| {
+                        let v = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+                        (k.clone(), v)
+                    })
+                    .collect()
+                };
+                let weapon = pack::Weapon {
+                    donor: &need(args, "donor")?,
+                    name: args["name"].as_str(),
+                    caption: args["caption"].as_str(),
+                    description: args["description"].as_str(),
+                    stats: pairs("stats"),
+                    ammo: pairs("ammo"),
+                    texts: pairs("texts"),
+                    icon: flag(args, "icon") != Some(false),
+                };
+                pack::of_weapon(p, m, &weapon, &need(args, "pack")?)
+            },
+        ),
+    ]
+}
+
+/// A tool that writes a pack made of the open map.
+fn packs(
+    name: &'static str,
+    description: &'static str,
+    mut properties: Value,
+    required: &[&str],
+    make: impl Fn(&Package, &Value) -> Result<Pack, String> + 'static,
+) -> AiTool {
+    properties["session"] = session_arg();
+    properties["pack"] = string("The pack's name: m and up to 6 letters and digits (mseal1).");
+    properties["outputPath"] = string("The folder it goes in. Not needed for dryRun.");
+    properties["folderCard"] = string("A folder memory card to put it on as well.");
+    properties["dryRun"] = boolean("Only tell what would be written.");
+    let input = object(properties, required);
+    AiTool::sync(name, Risk::Write, description, input, move |args, cx| {
+        let map = map(args, cx)?;
+        let pack = make(&map.read(cx).session.package, args)?;
+        let mut out = pack.json();
+        if flag(args, "dryRun") != Some(true) {
+            let dir = arg(args, "outputPath").map(PathBuf::from);
+            let dir = dir.ok_or("Pass outputPath, the folder the pack goes in.")?;
+            let card = arg(args, "folderCard").map(PathBuf::from);
+            out["written"] = json!(pack.write(&need(args, "pack")?, &dir, card.as_deref())?);
+        }
+        Ok(text(out))
+    })
 }
 
 fn prefab_tools() -> Vec<AiTool> {

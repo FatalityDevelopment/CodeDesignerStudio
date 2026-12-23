@@ -105,7 +105,7 @@ fn rename(d: &mut [u8], from: &str, to: &str) -> usize {
     count
 }
 
-fn rename_all(t: &mut Tree, from: &str, to: &str) -> usize {
+pub fn rename_all(t: &mut Tree, from: &str, to: &str) -> usize {
     let below: usize = t.children.iter_mut().map(|c| rename_all(c, from, to)).sum();
     below + rename(&mut t.data, from, to)
 }
