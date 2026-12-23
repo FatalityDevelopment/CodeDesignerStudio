@@ -1,0 +1,580 @@
+//! A map made ready to draw: every model it places with its textures, and where each stands. Making it again after an
+//! edit keeps the models and textures it has.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use crate::{
+    Res,
+    matrix::{Matrix, Vec3, compose},
+    zipper::{
+        geo::{Instance, Kind, is_sky, is_sky_part},
+        model::Chunk,
+        package::{Model, Package},
+        points::{self, Point},
+        texture::Texture,
+    },
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layer {
+    World,
+    Props,
+    Clutter,
+    Sky,
+    Points,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 5] = [
+        Layer::World,
+        Layer::Props,
+        Layer::Clutter,
+        Layer::Sky,
+        Layer::Points,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::World => "World",
+            Layer::Props => "Props",
+            Layer::Clutter => "Clutter",
+            Layer::Sky => "Sky",
+            Layer::Points => "Points",
+        }
+    }
+
+    pub fn of(i: &Instance) -> Self {
+        match i.kind {
+            Kind::Clutter => Layer::Clutter,
+            _ if is_sky(&i.model) => Layer::Sky,
+            Kind::Model => Layer::World,
+            _ => Layer::Props,
+        }
+    }
+}
+
+/// One size of a texture.
+pub struct Level {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<[u8; 4]>,
+}
+
+/// A texture at every size, down to one pixel, so that far surfaces do not flicker.
+pub struct Picture {
+    pub levels: Vec<Level>,
+    pub clamp: [bool; 2],
+    pub alpha_test: Option<f32>,
+    pub blend: bool,
+    pub transparent: bool,
+}
+
+impl Picture {
+    pub fn new(t: Texture) -> Option<Self> {
+        let (width, height) = (t.header.width, t.header.height);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let first = Level {
+            width,
+            height,
+            rgba: t.rgba.as_chunks::<4>().0.to_vec(),
+        };
+        let mut levels = vec![first];
+        while let Some(l) = levels.last().filter(|l| l.width > 1 || l.height > 1) {
+            levels.push(half(l));
+        }
+        Some(Self {
+            levels,
+            clamp: t.header.clamp,
+            alpha_test: t.header.alpha_test,
+            blend: t.header.blend,
+            transparent: t.transparent,
+        })
+    }
+}
+
+fn half(l: &Level) -> Level {
+    let (width, height) = ((l.width / 2).max(1), (l.height / 2).max(1));
+    let mut rgba = Vec::with_capacity(width * height);
+    for y in 0..height {
+        for x in 0..width {
+            // Colours count by how much is seen of them, or the ones of clear pixels would show at edges.
+            let (mut color, mut weight, mut alpha) = ([0u32; 3], 0, 0);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let sx = (x * 2 + dx).min(l.width - 1);
+                let sy = (y * 2 + dy).min(l.height - 1);
+                let p = l.rgba[sy * l.width + sx];
+                let w = p[3] as u32 + 1;
+                for k in 0..3 {
+                    color[k] += p[k] as u32 * w;
+                }
+                weight += w;
+                alpha += p[3] as u32;
+            }
+            let [r, g, b] = color.map(|c| (c / weight) as u8);
+            rgba.push([r, g, b, (alpha / 4) as u8]);
+        }
+    }
+    Level {
+        width,
+        height,
+        rgba,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Vertex {
+    pub position: Vec3,
+    pub uv: [f32; 2],
+    /// 1 is full brightness; it may be more.
+    pub color: [f32; 4],
+}
+
+pub struct Triangle {
+    pub corners: [u16; 3],
+    /// Not drawn from behind: another one with the same place shows there.
+    pub front_only: bool,
+}
+
+/// What is drawn with one texture.
+pub struct Part {
+    pub vertices: Vec<Vertex>,
+    pub triangles: Vec<Triangle>,
+    pub picture: Option<Arc<Picture>>,
+    /// Drawn over what is behind it, after everything solid.
+    pub blend: bool,
+    pub alpha_test: f32,
+    /// Whether it is the map's sky.
+    pub sky: bool,
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+pub struct Mesh {
+    pub parts: Vec<Part>,
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// What a thing in the scene is.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Target {
+    /// By its place in [`Scene::instances`].
+    Instance(usize),
+    /// By its place in [`Scene::points`].
+    Point(usize),
+}
+
+pub struct Item {
+    pub mesh: Arc<Mesh>,
+    pub matrix: Matrix,
+    pub layer: Layer,
+    pub target: Target,
+}
+
+type Pictures = Mutex<HashMap<(String, Option<String>), Option<Arc<Picture>>>>;
+
+pub struct Scene {
+    pub items: Vec<Item>,
+    pub instances: Vec<Instance>,
+    pub points: Vec<Point>,
+    pub min: Vec3,
+    pub max: Vec3,
+    meshes: HashMap<(String, usize), Option<Arc<Mesh>>>,
+    pictures: Arc<Pictures>,
+}
+
+/// Points stand on this when their cell has no floor.
+fn floor_of(p: &Point, grid: Option<&points::Grid>) -> f32 {
+    p.y.or(grid.map(|g| g.min[1])).unwrap_or(0.)
+}
+
+pub fn point_position(p: &Point, grid: Option<&points::Grid>) -> Vec3 {
+    [p.x, floor_of(p, grid), p.z]
+}
+
+impl Scene {
+    pub fn build(p: &Package, before: Option<&Scene>) -> Res<Self> {
+        let instances = p.instances()?;
+        let mut meshes = before.map(|b| b.meshes.clone()).unwrap_or_default();
+        let pictures = before.map(|b| b.pictures.clone()).unwrap_or_default();
+        let models: Vec<Option<&Model>> = instances
+            .iter()
+            .map(|i| i.resolved.then(|| p.resolve(&i.model)).flatten())
+            .collect();
+        let key = |m: &Model| (m.archive.clone(), m.index);
+        let mut wanted: Vec<&Model> = Vec::new();
+        for m in models.iter().flatten() {
+            if !meshes.contains_key(&key(m)) && !wanted.iter().any(|w| key(w) == key(m)) {
+                wanted.push(m);
+            }
+        }
+        let made = in_parallel(&wanted, |m| {
+            let chunks = p.mesh(m).ok()?;
+            Some(Arc::new(mesh_of(p, m, chunks, &pictures)))
+        });
+        meshes.extend(wanted.iter().map(|m| key(m)).zip(made));
+
+        let mut items = Vec::new();
+        for (n, (i, m)) in instances.iter().zip(&models).enumerate() {
+            if let Some(Some(mesh)) = m.map(|m| &meshes[&key(m)]) {
+                items.push(Item {
+                    mesh: mesh.clone(),
+                    matrix: i.matrix,
+                    layer: Layer::of(i),
+                    target: Target::Instance(n),
+                });
+            }
+        }
+        // The camera starts from what the map's world takes, which the sky is not.
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for i in items.iter().filter(|i| i.layer == Layer::World) {
+            for k in 0..3 {
+                min[k] = min[k].min(i.mesh.min[k]);
+                max[k] = max[k].max(i.mesh.max[k]);
+            }
+        }
+        if min[0] > max[0] {
+            (min, max) = ([-50.; 3], [50.; 3]);
+        }
+        let aimaps = p.aimaps().ok().map(|f| &f.data);
+        let points = aimaps.map(|d| points::points(d)).unwrap_or_default();
+        let grid = aimaps.and_then(|d| points::grid(d));
+        for (n, point) in points.iter().enumerate() {
+            items.push(Item {
+                mesh: Arc::new(marker(point.kind)),
+                matrix: compose(point_position(point, grid.as_ref()), 0., 1.),
+                layer: Layer::Points,
+                target: Target::Point(n),
+            });
+        }
+        Ok(Self {
+            items,
+            instances,
+            points,
+            min,
+            max,
+            meshes,
+            pictures,
+        })
+    }
+
+    pub fn item(&self, target: &Target) -> Option<usize> {
+        self.items.iter().position(|i| i.target == *target)
+    }
+}
+
+/// `f` of each, on every processor; the answers in order.
+fn in_parallel<T: Sync, R: Send>(list: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = Mutex::new(list.iter().enumerate());
+    let done = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..threads().min(list.len()) {
+            s.spawn(|| {
+                loop {
+                    let Some((at, item)) = next.lock().unwrap().next() else {
+                        break;
+                    };
+                    let r = f(item);
+                    done.lock().unwrap().push((at, r));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+fn mesh_of(p: &Package, m: &Model, chunks: Vec<Chunk>, pictures: &Pictures) -> Mesh {
+    let space = p.texture_namespace(&m.namespace).map(str::to_owned);
+    let fronts = front_only(&chunks);
+    let picture = |name: &str| {
+        let key = (name.to_owned(), space.clone());
+        if let Some(known) = pictures.lock().unwrap().get(&key) {
+            return known.clone();
+        }
+        let made = p
+            .texture(name, space.as_deref())
+            .ok()
+            .and_then(|(t, _)| Picture::new(t))
+            .map(Arc::new);
+        pictures.lock().unwrap().insert(key, made.clone());
+        made
+    };
+    let parts = chunks
+        .into_iter()
+        .zip(fronts)
+        .filter(|(c, _)| !c.triangles.is_empty())
+        .map(|(c, fronts)| {
+            let picture = c.texture.as_deref().and_then(&picture);
+            let sky = is_sky_part(c.node.as_deref().unwrap_or_default())
+                || is_sky_part(c.texture.as_deref().unwrap_or_default());
+            part_of(c, &fronts, picture, sky)
+        })
+        .collect();
+    mesh_from(parts)
+}
+
+fn mesh_from(parts: Vec<Part>) -> Mesh {
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in parts.iter().filter(|p| !p.sky) {
+        grow(&mut min, &mut max, &p.vertices);
+    }
+    if min[0] > max[0] {
+        (min, max) = ([0.; 3], [0.; 3]);
+    }
+    Mesh { parts, min, max }
+}
+
+fn grow(min: &mut Vec3, max: &mut Vec3, vertices: &[Vertex]) {
+    for v in vertices {
+        for k in 0..3 {
+            min[k] = min[k].min(v.position[k]);
+            max[k] = max[k].max(v.position[k]);
+        }
+    }
+}
+
+fn part_of(c: Chunk, fronts: &[bool], picture: Option<Arc<Picture>>, sky: bool) -> Part {
+    let color = |i: usize| match &c.colors {
+        Some(colors) => {
+            let [r, g, b, a] = colors[i].map(|v| v as f32 / 128.);
+            [r, g, b, a.min(1.)]
+        }
+        // Without colours of its own it is lit from above.
+        None => {
+            let [x, y, z] = c.normals[i];
+            let light = (0.7 + 0.25 * y + 0.1 * x + 0.05 * z).clamp(0.4, 1.);
+            [light, light, light, 1.]
+        }
+    };
+    let vertices: Vec<Vertex> = (0..c.positions.len())
+        .map(|i| Vertex {
+            position: c.positions[i],
+            // Pictures have their first row at the top, the game's V goes up.
+            uv: [c.uvs[i][0], 1. - c.uvs[i][1]],
+            color: color(i),
+        })
+        .collect();
+    let see_through = picture.as_ref().is_some_and(|p| p.transparent)
+        || vertices.iter().any(|v| v.color[3] < 0.99);
+    let blend = see_through && c.blend.unwrap_or(picture.as_ref().is_some_and(|p| p.blend));
+    let test = picture
+        .as_ref()
+        .filter(|p| p.transparent)
+        .and_then(|p| p.alpha_test);
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    grow(&mut min, &mut max, &vertices);
+    let center: Vec3 = std::array::from_fn(|k| (min[k] + max[k]) / 2.);
+    let radius = length(sub(max, center));
+    Part {
+        triangles: c
+            .triangles
+            .iter()
+            .zip(fronts)
+            .map(|(t, front)| Triangle {
+                corners: *t,
+                front_only: *front,
+            })
+            .collect(),
+        vertices,
+        picture,
+        blend,
+        alpha_test: test.unwrap_or(0.).max(if blend { 0.02 } else { 0. }),
+        sky,
+        center,
+        radius,
+    }
+}
+
+/// Some props have two skins at the same place, one for each side, with their own light. Drawn from both sides, the
+/// back of one would fight with the front of the other. The two may be cut in triangles differently, so a triangle
+/// counts as having another behind it when faces turned against it meet all its corners and one covers its middle.
+fn front_only(chunks: &[Chunk]) -> Vec<Vec<bool>> {
+    struct Face {
+        corners: [Vec3; 3],
+        normal: Vec3,
+    }
+    type Corner<'a> = (&'a str, &'a str, &'a str, [u32; 3]);
+    let mut faces: Vec<Face> = Vec::new();
+    let mut around: HashMap<Corner, Vec<usize>> = HashMap::new();
+    let mut corners: Vec<[Corner; 3]> = Vec::new();
+    for c in chunks {
+        for t in &c.triangles {
+            let at = t.map(|i| c.positions[i as usize]);
+            let keys = at.map(|p| {
+                (
+                    c.node.as_deref().unwrap_or_default(),
+                    c.visual.as_str(),
+                    c.texture.as_deref().unwrap_or_default(),
+                    p.map(|v| (v + 0.).to_bits()),
+                )
+            });
+            for k in keys {
+                around.entry(k).or_default().push(faces.len());
+            }
+            corners.push(keys);
+            let n = cross(sub(at[1], at[0]), sub(at[2], at[0]));
+            let len = length(n).max(f32::MIN_POSITIVE);
+            faces.push(Face {
+                corners: at,
+                normal: n.map(|v| v / len),
+            });
+        }
+    }
+    let covered = |i: usize| {
+        let f = &faces[i];
+        let middle: Vec3 =
+            std::array::from_fn(|k| f.corners.iter().map(|c| c[k]).sum::<f32>() / 3.);
+        let against = |o: &&usize| dot(f.normal, faces[**o].normal) < -0.995;
+        corners[i]
+            .iter()
+            .all(|k| around[k].iter().any(|o| against(&o)))
+            && corners[i].iter().any(|k| {
+                around[k]
+                    .iter()
+                    .filter(against)
+                    .any(|o| holds(&faces[*o].corners, middle))
+            })
+    };
+    let mut next = 0..faces.len();
+    chunks
+        .iter()
+        .map(|c| next.by_ref().take(c.triangles.len()).map(covered).collect())
+        .collect()
+}
+
+/// Whether a triangle covers a point, seen along its normal.
+fn holds(t: &[Vec3; 3], p: Vec3) -> bool {
+    let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+    (0..3).all(|i| dot(cross(sub(t[(i + 1) % 3], t[i]), sub(p, t[i])), n) >= 0.)
+}
+
+/// A pin that stands at a point: green for a start, blue for a waypoint.
+fn marker(kind: points::Kind) -> Mesh {
+    let [r, g, b] = match kind {
+        points::Kind::Start => [0.27, 0.65, 0.34],
+        points::Kind::Waypoint => [0.24, 0.55, 1.],
+        _ => [0.7, 0.7, 0.7],
+    };
+    let tops = [
+        [0., 4., 0.],
+        [1., 3., 0.],
+        [0., 3., 1.],
+        [-1., 3., 0.],
+        [0., 3., -1.],
+        [0., 0., 0.],
+    ];
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for side in 0..4 {
+        for tip in [0, 5] {
+            let light = [1., 0.8, 0.65, 0.85][side] * if tip == 0 { 1. } else { 0.75 };
+            let first = vertices.len() as u16;
+            for i in [tip, 1 + side, 1 + (side + 1) % 4] {
+                vertices.push(Vertex {
+                    position: tops[i],
+                    uv: [0.; 2],
+                    color: [r * light, g * light, b * light, 1.],
+                });
+            }
+            triangles.push(Triangle {
+                corners: [first, first + 1, first + 2],
+                front_only: false,
+            });
+        }
+    }
+    mesh_from(vec![Part {
+        vertices,
+        triangles,
+        picture: None,
+        blend: false,
+        alpha_test: 0.,
+        sky: false,
+        center: [0., 2., 0.],
+        radius: 2.5,
+    }])
+}
+
+pub fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+pub fn dot(a: Vec3, b: Vec3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+pub fn length(a: Vec3) -> f32 {
+    dot(a, a).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::Folder;
+
+    #[test]
+    fn keeps_models_and_pictures_after_an_edit() {
+        let dir = Folder::new("scene-build");
+        let p = Package::open(&dir.zdb()).unwrap();
+        let a = Scene::build(&p, None).unwrap();
+        let layers: Vec<_> = a.items.iter().map(|i| i.layer).collect();
+        use Layer::*;
+        assert_eq!(
+            layers,
+            [World, Props, Props, Clutter, Clutter, Points, Points]
+        );
+        assert_eq!((a.min[0], a.max[0]), (-100., 100.));
+        assert!(a.items[0].mesh.parts[0].picture.is_some());
+        let b = Scene::build(&p, Some(&a)).unwrap();
+        assert!(Arc::ptr_eq(&a.items[1].mesh, &b.items[1].mesh));
+        assert!(Arc::ptr_eq(&a.items[1].mesh, &a.items[2].mesh));
+    }
+
+    #[test]
+    fn finds_faces_with_another_behind_them() {
+        let square = |cut: [[u16; 3]; 2]| Chunk {
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            triangles: cut.to_vec(),
+            ..Chunk::default()
+        };
+        let front = square([[0, 1, 2], [0, 2, 3]]);
+        // The other side, cut along the other diagonal.
+        let back = square([[1, 0, 3], [1, 3, 2]]);
+        assert_eq!(front_only(&[front.clone(), back]), [[true; 2], [true; 2]]);
+        assert_eq!(front_only(&[front]), [[false; 2]]);
+    }
+
+    #[test]
+    fn smaller_pictures_ignore_the_colour_of_clear_pixels() {
+        let l = Level {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                [200, 0, 0, 255],
+                [0, 255, 0, 0],
+                [0, 255, 0, 0],
+                [200, 0, 0, 255],
+            ],
+        };
+        let h = half(&l);
+        assert!(h.rgba[0][0] > 195 && h.rgba[0][1] < 3 && h.rgba[0][3] == 127);
+    }
+}

@@ -1,0 +1,16 @@
+//! The Map Editor without its user interface: Zipper Interactive's file formats (SOCOM II's packages), edits on them
+//! with undo, saving, and a renderer. Nothing here knows GPUI, so it builds and tests quickly.
+
+pub mod bytes;
+pub mod matrix;
+pub mod render;
+pub mod safe_file;
+pub mod scene;
+pub mod session;
+pub mod zipper;
+
+#[cfg(test)]
+mod fixture;
+
+/// What went wrong is a sentence for the person who asked.
+pub type Res<T> = Result<T, String>;

@@ -16,6 +16,8 @@ The same split as `web/src`:
   panel, status bar, quick input). It owns no feature.
 - `src/contrib`: every feature, each registering itself in `contrib/mod.rs` and using only `platform`
   (and the workbench's editor service).
+- `crates/map-editor`: the Map Editor's file formats, edits and renderer, which know nothing of GPUI. Its tests make
+  their own small map: no game files are in the repository.
 
 ## What works
 
@@ -205,7 +207,7 @@ one's, and `STUDIO_RUN_DELAY_MS` between them.
 ## Checks
 
 ```powershell
-cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test
+cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace
 ```
 
 GitHub runs them on every pull request that touches this folder (`.github/workflows/native.yml`).

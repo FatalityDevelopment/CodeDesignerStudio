@@ -378,7 +378,7 @@ own (a terminal is a shell; another web page must not be able to open one).
 ## Checks
 
 ```powershell
-cd native; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test   # GitHub runs these too
+cd native; cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace   # GitHub runs these too
 cd web; npm run typecheck; npm test; npm run build
 cd server; npm run typecheck; npm test
 cd desktop; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test

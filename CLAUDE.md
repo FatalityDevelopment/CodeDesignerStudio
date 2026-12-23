@@ -15,7 +15,7 @@ See README.md for the layout and how a feature registers itself.
   212452325+TylerDev888@users.noreply.github.com` and `git config commit.gpgsign false` before committing, and check with
   `git log -1 --format='%an <%ae> / %cn <%ce>'`.
 - Run the checks of every folder a commit touches before it (`native` and `desktop`: cargo fmt, clippy
-  `-D warnings`, test; `web`: typecheck, test, build; `server`: typecheck, test).
+  `-D warnings`, test, for the whole workspace; `web`: typecheck, test, build; `server`: typecheck, test).
   Every commit builds and passes on its own.
 - **The workbench owns no feature.** Features live in `native/src/contrib/` and only use the registries in
   `platform/`; parts never import a feature. The web build is split the same way.
