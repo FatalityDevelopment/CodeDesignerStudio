@@ -106,6 +106,17 @@ pub fn log(cx: &mut App, message: impl AsRef<str>) {
         format!("{} [info] {message}", timestamp())
     };
     append(cx, MAIN_CHANNEL, line);
+    notify_error(cx, MAIN_CHANNEL, message);
+}
+
+/// The marker of a line that says something failed.
+const ERROR: &str = "[error] ";
+
+/// Shows an error Studio wrote to a channel as a notification too, where it is seen with the panel closed.
+pub fn notify_error(cx: &mut App, channel: &'static str, line: &str) {
+    if let Some(text) = line.strip_prefix(ERROR) {
+        super::notifications::error(cx, text.to_owned(), channel);
+    }
 }
 
 pub fn clear(cx: &mut App, channel: &str) {

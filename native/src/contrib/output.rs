@@ -220,6 +220,7 @@ pub fn activate(cx: &mut App) {
                 Some(name) => {
                     scroll_to_end(cx);
                     crate::base::storage::set("output.channel", name.to_string());
+                    workbench::update(cx, |wb, cx| wb.show_panel_container("output", cx));
                     cx.refresh_windows();
                 }
                 None => {

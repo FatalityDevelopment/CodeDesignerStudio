@@ -230,6 +230,12 @@ fn inline_ask(window: &mut Window, cx: &mut App) {
     );
 }
 
+/// "Explain This Code", "Write Tests for This Code".
+fn command_title(action: &str) -> String {
+    let joined = if action.contains(' ') { " for" } else { "" };
+    format!("{action}{joined} This Code")
+}
+
 pub fn activate(cx: &mut App) {
     let has_code = |cx: &App| active_code(cx).is_some();
     commands::register(
@@ -246,7 +252,7 @@ pub fn activate(cx: &mut App) {
     for (id, title, prompt) in CODE_ACTIONS {
         commands::register(
             cx,
-            Command::new(id, format!("{title} This Code"), move |window, cx| {
+            Command::new(id, command_title(title), move |window, cx| {
                 ask_about_code(prompt, window, cx)
             })
             .category("Claude")
@@ -326,5 +332,11 @@ mod tests {
             path: "a.rs".into(),
         };
         assert_eq!(compose("Review", &f), "Review\n\nThe file a.rs.");
+    }
+
+    #[test]
+    fn names_its_commands() {
+        assert_eq!(command_title("Explain"), "Explain This Code");
+        assert_eq!(command_title("Write Tests"), "Write Tests for This Code");
     }
 }

@@ -733,14 +733,14 @@ pub fn activate(cx: &mut App) {
         },
     );
     for command in [
-        Command::new("cds.compile", "CDS: Compile", |_, cx| compile_command(cx)).category("CDS"),
-        Command::new("cds.apply", "CDS: Apply to the Running Game", |_, cx| {
+        Command::new("cds.compile", "Compile", |_, cx| compile_command(cx)).category("CDS"),
+        Command::new("cds.apply", "Apply to the Running Game", |_, cx| {
             apply_command(cx)
         })
         .category("CDS"),
         Command::new(
             "cds.toggleLivePatch",
-            "CDS: Toggle Live Patch on Save",
+            "Toggle Live Patch on Save",
             |_, cx| toggle_live_patch(cx),
         )
         .category("CDS"),

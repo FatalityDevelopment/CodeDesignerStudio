@@ -26,6 +26,8 @@ pub struct AiTool {
     pub description: &'static str,
     pub input: Value,
     pub risk: Risk,
+    /// Uses something there is one of (the emulator's trace), so one call at a time though it only reads.
+    pub exclusive: bool,
     pub run: Run,
 }
 
@@ -42,8 +44,15 @@ impl AiTool {
             description,
             input,
             risk,
+            exclusive: risk == Risk::Write,
             run: Rc::new(run),
         }
+    }
+
+    /// One call at a time, though it only reads.
+    pub fn exclusive(mut self) -> Self {
+        self.exclusive = true;
+        self
     }
 
     /// A tool that answers at once.

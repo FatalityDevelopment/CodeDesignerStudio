@@ -657,6 +657,7 @@ pub fn register(cx: &mut App) {
                 })
                 .detach();
             },
-        ),
+        )
+        .exclusive(),
     );
 }

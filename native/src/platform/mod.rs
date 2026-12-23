@@ -12,4 +12,5 @@ pub mod contributions;
 pub mod dialogs;
 pub mod keybindings;
 pub mod menus;
+pub mod notifications;
 pub mod output;
