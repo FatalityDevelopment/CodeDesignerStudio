@@ -177,18 +177,20 @@ pub fn register_game_states(cx: &mut App, save: SaveGame, load: LoadGame) {
     cx.set_global(GameStates { save, load });
 }
 
+/// `done` runs after the caller's update ends, also when there is nothing to wait for.
 pub fn save_game(cx: &mut App, done: Saved) {
-    match cx.try_global::<GameStates>().map(|g| g.save) {
+    cx.defer(|cx| match cx.try_global::<GameStates>().map(|g| g.save) {
         Some(save) => save(cx, done),
         None => done(None, cx),
-    }
+    });
 }
 
+/// As `save_game`.
 pub fn load_game(cx: &mut App, path: std::path::PathBuf, done: Done) {
-    match cx.try_global::<GameStates>().map(|g| g.load) {
+    cx.defer(|cx| match cx.try_global::<GameStates>().map(|g| g.load) {
         Some(load) => load(cx, path, done),
         None => done(Err("No emulator can load it.".into()), cx),
-    }
+    });
 }
 
 // ── Schemas and arguments ───────────────────────────────────────────────────

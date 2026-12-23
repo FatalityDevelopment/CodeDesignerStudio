@@ -417,6 +417,8 @@ impl Server {
         cx.executor().allow_parking();
         cx.update(|cx| target::attach(self.address.to_string(), cx));
         self.wait(cx, "the connection", |cx| target::is_connected(cx));
+        // What happens before it listens is not told to it.
+        self.wait(cx, "listener", |_| !self.fake.world().events.is_empty());
     }
 
     /// Lets both sides run until `f` holds.
