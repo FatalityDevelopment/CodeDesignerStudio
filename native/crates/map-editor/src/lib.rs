@@ -9,6 +9,7 @@ pub mod matrix;
 pub mod mesh;
 pub mod models;
 pub mod ops;
+pub mod people;
 pub mod picture;
 pub mod prefabs;
 pub mod radar;

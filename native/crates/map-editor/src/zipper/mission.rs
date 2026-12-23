@@ -106,6 +106,14 @@ pub fn beside(p: &Package, name: &str) -> Option<PathBuf> {
         .find(|f| f.is_file())
 }
 
+/// A shared file: the package's, or the one beside it.
+pub fn shared_file(p: &Package, name: &str) -> Option<Zed> {
+    if let Some(z) = p.file(name).ok().and_then(|f| f.zed().ok()) {
+        return Some(z.clone());
+    }
+    Zed::parse(&std::fs::read(beside(p, name)?).ok()?).ok()
+}
+
 /// A record of a shared file: the map's own, the package's, or the one beside it.
 fn shared(p: &Package, file: &str, record: &str) -> Option<(Vec<u8>, String)> {
     if let Some(own) = table(p, record) {

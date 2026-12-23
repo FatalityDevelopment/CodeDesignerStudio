@@ -30,7 +30,7 @@ use crate::{
     },
 };
 
-type Made = Res<(String, Changed, Value)>;
+pub type Made = Res<(String, Changed, Value)>;
 
 /// The lines of a part of an OBJ, and its triangles.
 type Part = (Vec<String>, Mesh);
@@ -111,7 +111,7 @@ fn which(op: &Value) -> Res<Which> {
 
 /// What a transform edit does: `matrix`, or `scale`, `rotate` (degrees about X, Y and Z) and `translate` about a
 /// pivot, which is the middle of what is moved when none is given.
-fn transform(op: &Value, pivot: impl Fn() -> Res<Vec3>) -> Res<Matrix> {
+pub fn transform(op: &Value, pivot: impl Fn() -> Res<Vec3>) -> Res<Matrix> {
     if let Some(m) = numbers(op, "matrix")? {
         return Ok(m);
     }
@@ -147,7 +147,7 @@ fn transform(op: &Value, pivot: impl Fn() -> Res<Vec3>) -> Res<Matrix> {
 }
 
 /// The mesh an edit brings: `shapes`, `obj` or `objPath`, `mesh`, or `primitive`.
-fn mesh_of(op: &Value) -> Res<Mesh> {
+pub fn mesh_of(op: &Value) -> Res<Mesh> {
     let mut m = if !op["shapes"].is_null() {
         shapes::build(&op["shapes"], numbers(op, "light")?)?
     } else if op["obj"].is_string() || op["objPath"].is_string() {
@@ -449,13 +449,6 @@ pub fn make(p: &Package, op: &Value) -> Option<Made> {
                     "visual": visual, "vertices": mesh.positions.len(), "triangles": count, "before": before,
                 });
                 Ok((label, changed, answer))
-            }
-            "retexture" => {
-                let m = model_of(p, op)?;
-                let (from, to) = (text(op, "from")?, text(op, "to")?);
-                let label = format!("Draw {} with {to} for {from}", m.name);
-                let changed = vertices::retexture(p, m, from, to, op["visual"].as_str())?;
-                Ok((label, changed, none()))
             }
             "fitBounds" => {
                 let m = model_of(p, op)?;

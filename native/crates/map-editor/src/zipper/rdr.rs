@@ -243,7 +243,7 @@ impl Rdr {
         first..(first + self.count(list)).min(self.atoms.len())
     }
 
-    fn is_text(&self, atom: usize, text: &str) -> bool {
+    pub fn is_text(&self, atom: usize, text: &str) -> bool {
         self.kind(atom) == Type::Text && self.text(atom).as_deref() == Some(text)
     }
 

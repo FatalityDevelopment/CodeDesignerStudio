@@ -145,6 +145,7 @@ pub fn open(
 
 fn add(mut session: Session, cx: &mut App) -> Entity<Map> {
     session.prefabs = prefab_folder();
+    session.presets = preset_folder();
     // Another may have opened it meanwhile, or it is read again.
     if let Some(map) = at(session.path(), cx) {
         map.update(cx, |m, cx| {
@@ -184,6 +185,12 @@ fn add(mut session: Session, cx: &mut App) -> Entity<Map> {
 pub fn prefab_folder() -> Option<PathBuf> {
     let data = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(data).join("CodeDesignerStudio/map-prefabs"))
+}
+
+/// Where the user's presets for characters are kept.
+pub fn preset_folder() -> Option<PathBuf> {
+    let data = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(data).join("CodeDesignerStudio/character-presets"))
 }
 
 /// Forgets a map, with its unsaved edits.

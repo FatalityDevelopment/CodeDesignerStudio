@@ -123,6 +123,18 @@ impl Zed {
         }
     }
 
+    /// One with the same settings and no records.
+    pub fn empty(&self) -> Self {
+        Self {
+            string_base: self.string_base,
+            word10: self.word10,
+            word58: self.word58,
+            word5c: self.word5c,
+            word60: self.word60,
+            ..Self::default()
+        }
+    }
+
     /// Adds a record at the end; the caller keeps the counts right.
     pub fn push(&mut self, name: &str, data: Vec<u8>, children: u32) {
         self.insert(self.nodes.len(), name, data, children);

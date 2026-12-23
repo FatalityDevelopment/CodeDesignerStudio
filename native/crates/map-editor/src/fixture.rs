@@ -4,9 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    bytes::{put, put_f32, put_u32},
+    bytes::{put, put_f32, put_u32, u32},
     matrix::{Matrix, Vec3, compose},
     zipper::{
+        character, effects, motion,
         rdr::build::{T, build},
         zdb::Archive,
         zed::Zed,
@@ -288,6 +289,54 @@ pub fn files() -> [(&'static str, Vec<u8>); 8] {
     ]
 }
 
+/// The files of a character: its mesh, its bones, the texture and colours it draws with, a clip and an effect.
+pub fn people() -> [(&'static str, Vec<u8>); 6] {
+    let mut bones = Zed::default();
+    bones.push("models", vec![], 1);
+    fn bone(z: &mut Zed, i: usize) {
+        let (name, id, _, at) = character::sample::BONES[i];
+        let under: Vec<usize> = (0..4)
+            .filter(|c| character::sample::BONES[*c].2 == Some(i))
+            .collect();
+        let parts = [id >= 0, !under.is_empty()];
+        node(z, name, at, parts.iter().filter(|p| **p).count() as u32);
+        if id >= 0 {
+            z.push("visuals", vec![], 1);
+            z.push("vis", vec![], 2);
+            z.push("vparams", vec![0; 16], 0);
+            z.push("matrix_id", id.to_le_bytes().to_vec(), 0);
+        }
+        if !under.is_empty() {
+            z.push("children", vec![], under.len() as u32);
+            under.into_iter().for_each(|c| bone(z, c));
+        }
+    }
+    bone(&mut bones, 0);
+    bones.root_value = 1;
+    let mut mesh = Zed::default();
+    let (data, start) = character::sample::mesh();
+    let count = u32(&data, start).unwrap() & 0xFFFF;
+    mesh.push("MESH_man", data, 3);
+    mesh.push("MESH_man_START", (start as u32).to_le_bytes().to_vec(), 0);
+    mesh.push("ref_count", count.to_le_bytes().to_vec(), 0);
+    mesh.push("mtx_count", 2u32.to_le_bytes().to_vec(), 0);
+    mesh.root_value = 1;
+    let mut textures = Zed::parse(&textures()).unwrap();
+    textures.push("renderphase", vec![1, 0, 0, 0], 0);
+    textures.root_value += 1;
+    let mut clips = Zed::default();
+    clips.push("walk", motion::sample::clip().to_bytes(), 0);
+    clips.root_value = 1;
+    [
+        ("CLIB_GEO.ZED", bones.to_bytes()),
+        ("CLIB_MDL.ZED", mesh.to_bytes()),
+        ("CLIB_PAL.ZED", palettes()),
+        ("CLIB_TXR.ZED", textures.to_bytes()),
+        ("CZANIM.ZAR", effects::sample::file()),
+        ("MOTION_S.ZAR", clips.to_bytes()),
+    ]
+}
+
 pub fn archive() -> Vec<u8> {
     let mut a = Archive::new_type2();
     for (name, data) in files() {
@@ -311,6 +360,17 @@ impl Folder {
     pub fn zdb(&self) -> PathBuf {
         let path = self.0.join("TST.ZDB");
         std::fs::write(&path, archive()).unwrap();
+        path
+    }
+
+    /// The map with a character in it, as TST.ZDB.
+    pub fn people(&self) -> PathBuf {
+        let mut a = Archive::parse(&archive()).unwrap();
+        for (name, data) in people() {
+            a.add(&format!(r"RUN\MP\TST\{name}"), data);
+        }
+        let path = self.0.join("TST.ZDB");
+        std::fs::write(&path, a.to_bytes()).unwrap();
         path
     }
 
