@@ -14,8 +14,8 @@ use crate::{
 
 use super::zed::Zed;
 
-const HEADER: usize = 0x50;
-const VERTEX: usize = 0x10;
+pub const HEADER: usize = 0x50;
+pub const VERTEX: usize = 0x10;
 const MAGIC: [u32; 2] = [0x0100_0101, 0x6C04_8000];
 
 /// How a batch's integers become lengths.
@@ -64,7 +64,7 @@ pub struct Section {
 #[derive(Clone, Debug)]
 pub struct Batch {
     pub offset: usize,
-    colors: Option<(usize, usize)>,
+    pub colors: Option<(usize, usize)>,
 }
 
 /// A part of a model, in the model's space.
@@ -87,6 +87,13 @@ pub struct Chunk {
     /// 0x80 is full brightness.
     pub colors: Option<Vec<[u8; 4]>>,
     pub triangles: Vec<[u16; 3]>,
+}
+
+impl Chunk {
+    /// The part of the model a triangle is of, for painting: its drawing.
+    pub fn part(&self, _triangle: [usize; 3]) -> String {
+        self.visual.clone()
+    }
 }
 
 /// The chains of the model at `index`: its children that hold an offset.
@@ -189,6 +196,28 @@ fn texture_name(data: &[u8]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&name).trim().to_lowercase())?;
     let name = name.rsplit(['/', '\\']).next()?;
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// What a model's chains send, in one of its drawings or all: the kind, where it is and how many bytes.
+pub fn sent(z: &Zed, index: usize, visual: Option<&str>) -> Vec<(u32, usize, usize)> {
+    let data = &z.nodes[index].data;
+    let mut out = Vec::new();
+    for c in chains_of(z, index) {
+        if visual.is_some_and(|v| !v.eq_ignore_ascii_case(&c.key)) {
+            continue;
+        }
+        let count = u32(data, c.offset).unwrap_or_default() as usize & 0xFFFF;
+        let tags = data.get(c.offset + 16..).unwrap_or_default();
+        for t in tags.as_chunks::<16>().0.iter().take(count) {
+            let (lo, at) = (u32(t, 0).unwrap_or_default(), u32(t, 4).unwrap_or_default());
+            if (at as usize) < data.len() {
+                out.push((lo >> 16 & 0xFF, at as usize, (lo as usize & 0xFFFF) * 16));
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Whether the ALPHA register among a material's reads the picture behind.

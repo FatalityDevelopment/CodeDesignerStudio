@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use gpui_kit::{App, Entity};
 use map_editor::{
     matrix::{Vec3, position_of},
-    prefabs,
+    models, ops, prefabs,
     render::{self, Camera, Light, View},
     scene::{Layer, Scene, Target},
     session,
@@ -32,6 +32,27 @@ with the geoIndex or clutterIndex edits take; deleting, copying or placing shift
 afterwards. Make changes with assets_edit (several at once with op batch, one undo step); they show in the user's window at \
 once and are only written by assets_save, which needs the user's word. Look at the result with assets_view, and run \
 assets_validate before saving. Y is up; positions are [x, y, z]; yaw is in degrees about Y.";
+
+const MODEL_EDITS: &str = "\n\
+Models (archive? names the file when several have the name; chunks? are the geometryOffsets of assets_model_mesh, all when left out):\n\
+- {op: setVertices, model, chunks: [{geometryOffset, vertices: [{i, position?, uv?, color?, normal?}]}]}; {op: transformVertices, model, \
+translate?, rotate? (degrees about X, Y, Z), scale?, pivot?, matrix?, chunks?, vertices?: {geometryOffset: [i]}}; {op: flipFaces, model, \
+chunks?}; {op: deleteFaces | duplicateFaces | extrudeFaces, model, faces: [{offset, triangles: [i]}], matrix?, distance?}\n\
+- {op: addMesh, model, texture, visual?, replace?, simplify? (0.05 to 1), uvTile? (units a repeat) or uvScale?, and one of shapes, obj, objPath, \
+mesh {positions, triangles, normals?, uvs?, colors?}, primitive {kind: cube | plane, size, center}}. shapes are {kind, material (0-7, a \
+column of the texture made by addTexture's materials) or uvRect [u0, v0, u1, v1], ...}: lathe {profile: [[at, radius]], axis?, center?, \
+segments?, squash?, caps?}, cylinder {start, end, radius, radiusEnd?, axis?}, ring {at, inner, outer, thickness}, sphere {radius, center, \
+scale?}, box {min, max, radius?, puff?, lean?, faceUv?}, strap {path, width, thickness, around | outward}; each with subdivide?, crease?, noise?\n\
+- {op: bakeLighting, model, scale? (0.5), tint?}: the map's light in its colours; {op: bakeOcclusion, model, strength?, distance?, rays?}; \
+{op: tintVertexColors, model, multiply?, add?, alpha?, visual?, texture?} (128 is full colour)\n\
+- {op: newProp | newWeapon, template, name}: a copy to change; {op: importModel, source (a package's path), name, archive?, targetArchive?, \
+newName?}: with its textures; {op: fitBounds, model}: its box, after its shape changed; {op: hideVisual, model, visuals}\n\
+Textures:\n\
+- {op: addTexture, name, imagePath | pngBase64 | materials: [{color | light, dark?}], width?, height?, maxSize?, paletteId?, namespace?}; \
+{op: replaceTexture, texture, imagePath | pngBase64, namespace?}; {op: importTexture, source, name, newName?}; {op: retexture, model, \
+from, to, visual?}; {op: addPalette, imagePath}; {op: setPalette, archive, id, imagePath | colors: 256 [r, g, b, a]}\n\
+- {op: paintTexture, model, texture, regions: [{parts: [names from assets_uv_layout] | all: true, color?, fill?, strength?, uv?: [u0, v0, u1, \
+v1], grit?: {weave?, grime?, wear?, stitch?, scale?, seed?}}]}";
 
 const EDITS: &str = "Makes one edit, which can be undone; nothing is written to disk until assets_save. op is an object:\n\
 - {op: moveInstance, geoIndex, position?, yaw?, scale?, matrix?}: a placed prop, in the world's space\n\
@@ -254,9 +275,107 @@ fn tools() -> Vec<AiTool> {
     ];
     out.extend(mission_tools());
     out.extend(prefab_tools());
-    out.extend([texture(), view()]);
+    out.extend(model_tools());
+    out.extend([texture(), uv_layout(), view()]);
     out.extend(changes());
     out
+}
+
+fn model_tools() -> Vec<AiTool> {
+    let model = || {
+        json!({
+            "model": string("Its name."), "archive": string("Its file, when several have the name."),
+        })
+    };
+    let mut mesh = model();
+    mesh["arrays"] = boolean("Every vertex and face too: large.");
+    let mut export = model();
+    export["folder"] = string("Where to write it.");
+    vec![
+        reads(
+            "assets_model_mesh",
+            "A model's batches: geometryOffset (what edits take as a chunk), visual, texture, how many vertices and triangles. arrays: true \
+             adds the positions, normals, uvs, colours (128 is full) and faces, in the model's space.",
+            mesh,
+            &["model"],
+            |m, args| models::mesh_json(&m.session.package, args),
+        ),
+        AiTool::sync(
+            "assets_export_obj",
+            Risk::Write,
+            "Writes a model as an .obj with its .mtl and its textures as .png into a folder.",
+            {
+                export["session"] = session_arg();
+                object(export, &["model", "folder"])
+            },
+            |args, cx| {
+                let map = map(args, cx)?;
+                let package = &map.read(cx).session.package;
+                let folder = PathBuf::from(need(args, "folder")?);
+                let written = models::export_obj(package, ops::model_of(package, args)?, &folder)?;
+                let names: Vec<_> = written.iter().map(|p| p.display().to_string()).collect();
+                Ok(format!("Wrote {}.", names.join(", ")))
+            },
+        ),
+        AiTool::sync(
+            "mesh_refine_obj",
+            Risk::Write,
+            "Rounds an .obj into a new one: each face becomes 4 a level, sharp edges stay. Its groups, materials and texture places stay.",
+            object(
+                json!({
+                    "inputPath": string("The .obj."),
+                    "outputPath": string("The new .obj, which must not exist."),
+                    "levels": number("1 (default) or 2."),
+                    "crease": number("Edges sharper than this many degrees stay (default 105)."),
+                    "strength": number("How much of the way to smooth, 0 to 1 (default 0.75)."),
+                    "brushes": array(
+                        "Shaping first, in order: {center, radius, scale}, each [x, y, z], with a soft edge.",
+                        json!({ "type": "object" }),
+                    ),
+                }),
+                &["inputPath", "outputPath"],
+            ),
+            |args, _| {
+                let (from, to) = (need(args, "inputPath")?, need(args, "outputPath")?);
+                let source = std::fs::read_to_string(&from).map_err(|e| format!("{from}: {e}"))?;
+                let (obj, before, after) = models::round_obj(&source, args)?;
+                let mut file = std::fs::File::create_new(&to).map_err(|e| format!("{to}: {e}"))?;
+                std::io::Write::write_all(&mut file, obj.as_bytes())
+                    .map_err(|e| format!("{to}: {e}"))?;
+                Ok(text(
+                    json!({ "outputPath": to, "before": before, "triangles": after }),
+                ))
+            },
+        ),
+    ]
+}
+
+fn uv_layout() -> AiTool {
+    AiTool::pictured(
+        "assets_uv_layout",
+        Risk::Read,
+        "Where a model draws a texture: the texture, dimmed, with the model's triangles on it in a colour for each part, and each part's \
+         colour and place. Look at it before paintTexture or a new picture.",
+        object(
+            json!({
+                "session": session_arg(), "model": string("Its name."), "texture": string("One of its textures."),
+                "archive": string("The model's file, when several have the name."),
+            }),
+            &["model", "texture"],
+        ),
+        |args, cx, done| {
+            let read = || {
+                let map = map(&args, cx)?;
+                let (p, about) = models::uv_layout(&map.read(cx).session.package, &args)?;
+                Ok(Answer {
+                    text: text(about),
+                    png: png(p.width, p.height, p.rgba),
+                })
+            };
+            let answer = read();
+            done(answer, cx)
+        },
+    )
 }
 
 fn mission_tools() -> Vec<AiTool> {
@@ -389,7 +508,7 @@ fn changes() -> Vec<AiTool> {
         AiTool::sync(
             "assets_edit",
             Risk::Write,
-            EDITS,
+            Box::leak(format!("{EDITS}{MODEL_EDITS}").into_boxed_str()),
             object(
                 json!({
                     "session": session_arg(),

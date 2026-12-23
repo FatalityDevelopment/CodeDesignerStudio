@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::{
     Res,
     matrix::{IDENTITY, Matrix, Vec3, apply, apply_direction, compose, inverse, multiply},
+    mesh::{GREY, Mesh, unit},
     scene::{cross, dot, length, sub},
 };
 
@@ -20,59 +21,9 @@ use super::{
 /// New geometry is divided so that a batch has no more than this.
 const VERTICES: usize = 72;
 const TRIANGLES: usize = 48;
-const GREY: [u8; 4] = [128; 4];
 
 /// Triangles by their batch.
 pub type Faces = BTreeMap<usize, Vec<usize>>;
-
-/// Triangles in a model's space.
-#[derive(Clone, Default, Debug)]
-pub struct Mesh {
-    pub positions: Vec<Vec3>,
-    pub normals: Vec<Vec3>,
-    pub uvs: Vec<[f32; 2]>,
-    pub colors: Vec<[u8; 4]>,
-    pub triangles: Vec<[u32; 3]>,
-}
-
-impl Mesh {
-    pub fn vertex(&mut self, p: Vec3, n: Vec3, uv: [f32; 2], color: [u8; 4]) -> u32 {
-        self.positions.push(p);
-        self.normals.push(n);
-        self.uvs.push(uv);
-        self.colors.push(color);
-        self.positions.len() as u32 - 1
-    }
-
-    /// Gives every vertex without a normal the mean of its faces'.
-    pub fn fill_normals(&mut self) {
-        let mut sums = vec![[0f32; 3]; self.positions.len()];
-        for t in &self.triangles {
-            let [a, b, c] = t.map(|i| self.positions[i as usize]);
-            let n = cross(sub(b, a), sub(c, a));
-            for i in t {
-                for k in 0..3 {
-                    sums[*i as usize][k] += n[k];
-                }
-            }
-        }
-        self.normals.resize(self.positions.len(), [0.; 3]);
-        for (n, sum) in self.normals.iter_mut().zip(sums) {
-            if *n == [0.; 3] {
-                *n = unit(sum);
-            }
-        }
-    }
-}
-
-pub fn unit(v: Vec3) -> Vec3 {
-    let l = length(v);
-    if l > 0. {
-        v.map(|v| v / l)
-    } else {
-        [0., 1., 0.]
-    }
-}
 
 /// A model open for changes.
 pub struct Open {

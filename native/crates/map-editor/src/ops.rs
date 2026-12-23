@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::{
     Res,
     matrix::{IDENTITY, Matrix, compose, inverse, multiply, position_of, yaw_of},
+    models,
     zipper::{
         collision::{self, Face, Profile},
         edits::{self, Changed},
@@ -24,14 +25,14 @@ pub fn text<'a>(op: &'a Value, key: &str) -> Res<&'a str> {
         .ok_or_else(|| format!("This edit needs \"{key}\"."))
 }
 
-fn index(op: &Value, key: &str) -> Res<usize> {
+pub fn index(op: &Value, key: &str) -> Res<usize> {
     op[key]
         .as_u64()
         .map(|v| v as usize)
         .ok_or_else(|| format!("This edit needs \"{key}\", a number from the map's scene."))
 }
 
-fn numbers<const N: usize>(op: &Value, key: &str) -> Res<Option<[f32; N]>> {
+pub fn numbers<const N: usize>(op: &Value, key: &str) -> Res<Option<[f32; N]>> {
     if op[key].is_null() {
         return Ok(None);
     }
@@ -154,7 +155,7 @@ fn nearest(p: &Package, s: &Scene, at: [f32; 3]) -> Res<usize> {
         .ok_or_else(|| "The map places no props yet, so there is none to copy.".to_owned())
 }
 
-fn number(op: &Value, key: &str) -> Res<Option<f32>> {
+pub fn number(op: &Value, key: &str) -> Res<Option<f32>> {
     match &op[key] {
         Value::Null => Ok(None),
         v => v
@@ -164,7 +165,7 @@ fn number(op: &Value, key: &str) -> Res<Option<f32>> {
     }
 }
 
-fn list<T>(op: &Value, key: &str, one: impl Fn(&Value) -> Option<T>) -> Res<Vec<T>> {
+pub fn list<T>(op: &Value, key: &str, one: impl Fn(&Value) -> Option<T>) -> Res<Vec<T>> {
     match &op[key] {
         Value::Null => Ok(Vec::new()),
         v => v
@@ -626,6 +627,8 @@ pub fn make(p: &Package, op: &Value) -> Res<(String, Changed, Value)> {
             let label = format!("Extrude {} faces of {}", total(&faces), m.name);
             Ok((label, topology::extrude(p, m, &faces, far, by)?, none()))
         }
-        other => Err(format!("There is no edit \"{other}\".")),
+        other => {
+            models::make(p, op).unwrap_or_else(|| Err(format!("There is no edit \"{other}\".")))
+        }
     }
 }

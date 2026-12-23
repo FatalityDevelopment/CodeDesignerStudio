@@ -12,10 +12,10 @@ use crate::{
 
 use super::{model::alpha_blends, zed::Zed};
 
-const HEADER: usize = 0x20;
+pub const HEADER: usize = 0x20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Form {
+pub enum Form {
     Rgba32,
     Rgb24,
     Rgba16,
@@ -70,7 +70,7 @@ struct Registers {
 pub struct Header {
     pub width: usize,
     pub height: usize,
-    form: Form,
+    pub form: Form,
     /// Bytes from one pixel to the next, for 24-bit colour kept in words.
     wide: bool,
     /// The palette it is drawn with, when it needs one.
