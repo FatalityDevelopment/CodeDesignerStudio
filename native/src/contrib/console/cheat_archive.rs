@@ -16,7 +16,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window,
     component::{
         Sizable,
-        button::Button,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
         tooltip::Tooltip,
@@ -34,10 +33,14 @@ use super::{
     run_info, target,
 };
 use crate::{
-    base::icons::{self, Glyph, icon},
+    base::icons::{self, icon},
     platform::{commands, configuration, contributions::EditorInput, dialogs, output},
     theme,
-    workbench::{self, quick_input},
+    workbench::{
+        self,
+        page::{self, muted, tool},
+        quick_input,
+    },
 };
 
 pub const CHEAT_ARCHIVE: &str = "console.cheatArchive";
@@ -442,50 +445,6 @@ impl CheatArchive {
     }
 }
 
-fn tool(
-    id: impl Into<SharedString>,
-    glyph: Glyph,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    active: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(px(3.))
-        .when(active, |d| d.bg(rgba(0x0078d433)))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::toolbar_hover()))
-        })
-        .when(!enabled, |d| d.opacity(0.5))
-        .child(icon(glyph, px(14.)))
-        .child(label.into())
-}
-
-fn button(
-    id: impl Into<SharedString>,
-    glyph: Glyph,
-    label: &'static str,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .py(px(4.))
-        .px(px(11.))
-        .rounded(px(2.))
-        .bg(rgb(0x3a3d41))
-        .hover(|s| s.bg(rgb(0x45494e)))
-        .cursor_pointer()
-        .child(icon(glyph, px(14.)))
-        .when(!label.is_empty(), |d| d.child(label))
-}
-
 fn badge(text: String, live: bool) -> impl IntoElement {
     div()
         .px(px(6.))
@@ -496,20 +455,6 @@ fn badge(text: String, live: bool) -> impl IntoElement {
         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
         .line_height(px(16.))
         .child(text)
-}
-
-fn checkbox(checked: bool) -> impl IntoElement {
-    div()
-        .size(px(16.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(3.))
-        .bg(theme::input_bg())
-        .border_1()
-        .border_color(theme::input_border())
-        .when(checked, |d| d.child(icon(icons::CHECK, px(14.))))
 }
 
 impl Focusable for CheatArchive {
@@ -537,15 +482,11 @@ impl Render for CheatArchive {
             .text_color(theme::foreground());
         if list.is_empty() {
             return page
-                .child(div().text_size(px(20.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Cheat Archive"))
-                .child("The Cheat Archive shows folders of cheat text files: the CheatCodeArchive's Database folder (its CodeBreaker, GameShark, Xploder and CMP databases), or your own .txt collections.")
-                .child(
-                    div().flex().child(
+                .child(page::header("Cheat Archive", "Cheats by the thousand, from text files."))
+.child(page::empty(icons::LIBRARY, "Shows folders of cheat text files: the CheatCodeArchive's Database folder (its CodeBreaker, GameShark, Xploder and CMP databases), or your own .txt collections.", Some(
                         crate::workbench::parts::primary_button("ca-add-first", "Add Folder…")
                             .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
-                    ),
-                )
+                            .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))).into_any_element())))
                 .into_any_element();
         }
 
@@ -578,34 +519,25 @@ impl Render for CheatArchive {
             .filter(|s| !s.is_empty());
 
         // The header.
-        let mut header = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .text_size(px(20.))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Cheat Archive"),
+        let mut header = div().flex().items_center().gap(px(10.)).child(
+            page::header(
+                "Cheat Archive",
+                match &self.files {
+                    Some(f) => format!(
+                        "{} files in {} {}",
+                        f.len(),
+                        databases.len(),
+                        if databases.len() == 1 {
+                            "folder"
+                        } else {
+                            "folders"
+                        }
+                    ),
+                    None => "Reading the folders…".into(),
+                },
             )
-            .child(
-                div()
-                    .text_color(theme::description_foreground())
-                    .child(match &self.files {
-                        Some(f) => format!(
-                            "{} files in {} {}",
-                            f.len(),
-                            databases.len(),
-                            if databases.len() == 1 {
-                                "folder"
-                            } else {
-                                "folders"
-                            }
-                        ),
-                        None => "Reading the folders…".into(),
-                    }),
-            )
-            .child(div().flex_1());
+            .flex_1(),
+        );
         for (i, f) in list.iter().enumerate() {
             let f2 = f.clone();
             let short = Path::new(f)
@@ -648,15 +580,21 @@ impl Render for CheatArchive {
         }
         header = header
             .child(
-                button("ca-add", icons::ADD, "Folder…")
+                tool("ca-add", icons::ADD, Some("Folder…".into()), true, false)
                     .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
             )
             .child(
-                button("ca-new", icons::NEW_FILE, "New File…")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_file(window, cx))),
+                tool(
+                    "ca-new",
+                    icons::NEW_FILE,
+                    Some("New File…".into()),
+                    true,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.new_file(window, cx))),
             )
             .child(
-                button("ca-refresh", icons::REFRESH, "")
+                tool("ca-refresh", icons::REFRESH, None, true, false)
                     .tooltip(|w, cx| Tooltip::new("Read the folders again").build(w, cx))
                     .on_click(cx.listener(|this, _, _, cx| this.reindex(cx))),
             );
@@ -674,30 +612,25 @@ impl Render for CheatArchive {
             .gap(px(6.))
             .child(div().flex_1().child(Input::new(&self.query).small()))
             .child(
-                Button::new("ca-db")
-                    .label(db_label)
-                    .dropdown_caret(true)
-                    .small()
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for d in std::iter::once(String::new()).chain(databases.iter().cloned()) {
-                            let weak = weak.clone();
-                            let label = if d.is_empty() {
-                                "All databases".to_owned()
-                            } else {
-                                d.clone()
-                            };
-                            menu =
-                                menu.item(PopupMenuItem::new(label).checked(d == db_now).on_click(
-                                    move |_, _, cx| {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.database = d.clone();
-                                            cx.notify();
-                                        });
-                                    },
-                                ));
-                        }
-                        menu
-                    }),
+                page::picker("ca-db", db_label).dropdown_menu(move |mut menu, _, _| {
+                    for d in std::iter::once(String::new()).chain(databases.iter().cloned()) {
+                        let weak = weak.clone();
+                        let label = if d.is_empty() {
+                            "All databases".to_owned()
+                        } else {
+                            d.clone()
+                        };
+                        menu = menu.item(PopupMenuItem::new(label).checked(d == db_now).on_click(
+                            move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.database = d.clone();
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                }),
             );
         let rows = shown.clone();
         let current_path = current.as_ref().map(|f| f.path.clone());
@@ -811,11 +744,7 @@ impl Render for CheatArchive {
                     .child(file_list),
             )
             .when(self.files.is_some() && shown.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_color(theme::description_foreground())
-                        .child("No files match."),
-                )
+                d.child(muted("No files match."))
             });
 
         // The file shown.
@@ -886,7 +815,7 @@ impl Render for CheatArchive {
                         tool(
                             "ca-mode-cheats",
                             icons::LIST_TREE,
-                            "Cheats",
+                            Some("Cheats".into()),
                             true,
                             self.mode == Mode::Cheats,
                         )
@@ -902,7 +831,7 @@ impl Render for CheatArchive {
                         tool(
                             "ca-mode-text",
                             icons::EDIT,
-                            if dirty { "Text •" } else { "Text" },
+                            Some((if dirty { "Text •" } else { "Text" }).into()),
                             true,
                             self.mode == Mode::Text,
                         )
@@ -916,13 +845,13 @@ impl Render for CheatArchive {
                     let n = all.len();
                     let all_keys: Vec<(usize, usize)> = all.iter().map(|(k, ..)| *k).collect();
                     toolbar = toolbar
-                        .child(div().text_color(theme::description_foreground()).child(if chosen > 0 {
+                        .child(muted(if chosen > 0 {
                             format!("{chosen} of {n} picked")
                         } else {
                             format!("{n} cheats")
                         }))
                         .child(
-                            tool("ca-all", icons::CHECK_ALL, if chosen == n && n > 0 { "None" } else { "All" }, n > 0, false)
+                            tool("ca-all", icons::CHECK_ALL, Some((if chosen == n && n > 0 { "None" } else { "All" }).into()), n > 0, false)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.picked.len() == all_keys.len() {
                                         this.picked.clear();
@@ -932,12 +861,12 @@ impl Render for CheatArchive {
                                     cx.notify();
                                 })),
                         )
-                        .child(tool("ca-copy", icons::COPY, "Copy", n > 0, false).on_click(move |_, _, cx| {
+                        .child(tool("ca-copy", icons::COPY, Some("Copy".into()), n > 0, false).on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
                             output::log(cx, "Copied the cheats.");
                         }))
                         .child(
-                            tool("ca-add-list", icons::ADD, "Add to Cheat List", n > 0 && connected, true)
+                            tool("ca-add-list", icons::ADD, Some("Add to Cheat List".into()), n > 0 && connected, true)
                                 .tooltip(move |w, cx| {
                                     Tooltip::new(if connected {
                                         "Put the picked cheats (or all) in the running game's cheat list"
@@ -955,23 +884,31 @@ impl Render for CheatArchive {
                 } else {
                     toolbar = toolbar
                         .child(
-                            tool("ca-revert", icons::DISCARD, "Revert", dirty, false).on_click(
-                                cx.listener(|this, _, window, cx| {
+                            tool(
+                                "ca-revert",
+                                icons::DISCARD,
+                                Some("Revert".into()),
+                                dirty,
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     let saved = this.saved_text.clone();
                                     this.loading = true;
                                     this.text.update(cx, |s, cx| s.set_value(saved, window, cx));
                                     this.loading = false;
                                     cx.notify();
-                                }),
-                            ),
+                                },
+                            )),
                         )
-                        .child(tool("ca-save", icons::SAVE, "Save", dirty, true).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if dirty {
-                                    this.save(cx)
-                                }
-                            }),
-                        ));
+                        .child(
+                            tool("ca-save", icons::SAVE, Some("Save".into()), dirty, true)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if dirty {
+                                        this.save(cx)
+                                    }
+                                })),
+                        );
                 }
                 let body: AnyElement = if self.mode == Mode::Text {
                     div()
@@ -997,13 +934,7 @@ impl Render for CheatArchive {
                         .gap(px(2.));
                     let doc = self.doc.clone();
                     match doc.filter(|d| !d.folders.is_empty()) {
-                        None => {
-                            cheats_el = cheats_el.child(
-                                div()
-                                    .text_color(theme::description_foreground())
-                                    .child("No cheats in this file."),
-                            )
-                        }
+                        None => cheats_el = cheats_el.child(muted("No cheats in this file.")),
                         Some(doc) => {
                             let several = doc.folders.len() > 1;
                             for (fi, f) in doc.folders.iter().enumerate() {
@@ -1031,11 +962,7 @@ impl Render for CheatArchive {
                                             } else {
                                                 f.name.clone()
                                             })
-                                            .child(
-                                                div()
-                                                    .text_color(theme::description_foreground())
-                                                    .child(f.cheats.len().to_string()),
-                                            )
+                                            .child(muted(f.cheats.len().to_string()))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if !this.collapsed.remove(&fi) {
                                                     this.collapsed.insert(fi);
@@ -1060,7 +987,7 @@ impl Render for CheatArchive {
                                             .cursor_pointer()
                                             .when(on, |d| d.bg(rgba(0x0078d41f)))
                                             .hover(|s| s.bg(theme::list_hover()))
-                                            .child(div().pt(px(1.)).child(checkbox(on)))
+                                            .child(div().pt(px(1.)).child(page::check(on, false)))
                                             .child(
                                                 div()
                                                     .flex()
@@ -1075,14 +1002,12 @@ impl Render for CheatArchive {
                                                             .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(c.name.clone()))
                                                             .when(!c.credits.is_empty(), |d| {
                                                                 d.child(
-                                                                    div()
-                                                                        .text_color(theme::description_foreground())
-                                                                        .child(format!("· {}", c.credits.join(", "))),
+                                                                    muted(format!("· {}", c.credits.join(", "))),
                                                                 )
                                                             }),
                                                     )
                                                     .when(!c.notes.is_empty(), |d| {
-                                                        d.child(div().text_color(theme::description_foreground()).child(c.notes.join(" ")))
+                                                        d.child(muted(c.notes.join(" ")))
                                                     })
                                                     .child(
                                                         div()

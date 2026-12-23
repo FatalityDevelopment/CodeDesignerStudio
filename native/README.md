@@ -44,7 +44,9 @@ The same split as `web/src`:
   breakpoints (add, enable, remove, stop only at the nth hit, a condition where the emulator takes one, or log instead
   of stopping), kept per game and set again when it next runs; the emulator's output in the Emulator channel. The Emulator view shows the
   loaded game (its box cover, title and region from the pack's game list, serial, hash), the memory regions as
-  buttons (code opens in Disassembly, data in Memory), the CPUs with where each is paused, and the devices.
+  buttons (code opens in Disassembly, data in Memory), the CPUs with where each is paused, and the devices, both folded
+  until opened. Its run controls show while the debug toolbar is hidden. Registers show short (the whole value in a hover
+  hint) with what the last step changed in orange; CPUs, groups and panes stay folded or open as they were left.
 - Covers: your artwork folders first (`console.artworkFolders`), then PX86's game database, then the pack's cover
   source (the ps2-covers repository), fetched off the UI thread over Windows' own TLS and kept in the web build's
   cache (`%APPDATA%\CodeDesignerStudio\art`), so covers either build has seen show offline.
@@ -52,7 +54,8 @@ The same split as `web/src`:
   Modules: the loaded modules (Modules.List, read again as modules load); a click shows a module's code.
 - Disassembly: a CPU's code with the PC and breakpoints in the margin, operands coloured by register role, the
   emulator's hints; Go to, Back, Follow PC, F9 toggles a breakpoint, Ctrl+F10 runs to the line, a branch
-  target goes there; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
+  target goes there. The memory strip, the registers and the debug tools (call stack, threads, breakpoints, watches,
+  modules) show and hide from the toolbar and resize by their sashes, all remembered; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
 - Hook Wizard (Disassembly's Hook Here, or Cheats: Hook Wizard): makes the game run your assembly. The instruction
   decides the hook: a `jal` goes to your code and then on to its function, a `jr ra` returns through it, and two
   ordinary instructions move into your code, which jumps back past them. Find Free Space lists runs of zeros in EE
@@ -61,6 +64,12 @@ The same split as `web/src`:
   back), compiles it with the emulator's compiler as you type, and adds it to the cheat list or applies it now.
 - Live Patch (CDS: Toggle Live Patch on Save, or `cds.livePatchOnSave`): while it is on (the status bar says so),
   saving a `.cds` file applies it to the running game as CDS: Apply does, its asserts checked first.
+- Cheat Manager: cheats are grouped by section, in the order of the list's file. Groups fold, their tick is for all of
+  their cheats, and cheats and groups are dragged to another place. The toolbar and a mark on each cheat say whether
+  the emulator holds them now or the list changed since it was sent.
+- Cheat Scanner: says what to do next at each step, with Saved Addresses beside the results (below them when narrow).
+- Tools (View › Tools, Run › All Tools): every tool by what it is for, with a filter; those that need an emulator say
+  so while none is connected. A page added to View › Emulator is listed by itself; its line is in `tools_page.rs`.
 - Check Conflicts in the Cheat Manager: compiles each ticked cheat and says which of them write the same memory
   (the 0/1/2 writes, increments, serial writes, copies and bit operations; pointer writes are counted apart).
 - Code Test Run (Cheats: Code Test Run): runs a piece of assembly on the game once. The registers and words you
@@ -95,6 +104,11 @@ The same split as `web/src`:
   picture from the pack, each control's key and gamepad input bound by clicking then pressing, with a live test;
   kept in `console.controllers`, which the Game view plays with), Memory Cards & Storage (New, Insert, Eject and
   Save Now per slot, card files and folder cards) and Accessories (each expansion slot's option).
+- The PS2 Memory Card Browser and HDD Browser (Run menu, Browse on a slot in Console Setup, or by opening a `.ps2`
+  card, a folder card or an `*hdd*.raw` image, as the pack's `fileEditors` say). A card's saves with their 3D icons,
+  Export as .psu, Import (.psu, .max, .cbs, .sps, .xps, .psv, folders, drag and drop), Delete, Format; a change keeps
+  a copy of the card beside it, and is refused while the card is in a running emulator. A disk's partitions and
+  their PFS files with Export, read only. Reopen Editor With Text Editor shows such a file's bytes.
 - Chat: Claude in the secondary side bar (Ctrl+Alt+I; Ctrl+Alt+B shows the bar), running the Claude Code CLI
   directly in stream-json mode with your own sign-in, in the open folder. Replies stream in as Markdown; tool
   calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,
@@ -142,7 +156,27 @@ The same split as `web/src`:
   keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
   bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
   frame.
-
+- Full screen (Alt+Enter, a double click on the picture, or the Game view's button; Escape or Alt+Enter leaves): the
+  game alone at its own aspect, keyboard and gamepads still playing. Any editor's view can fill the screen this way
+  (`workbench/full_screen.rs`); another editor coming forward (a breakpoint) ends it.
+- Quick Save (F7) and Quick Load (F8): nine slots per game, one current (Shift+F7 chooses; the Game view's Save States
+  button shows them with pictures and times). A save is a new file until it is whole, and a load keeps the state from
+  just before it, which Undo Load (Shift+F8) brings back. Kept in `%APPDATA%\CodeDesignerStudio\states\slots`.
+- Save Screenshot (the Game view's camera): the console's screen as a PNG at its own size, in
+  `console.screenshotFolder`, else `Pictures\Code Designer Studio`.
+- Recent games (Run > Start Recent Game…) and folders (File > Open Recent…), newest first; the Welcome page shows them
+  with the games' covers. A game starts the way it did last; one whose file is gone is shown as missing.
+- Game sound (`media.audio`; the DS emulator streams it): played through Windows' default output (`waveOut`) while the
+  game runs, with Mute and the volume in the Game view's bar. Muted until you unmute it, which is remembered.
+- Code Coverage (View > Emulator; needs `trace.execution`, which the DS and Xbox emulators have): Record lists every
+  function that ran, by your labels, or a range where there is none, with how often; Mark a moment and New Since Mark is
+  what had not run before it ("what runs when I press jump"). Sorts by any column; a click opens Disassembly; Copy gives
+  tab-separated text. `console.markCoverage` can be given a key, for marking while playing.
+- Change Game (Run menu): another game file in the running emulator, whose breakpoints, labels, saved addresses and
+  cheats follow; Take the Game Out empties it. The DS emulator can; the PS2's and the Xbox's take their game when they
+  start, and Studio says so.
+- The Packet Viewer opens and saves `.pcapng` (each packet's direction kept in its flags, the whole Ethernet frame) as
+  well as `.pcap`.
 - The debug toolbar (`debug.toolBarLocation`): docked in a row of its own above the editors while an emulator runs,
   floating over them, or hidden.
 - Notifications: errors, and what can be undone (a deleted cheat), show for a moment in the bottom right corner, and

@@ -17,26 +17,39 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
-    App, Bounds, ClickEvent, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, RenderImage, SharedString, StatefulInteractiveElement,
-    Styled, Task, Window, canvas, div, img, prelude::FluentBuilder, px, rgb,
+    App, Bounds, ClickEvent, Context, FocusHandle, Focusable, Global, InteractiveElement,
+    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Task, WeakEntity, Window, canvas, div, img,
+    prelude::FluentBuilder, px, rgb,
 };
 
 use super::{
     cdp::{self, pb},
     input_map::{Pads, bindings_for, control_values, key_code},
-    input_mix,
+    input_mix, screenshots, state_slots,
     target::{self, State},
 };
 use crate::{
     base::icons::{self, icon},
-    platform::commands,
+    platform::{
+        commands::{self, Command},
+        keybindings,
+        menus::{self, MenuEntry},
+    },
     theme,
-    workbench::parts,
+    workbench::{full_screen, parts},
 };
 
 pub const GAME_VIEW: &str = "console.game";
+const FULL_SCREEN: &str = "console.toggleFullScreen";
+/// How long full screen says how to leave it.
+const HINT: Duration = Duration::from_secs(4);
+
+/// The Game view that is open, for the commands (there is one: groups share it).
+struct Open(WeakEntity<GameView>);
+
+impl Global for Open {}
 
 /// Where a screen is drawn in the stage (its top-left corner from the stage's, and its size), for touches.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +148,8 @@ pub struct GameView {
     layout: Rc<RefCell<Vec<Placed>>>,
     /// The pen is down on a touch screen (the mouse button held there).
     pen: bool,
+    /// Since when it fills the screen.
+    full_screen: Option<Instant>,
     _poll: Task<()>,
 }
 
@@ -158,6 +173,8 @@ impl GameView {
             this.push_all(cx, true);
         })
         .detach();
+        let open = Open(cx.weak_entity());
+        cx.set_global(open);
         Self {
             focus: cx.focus_handle(),
             stream: None,
@@ -173,6 +190,7 @@ impl GameView {
             stage: Rc::new(Cell::new(None)),
             layout: Rc::new(RefCell::new(Vec::new())),
             pen: false,
+            full_screen: None,
             _poll: poll,
         }
     }
@@ -362,6 +380,14 @@ impl GameView {
         input_mix::send_pointer(cx, &port.id, &control.id, pointer);
     }
 
+    /// Whether a point of the window is on a touch screen, where a double click is two touches.
+    fn on_touch_screen(&self, at: Point<Pixels>) -> bool {
+        self.stage.get().is_some_and(|b| {
+            let at = (f32::from(at.x - b.origin.x), f32::from(at.y - b.origin.y));
+            touch_at(&self.layout.borrow(), at).is_some()
+        })
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = &event.keystroke.modifiers;
         if m.control || m.alt || m.platform {
@@ -401,6 +427,23 @@ impl Render for GameView {
             .map(|c| (c.state, c.paused.is_some(), c.error.clone()))
             .unwrap_or_default();
         let connected = state == State::Connected;
+        let full = full_screen::is_on(cx, cx.entity_id());
+        if !full {
+            self.full_screen = None;
+        } else if self.full_screen.is_none() {
+            self.full_screen = Some(Instant::now());
+            // Drawn again to take the hint away, also while the game is paused and sends no frames.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HINT).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        if full && matches!(state, State::Idle | State::Exited | State::Error) {
+            // The game is over: back to where another can be started.
+            window.defer(cx, full_screen::leave);
+        }
+        let hint = self.full_screen.is_some_and(|at| at.elapsed() < HINT);
         let d = target::description(cx).cloned();
         let focused = self.focus.is_focused(window);
         if !focused && !self.keys.is_empty() {
@@ -519,8 +562,23 @@ impl Render for GameView {
                 )
             })
             .child(div().flex_1())
+            .children(super::sound::controls(cx))
             .when(connected, |d| {
                 d.child(
+                    parts::action_button("game-states", icons::HISTORY)
+                        .when(state_slots::is_open(cx), |d| {
+                            d.bg(theme::list_inactive_selection())
+                        })
+                        .tooltip(parts::command_tooltip("Save States", state_slots::SHOW))
+                        .on_click(|_, window, cx| commands::execute(state_slots::SHOW, window, cx)),
+                )
+                .child(screenshots::button())
+                .child(
+                    parts::action_button("game-full-screen", icons::SCREEN_FULL)
+                        .tooltip(parts::command_tooltip("Full Screen", FULL_SCREEN))
+                        .on_click(|_, window, cx| commands::execute(FULL_SCREEN, window, cx)),
+                )
+                .child(
                     parts::action_button("game-controllers", icons::SETTINGS_GEAR)
                         .tooltip(|w, cx| {
                             gpui_kit::component::tooltip::Tooltip::new("Controllers…").build(w, cx)
@@ -636,6 +694,7 @@ impl Render for GameView {
         let shown: Vec<(Arc<RenderImage>, f32)> =
             shown.into_iter().map(|(i, a, _)| (i, a)).collect();
         let stage_bounds = self.stage.clone();
+        let this = cx.weak_entity();
         let picture = div()
             .id("game-stage")
             .key_context("Game")
@@ -646,6 +705,9 @@ impl Render for GameView {
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
+                    if e.click_count == 2 && !this.on_touch_screen(e.position) {
+                        commands::execute(FULL_SCREEN, window, cx);
+                    }
                     this.touch(e.position, true, cx);
                     cx.notify();
                 }),
@@ -669,21 +731,37 @@ impl Render for GameView {
             .overflow_hidden()
             .bg(rgb(0x000000))
             .child(
-                canvas(move |b, _, _| stage_bounds.set(Some(b)), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |b, _, cx| {
+                        // Another size: drawn again for it, as a paused game sends no frame to do so.
+                        if stage_bounds.replace(Some(b)) != Some(b) {
+                            cx.defer(move |cx| {
+                                let _ = this.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .when(focused, |d| {
+                    .when(focused && !full, |d| {
                         d.border_1().border_color(theme::focus_border())
                     })
                     .children(
                         shown
                             .into_iter()
-                            .map(|(image, aspect)| img(image).w(px(width)).h(px(width / aspect))),
+                            // Stretched to the screen's aspect: its pixels need not be square.
+                            .map(|(image, aspect)| {
+                                img(image)
+                                    .w(px(width))
+                                    .h(px(width / aspect))
+                                    .object_fit(ObjectFit::Fill)
+                            }),
                     ),
             )
             .when_some(self.problem.clone(), |d, p| {
@@ -713,6 +791,19 @@ impl Render for GameView {
                         .bg(gpui_kit::rgba(0x000000aa))
                         .text_color(rgb(0xffffff))
                         .child("PAUSED"),
+                )
+            })
+            .when(hint, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(24.))
+                        .px(px(12.))
+                        .py(px(6.))
+                        .rounded(px(4.))
+                        .bg(gpui_kit::rgba(0x000000aa))
+                        .text_color(rgb(0xffffff))
+                        .child("Press Escape to leave full screen"),
                 )
             });
 
@@ -755,9 +846,40 @@ impl Render for GameView {
             .flex()
             .flex_col()
             .bg(rgb(0x000000))
-            .child(toolbar)
+            .when(!full, |d| d.child(toolbar).children(state_slots::row(cx)))
             .child(body)
     }
+}
+
+/// Fills the screen with the game (its view is opened if it is not), or goes back to the workbench.
+fn toggle_full_screen(window: &mut Window, cx: &mut App) {
+    let view = |cx: &App| {
+        cx.try_global::<Open>()
+            .and_then(|o| o.0.upgrade())
+            .map(|v| v.entity_id())
+    };
+    if view(cx).is_some_and(|v| full_screen::is_on(cx, v)) {
+        full_screen::leave(window, cx);
+        return;
+    }
+    super::open_editor(GAME_VIEW, "Game", icons::DEVICE_DESKTOP, window, cx);
+    if let Some(view) = view(cx) {
+        full_screen::enter(view, window, cx);
+    }
+}
+
+pub fn activate(cx: &mut App) {
+    commands::register(
+        cx,
+        Command::new(FULL_SCREEN, "Toggle Full Screen Game", toggle_full_screen)
+            .category("Run")
+            .enabled(target::is_connected),
+    );
+    keybindings::register(cx, "alt+enter", FULL_SCREEN);
+    menus::register(
+        cx,
+        MenuEntry::new("run", "4_views", 0., FULL_SCREEN).title("Full Screen Game"),
+    );
 }
 
 #[cfg(test)]

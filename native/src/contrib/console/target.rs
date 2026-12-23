@@ -658,6 +658,7 @@ pub fn refresh_description(cx: &mut App) {
             super::label_sets::follow_game(cx);
             super::breakpoints::follow_game(cx);
             super::saved_addresses::follow_game(cx);
+            super::recent_games::follow_game(cx);
             super::labels::refresh_symbols(cx);
         },
     );
@@ -732,7 +733,10 @@ pub fn refresh_cpu_registers(cpu: String, cx: &mut App) {
         },
         move |r, cx| {
             update(cx, |c| {
-                if let Some(old) = c.registers.insert(id.clone(), r.values) {
+                // Read twice for one pause (two views want them), what the pause changed is still what changed.
+                if let Some(old) = c.registers.insert(id.clone(), r.values)
+                    && c.registers.get(&id) != Some(&old)
+                {
                     c.registers_previous.insert(id, old);
                 }
             })

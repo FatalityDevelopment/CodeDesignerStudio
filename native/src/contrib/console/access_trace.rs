@@ -13,12 +13,15 @@ use gpui_kit::{
 
 use super::{
     cdp::{self, pb},
-    labels, target,
+    labels, no_emulator, target,
 };
 use crate::{
-    base::icons::{self, Glyph, icon},
+    base::icons,
     theme,
-    workbench::quick_input,
+    workbench::{
+        page::{muted, tool},
+        quick_input,
+    },
 };
 
 pub const ACCESS_TRACE: &str = "console.accessTrace";
@@ -299,41 +302,6 @@ impl Focusable for AccessTrace {
     }
 }
 
-fn tool(
-    id: impl Into<SharedString>,
-    glyph: Glyph,
-    label: Option<String>,
-    enabled: bool,
-    active: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(gpui_kit::ElementId::Name(id.into()))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .h(px(24.))
-        .px(px(7.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if active {
-            theme::focus_border()
-        } else {
-            theme::input_border()
-        })
-        .bg(if active {
-            theme::button_bg()
-        } else {
-            theme::input_bg()
-        })
-        .when(active, |d| d.text_color(theme::button_fg()))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::dropdown_border()))
-        })
-        .child(icon(glyph, px(14.)).when(active, |i| i.text_color(theme::button_fg())))
-        .children(label)
-}
-
 impl Render for AccessTrace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = div()
@@ -342,19 +310,20 @@ impl Render for AccessTrace {
             .size_full()
             .overflow_y_scroll()
             .bg(theme::editor_bg());
-        let muted = |t: String| div().text_color(theme::description_foreground()).child(t);
         if !target::is_connected(cx) {
             return page
-                .child(div().p(px(16.)).child(muted(
-                    "No emulator is connected. Start one from Run and Debug.".into(),
-                )))
+                .child(no_emulator::page(
+                    "Access Trace records what reads and writes memory. Start an emulator to trace it.",
+                ))
                 .into_any_element();
         }
         if !target::has_capability(cx, "trace.access") {
             return page
-                .child(div().p(px(16.)).child(muted(
-                    "This emulator does not trace memory accesses.".into(),
-                )))
+                .child(
+                    div()
+                        .p(px(16.))
+                        .child(muted("This emulator does not trace memory accesses.")),
+                )
                 .into_any_element();
         }
         let state = cx.default_global::<TraceState>();
@@ -370,7 +339,7 @@ impl Render for AccessTrace {
         let mut chips = div().flex().flex_wrap().items_center().gap(px(4.));
         if ranges.is_empty() {
             chips = chips.child(muted(
-                "Add ranges here, or right-click a register or block in the Memory Map.".into(),
+                "Add ranges here, or right-click a register or block in the Memory Map.",
             ));
         }
         for (i, r) in ranges.iter().enumerate() {
@@ -560,7 +529,7 @@ impl Render for AccessTrace {
             .when_some(error, |p, e| p.child(div().px(px(12.)).pt(px(8.)).text_color(rgb(0xf48771)).child(e)))
             .when(count == 0 && !running, |p| {
                 p.child(div().p(px(12.)).line_height(relative(1.5)).child(muted(
-                    "Record, play the part of the game that uses the registers, then Stop: every load and store in the ranges is listed with the instruction that made it.".into(),
+                    "Record, play the part of the game that uses the registers, then Stop: every load and store in the ranges is listed with the instruction that made it.",
                 )))
             })
             .when(count > 0, |p| p.child(table))

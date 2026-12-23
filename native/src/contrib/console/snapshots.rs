@@ -287,8 +287,8 @@ async fn read_space(cdp: &Cdp, space: &str, size: u64) -> Result<Vec<u8>, String
     Ok(out)
 }
 
-/// The screen as a PNG, and its frame number.
-async fn screenshot_png(cdp: &Cdp) -> Option<(Vec<u8>, u64)> {
+/// The screen as a PNG, at the size the console draws it, and its frame number.
+pub async fn screenshot_png(cdp: &Cdp) -> Option<(Vec<u8>, u64)> {
     let ask = |format: pb::ImageFormat| {
         let cdp = cdp.clone();
         async move {

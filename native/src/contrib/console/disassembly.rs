@@ -1,8 +1,10 @@
 //! The Disassembly editor, laid out and coloured as Code Designer Studio's (`disassemblyEditor.tsx` and the
-//! `.cd` rules in `console.css`): a toolbar of Code Designer's tools (Regs, Debug Tools, Go To, Labels, Search,
-//! Set PC, Back, PC, Hints), a hex strip over the line in focus, the listing (address, word, label, mnemonic,
-//! operands, the emulator's hint comments) over the faint CodeDesigner logo, the CPU's registers docked on the
-//! right and the debug tools (call stack, threads, breakpoints, watches, modules) below.
+//! `.cd` rules in `console.css`): a toolbar of Code Designer's tools (Back, PC, Go To, Search, Labels, Set PC,
+//! Hints) and of what is shown around the code (Memory, Regs, Debug Tools), a hex strip over the line in focus, the
+//! listing (address, word, label, mnemonic, operands, the emulator's hint comments) over the faint CodeDesigner
+//! logo, the CPU's registers on the right and the debug tools (call stack, threads, breakpoints, watches, modules)
+//! below. The code has the page to itself but for the strip until the panes are asked for: the Run side bar shows
+//! the registers and breakpoints too. Which are shown and their sizes are kept.
 //!
 //! A CPU's code as the emulator disassembles it (Code.Disassemble), following the program counter when paused.
 //! Click the margin (or F9) to toggle a breakpoint, a branch target (or Enter) to go there, Back returns;
@@ -14,8 +16,9 @@ use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId,
     Entity, FocusHandle, Focusable, Image, ImageFormat, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Rgba, ScrollEvent, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Rgba,
+    ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
+    canvas,
     component::{
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
@@ -32,6 +35,7 @@ use super::{
     disasm_search::{self as search, Mode},
     label_sets,
     labels::{self, label_address, label_text},
+    registers,
     target::{self, State},
 };
 use crate::{
@@ -39,8 +43,9 @@ use crate::{
         icons::{self, Glyph, icon},
         storage,
     },
-    platform::code_colors,
+    platform::{code_colors, commands::RunCommand},
     theme,
+    workbench::{page, parts},
 };
 
 pub const DISASSEMBLY: &str = "console.disassembly";
@@ -68,6 +73,29 @@ const CH: f32 = FONT * 0.55;
 /// Bytes per hex strip row, and its rows.
 const STRIP: u64 = 16;
 const STRIP_ROWS: u64 = 3;
+
+/// The panes around the code: their sizes to begin with and at least, and what the listing keeps beside them.
+const REGS_WIDTH: f32 = 320.;
+const REGS_MIN: f32 = 180.;
+const LISTING_MIN_WIDTH: f32 = 340.;
+const TOOLS_HEIGHT: f32 = 170.;
+const TOOLS_MIN: f32 = 80.;
+const LISTING_MIN_ROWS: f32 = 6.;
+/// The toolbar's height (one row), and the hex strip's.
+const TOOLBAR_HEIGHT: f32 = 37.;
+const STRIP_HEIGHT: f32 = 84.;
+
+/// A pane's size: as wanted, but the code keeps `keep` of the `room` for both, and the pane its `min`.
+fn pane_size(wanted: f32, min: f32, room: f32, keep: f32) -> f32 {
+    wanted.min(room - keep).max(min)
+}
+
+/// A pane beside or below the code, being resized.
+#[derive(Clone, Copy, PartialEq)]
+enum Pane {
+    Regs,
+    Tools,
+}
 
 // ── Colours (`console.css`) ─────────────────────────────────────────────────
 
@@ -458,9 +486,15 @@ pub struct Disassembly {
     scrolling: Option<isize>,
     wheel: crate::workbench::parts::Wheel,
     seen_pauses: u64,
+    /// The game the lines were read from (serial, hash, path): another one, or none, is read again.
+    seen_game: Option<Option<[String; 3]>>,
     hints: Hints,
+    show_strip: bool,
     show_regs: bool,
     show_tools: bool,
+    regs_width: f32,
+    tools_height: f32,
+    resizing: Option<Pane>,
     reg_group: Option<String>,
     tab: Tab,
     strip: Option<Strip>,
@@ -512,12 +546,12 @@ impl Disassembly {
             "off" => Hints::Off,
             _ => Hints::Full,
         };
-        let tab = match stored("tab", "breakpoints").as_str() {
-            "callstack" => Tab::CallStack,
+        let tab = match stored("tab", "callstack").as_str() {
+            "breakpoints" => Tab::Breakpoints,
             "threads" => Tab::Threads,
             "watches" => Tab::Watches,
             "modules" => Tab::Modules,
-            _ => Tab::Breakpoints,
+            _ => Tab::CallStack,
         };
         Self {
             focus: cx.focus_handle(),
@@ -544,9 +578,14 @@ impl Disassembly {
             scrolling: None,
             wheel: Default::default(),
             seen_pauses: u64::MAX,
+            seen_game: None,
             hints,
-            show_regs: stored("regs", "on") == "on",
-            show_tools: stored("tools", "on") == "on",
+            show_strip: stored("strip", "on") == "on",
+            show_regs: stored("regs", "off") == "on",
+            show_tools: stored("tools", "off") == "on",
+            regs_width: storage::get_f32("disasm.regsWidth", REGS_WIDTH),
+            tools_height: storage::get_f32("disasm.toolsHeight", TOOLS_HEIGHT),
+            resizing: None,
             reg_group: None,
             tab,
             strip: None,
@@ -728,17 +767,75 @@ impl Disassembly {
     }
 
     fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
-        let on = match key {
-            "regs" => {
-                self.show_regs = !self.show_regs;
-                self.show_regs
-            }
-            _ => {
-                self.show_tools = !self.show_tools;
-                self.show_tools
-            }
+        let shown = match key {
+            "strip" => &mut self.show_strip,
+            "regs" => &mut self.show_regs,
+            _ => &mut self.show_tools,
         };
+        *shown = !*shown;
+        let on = *shown;
         storage::set(&format!("disasm.{key}"), if on { "on" } else { "off" });
+        cx.notify();
+    }
+
+    /// The registers pane's width and the debug tools' height, in the page as it is now.
+    fn pane_sizes(&self) -> (f32, f32) {
+        let (width, height) = self
+            .root_bounds
+            .get()
+            .map(|b| (f32::from(b.size.width), f32::from(b.size.height)))
+            .unwrap_or((800., 600.));
+        let above = TOOLBAR_HEIGHT + if self.show_strip { STRIP_HEIGHT } else { 0. };
+        (
+            pane_size(self.regs_width, REGS_MIN, width, LISTING_MIN_WIDTH),
+            pane_size(
+                self.tools_height,
+                TOOLS_MIN,
+                height - above,
+                LISTING_MIN_ROWS * ROW,
+            ),
+        )
+    }
+
+    fn start_resize(&mut self, pane: Pane, clicks: usize, cx: &mut Context<Self>) {
+        if clicks >= 2 {
+            match pane {
+                Pane::Regs => self.regs_width = REGS_WIDTH,
+                Pane::Tools => self.tools_height = TOOLS_HEIGHT,
+            }
+            self.end_resize(cx);
+        } else {
+            self.resizing = Some(pane);
+        }
+        cx.notify();
+    }
+
+    fn resize(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let (Some(pane), Some(page)) = (self.resizing, self.root_bounds.get()) else {
+            return;
+        };
+        // Let go outside the page.
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.end_resize(cx);
+        }
+        match pane {
+            Pane::Regs => self.regs_width = f32::from(page.right() - event.position.x),
+            Pane::Tools => self.tools_height = f32::from(page.bottom() - event.position.y),
+        }
+        // Past a limit the sash stays there, and comes back with the pointer.
+        (self.regs_width, self.tools_height) = match pane {
+            Pane::Regs => (self.pane_sizes().0, self.tools_height),
+            Pane::Tools => (self.regs_width, self.pane_sizes().1),
+        };
+        cx.notify();
+    }
+
+    fn end_resize(&mut self, cx: &mut Context<Self>) {
+        self.resizing = None;
+        storage::set_all([
+            ("disasm.regsWidth", f64::from(self.regs_width).into()),
+            ("disasm.toolsHeight", f64::from(self.tools_height).into()),
+        ]);
         cx.notify();
     }
 
@@ -1333,6 +1430,19 @@ pub(super) fn tool_button(
         .text_size(px(11.5))
 }
 
+/// `tool_button` as tall and lettered as the page's tools beside it.
+fn menu_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+) -> gpui_kit::component::button::Button {
+    tool_button(id, label)
+        .h(px(24.))
+        .border_color(theme::input_border())
+        .bg(theme::input_bg())
+        .font_family(theme::UI_FONT)
+        .text_size(px(12.))
+}
+
 /// A small tab (`.cd-tab`): register groups, debug tools.
 pub(super) fn cd_tab(
     id: impl Into<ElementId>,
@@ -1403,12 +1513,9 @@ impl Render for Disassembly {
         let connected = target::console(cx).is_some_and(|c| c.state == State::Connected)
             || super::memory_dump::any(cx);
         let Some(d) = target::description(cx).filter(|_| connected).cloned() else {
-            return div()
-                .size_full()
-                .p(px(20.))
-                .text_color(theme::description_foreground())
-                .child("No emulator is connected. Start one from Run and Debug.")
-                .into_any_element();
+            return super::no_emulator::page(
+                "Disassembly shows the code a CPU runs. Start an emulator to see it.",
+            );
         };
         if self.cpu(cx).is_none() {
             return div()
@@ -1459,6 +1566,16 @@ impl Render for Disassembly {
                 };
             }
         }
+        let game = d
+            .game
+            .as_ref()
+            .map(|g| [g.serial.clone(), g.sha1.clone(), g.path.clone()]);
+        if self.seen_game.as_ref() != Some(&game) {
+            let changed = self.seen_game.replace(game).is_some();
+            if changed && let Some(top) = self.top {
+                self.load(top, 0, cx);
+            }
+        }
         let pauses = target::console(cx).map(|c| c.pauses).unwrap_or(0);
         let pc = self.pc(cx);
         if pauses != self.seen_pauses {
@@ -1501,7 +1618,7 @@ impl Render for Disassembly {
             .and_then(|f| self.lines.iter().find(|l| l.address == f))
             .map(|l| l.bytes.len() as u64)
             .unwrap_or(4);
-        if let Some(f) = focus {
+        if let Some(f) = focus.filter(|_| self.show_strip) {
             let space = cpu.code_space.clone();
             self.load_strip(&space, f, pauses, cx);
         }
@@ -1520,6 +1637,7 @@ impl Render for Disassembly {
             .then(|| self.render_search(cx).into_any_element());
         let address_editor = self.address_editor.as_ref().map(|(e, _)| e.clone());
         let strip = focus
+            .filter(|_| self.show_strip)
             .zip(self.strip.as_ref())
             .map(|(f, s)| render_strip(s, f, focus_len, digits).into_any_element());
         let listing = self.render_listing(&cpu, digits, pc, cx).into_any_element();
@@ -1540,10 +1658,59 @@ impl Render for Disassembly {
             .unwrap_or(800.);
         let logo_size = (width * 0.7).min(440.).min(width - 64.).max(0.);
         let root_bounds = self.root_bounds.clone();
-        // The register dock hides below 760px, as the web build's container query does.
-        let wide = width > 760.;
+        // With no room for both, the code has it.
+        let wide = width >= LISTING_MIN_WIDTH + REGS_MIN;
+        let (regs_width, tools_height) = self.pane_sizes();
+        let resizing = self.resizing;
+        let sash = |id, pane: Pane, cx: &mut Context<Self>| {
+            parts::page_sash(
+                id,
+                pane == Pane::Regs,
+                resizing == Some(pane),
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.start_resize(pane, e.click_count, cx)
+                }),
+            )
+            .into_any_element()
+        };
+        let regs = regs.filter(|_| wide).map(|regs| {
+            [
+                sash("disasm-sash-regs", Pane::Regs, cx),
+                div()
+                    .w(px(regs_width))
+                    .flex_none()
+                    .flex()
+                    .child(regs)
+                    .into_any_element(),
+            ]
+        });
+        let tools = tools.map(|tools| {
+            [
+                sash("disasm-sash-tools", Pane::Tools, cx),
+                div()
+                    .h(px(tools_height))
+                    .flex_none()
+                    .flex()
+                    .child(tools)
+                    .into_any_element(),
+            ]
+        });
 
         div()
+            .id("disasm-page")
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.resize(e, cx)))
+            .when(resizing.is_some(), |d| {
+                d.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_resize(cx)),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_resize(cx)),
+                )
+            })
+            .when(resizing == Some(Pane::Regs), |d| d.cursor_col_resize())
+            .when(resizing == Some(Pane::Tools), |d| d.cursor_row_resize())
             .size_full()
             .relative()
             .flex()
@@ -1552,9 +1719,18 @@ impl Render for Disassembly {
             .font_family(theme::MONO_FONT)
             .text_size(px(FONT))
             .child(
-                canvas(move |b, _, _| root_bounds.set(Some(b)), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |b, window, _| {
+                        // The panes and the toolbar are fitted to the page: draw again for a new size.
+                        if root_bounds.get().map(|old| old.size) != Some(b.size) {
+                            window.refresh();
+                        }
+                        root_bounds.set(Some(b))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
             .child(
                 div()
@@ -1587,9 +1763,9 @@ impl Render for Disassembly {
                     .min_h_0()
                     .flex()
                     .child(listing)
-                    .when(wide, |d| d.children(regs)),
+                    .children(regs.into_iter().flatten()),
             )
-            .children(tools)
+            .children(tools.into_iter().flatten())
             .children(address_editor)
             .into_any_element()
     }
@@ -1621,31 +1797,25 @@ impl Disassembly {
         let hinting = has_capability(cx, "code.hints", Some(&cpu.id));
         let hints = self.hints;
         let weak_hints = weak.clone();
-        let state = if super::memory_dump::get(cx, &cpu.id).is_some() {
-            cpu.name.to_uppercase()
-        } else {
-            format!(
-                "{} · {}",
-                cpu.name,
-                if paused { "paused" } else { "running" }
-            )
-            .to_uppercase()
-        };
+        let dump = super::memory_dump::get(cx, &cpu.id).is_some();
         let cpu_name = cpu.name.clone();
-        div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .py(px(3.))
-            .bg(toolbar_bg())
-            .border_b_1()
-            .border_color(panel_border())
+        let width = self
+            .root_bounds
+            .get()
+            .map(|b| f32::from(b.size.width))
+            .unwrap_or(0.);
+        // The tools stay in one row: without the room, the plainest are their pictures alone.
+        let named = |label: &str| (width >= 1080.).then(|| label.to_owned());
+        let text = |label: &str| Some(label.to_owned());
+        let hint = |text: &'static str| {
+            move |w: &mut Window, cx: &mut App| Tooltip::new(text).build(w, cx)
+        };
+        page::toolbar()
+            .font_family(theme::UI_FONT)
+            .text_size(px(12.))
             .when(cpus.len() > 1, |d| {
-                d.child(tool_button("disasm-cpu", cpu_name.clone()).dropdown_menu(
-                    move |mut menu, _, _| {
+                d.child(
+                    menu_button("disasm-cpu", cpu_name).dropdown_menu(move |mut menu, _, _| {
                         for (id, name) in &cpus {
                             let weak = weak.clone();
                             let id = id.clone();
@@ -1665,63 +1835,53 @@ impl Disassembly {
                             ));
                         }
                         menu
-                    },
-                ))
+                    }),
+                )
             })
             .child(
-                tool(
-                    "disasm-regs",
-                    Some(icons::SYMBOL_VARIABLE),
-                    "Regs",
-                    self.show_regs,
-                    true,
+                page::tool(
+                    "disasm-back",
+                    icons::ARROW_LEFT,
+                    named("Back"),
+                    !self.history.is_empty(),
+                    false,
                 )
-                .tooltip(|w, cx| Tooltip::new("Show or hide the registers").build(w, cx))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle("regs", cx))),
+                .tooltip(hint("Back (Alt+Left)"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))),
             )
             .child(
-                tool(
-                    "disasm-tools",
-                    Some(icons::TOOLS),
-                    "Debug Tools",
-                    self.show_tools,
+                page::tool(
+                    "disasm-pc",
+                    icons::DEBUG_STACKFRAME_FOCUSED,
+                    text("PC"),
                     true,
+                    self.follow,
                 )
-                .tooltip(|w, cx| Tooltip::new("Show or hide breakpoints and modules").build(w, cx))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle("tools", cx))),
+                .tooltip(hint("Follow the program counter"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.follow_pc(cx))),
             )
             .child(
-                tool(
+                page::tool(
                     "disasm-goto",
-                    Some(icons::ARROW_RIGHT),
-                    "Go To",
-                    self.panel == Some(Panel::GoTo),
+                    icons::ARROW_RIGHT,
+                    text("Go To"),
                     true,
+                    self.panel == Some(Panel::GoTo),
                 )
-                .tooltip(|w, cx| Tooltip::new("Go to an address (Ctrl+G)").build(w, cx))
+                .tooltip(hint("Go to an address (Ctrl+G)"))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.open_panel(Panel::GoTo, window, cx)
                 })),
             )
             .child(
-                tool("disasm-labels", Some(icons::TAG), "Labels", false, true)
-                    .tooltip(|w, cx| {
-                        Tooltip::new("Label Manager: your label sets, structures and live values")
-                            .build(w, cx)
-                    })
-                    .on_click(|_, window, cx| super::label_manager::show(None, window, cx)),
-            )
-            .child(
-                tool(
+                page::tool(
                     "disasm-search",
-                    Some(icons::SEARCH),
-                    "Search",
-                    self.search_open,
+                    icons::SEARCH,
+                    text("Search"),
                     true,
+                    self.search_open,
                 )
-                .tooltip(|w, cx| {
-                    Tooltip::new("Search the listing and memory (Ctrl+F)").build(w, cx)
-                })
+                .tooltip(hint("Search the listing and memory (Ctrl+F)"))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     if this.search_open {
                         this.close_search(window, cx)
@@ -1730,16 +1890,23 @@ impl Disassembly {
                     }
                 })),
             )
+            .child(
+                page::tool("disasm-labels", icons::TAG, text("Labels"), true, false)
+                    .tooltip(hint(
+                        "Label Manager: your label sets, structures and live values",
+                    ))
+                    .on_click(|_, window, cx| super::label_manager::show(None, window, cx)),
+            )
             .when(paused, |d| {
                 d.child(
-                    tool(
+                    page::tool(
                         "disasm-setpc",
-                        Some(icons::DEBUG_START),
-                        "Set PC",
-                        self.panel == Some(Panel::SetPc),
+                        icons::DEBUG_START,
+                        text("Set PC"),
                         can_set_pc,
+                        self.panel == Some(Panel::SetPc),
                     )
-                    .tooltip(|w, cx| Tooltip::new("Move the program counter").build(w, cx))
+                    .tooltip(hint("Move the program counter"))
                     .when(can_set_pc, |d| {
                         d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_panel(Panel::SetPc, window, cx)
@@ -1747,31 +1914,9 @@ impl Disassembly {
                     }),
                 )
             })
-            .child(
-                tool(
-                    "disasm-back",
-                    Some(icons::ARROW_LEFT),
-                    "Back",
-                    false,
-                    !self.history.is_empty(),
-                )
-                .tooltip(|w, cx| Tooltip::new("Back (Alt+Left)").build(w, cx))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))),
-            )
-            .child(
-                tool(
-                    "disasm-pc",
-                    Some(icons::DEBUG_STACKFRAME_FOCUSED),
-                    "PC",
-                    self.follow,
-                    true,
-                )
-                .tooltip(|w, cx| Tooltip::new("Follow the program counter").build(w, cx))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.follow_pc(cx))),
-            )
             .when(hinting, |d| {
                 d.child(
-                    tool_button("disasm-hints", hints.label())
+                    menu_button("disasm-hints", hints.label())
                         .tooltip(
                             "Comment hints: everything, only addresses, calls and loads, or none",
                         )
@@ -1796,14 +1941,63 @@ impl Disassembly {
                         }),
                 )
             })
-            // Pushed right, on whichever row it wraps to (`.spacer` then `.cd-state`).
+            // Pushed right, on whichever row it wraps to: the state (a memory dump has none), and what is shown
+            // around the code.
             .child(
                 div()
                     .ml_auto()
-                    .font_family(theme::UI_FONT)
-                    .text_size(px(11.))
-                    .text_color(if paused { c(0xf0c040) } else { c(0x89d185) })
-                    .child(state),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(!dump, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(if paused { c(0xf0c040) } else { c(0x89d185) })
+                                .child(if paused { "PAUSED" } else { "RUNNING" }),
+                        )
+                    })
+                    .child(
+                        page::tool(
+                            "disasm-strip",
+                            icons::FILE_BINARY,
+                            named("Memory"),
+                            true,
+                            self.show_strip,
+                        )
+                        .tooltip(hint("Show or hide the memory at the selected line"))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.toggle("strip", cx)),
+                        ),
+                    )
+                    .child(
+                        page::tool(
+                            "disasm-regs",
+                            icons::SYMBOL_VARIABLE,
+                            named("Regs"),
+                            true,
+                            self.show_regs,
+                        )
+                        .tooltip(hint("Show or hide the registers"))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.toggle("regs", cx)),
+                        ),
+                    )
+                    .child(
+                        page::tool(
+                            "disasm-tools",
+                            icons::TOOLS,
+                            named("Debug Tools"),
+                            true,
+                            self.show_tools,
+                        )
+                        .tooltip(hint(
+                            "Show or hide the call stack, threads, breakpoints, watches and modules",
+                        ))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.toggle("tools", cx)),
+                        ),
+                    ),
             )
     }
 
@@ -2550,6 +2744,14 @@ impl Disassembly {
             .key_context("Disassembly")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            // Ctrl+G is the text editor's Go to Line everywhere else, and would never get here as a key.
+            .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
+                if action.id == "workbench.action.gotoLine" {
+                    this.open_panel(Panel::GoTo, window, cx)
+                } else {
+                    cx.propagate()
+                }
+            }))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(
                 MouseButton::Left,
@@ -2619,16 +2821,12 @@ impl Disassembly {
                 g.registers
                     .iter()
                     .map(|r| {
-                        let value = values
-                            .get(&r.id)
-                            .map(|v| super::value_hex(v, r.bits))
-                            .unwrap_or_default();
-                        let changed = previous.as_ref().is_some_and(|p| {
-                            p.get(&r.id).map(|v| v.bytes.clone())
-                                != values.get(&r.id).map(|v| v.bytes.clone())
-                        });
+                        let value = registers::shown(r, Some(&values), previous.as_ref());
+                        let tip = registers::tip(r, &value);
                         div()
-                            .h(px(22.))
+                            .id(SharedString::from(format!("regs-{}", r.id)))
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .h(px(ROW))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -2648,22 +2846,21 @@ impl Disassembly {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_size(px(12.))
-                                    .text_color(if changed { c(0xf48771) } else { c(0xc586c0) })
-                                    .child(grouped_hex(&value)),
+                                    .text_color(if value.changed {
+                                        c(0xf48771)
+                                    } else {
+                                        c(0xc586c0)
+                                    })
+                                    .child(value.short),
                             )
                     })
                     .collect()
             })
             .unwrap_or_default();
         div()
-            .w(px(380.))
-            .flex_none()
+            .size_full()
             .flex()
             .flex_col()
-            .m(px(6.))
-            .border_1()
-            .border_color(panel_border())
-            .rounded(px(4.))
             .bg(widget_bg())
             .child(
                 div()
@@ -2774,15 +2971,9 @@ impl Disassembly {
             })
             .collect();
         div()
-            .h(px(190.))
-            .flex_none()
+            .size_full()
             .flex()
             .flex_col()
-            .mx(px(6.))
-            .mb(px(6.))
-            .border_1()
-            .border_color(panel_border())
-            .rounded(px(4.))
             .bg(widget_bg())
             .child(
                 div()
@@ -3320,6 +3511,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn panes_leave_the_code_its_room() {
+        let regs = |wanted, width| pane_size(wanted, REGS_MIN, width, LISTING_MIN_WIDTH);
+        assert_eq!(regs(300., 930.), 300.);
+        // Dragged too far either way, or in a page that got narrow.
+        assert_eq!(regs(900., 930.), 590.);
+        assert_eq!(regs(20., 930.), REGS_MIN);
+        assert_eq!(regs(300., 560.), 220.);
+        // With no room at all the pane still has its least size.
+        assert_eq!(regs(300., 300.), REGS_MIN);
+        let tools = pane_size(400., TOOLS_MIN, 340., LISTING_MIN_ROWS * ROW);
+        assert_eq!(tools, 220.);
+    }
+
+    #[test]
     fn sees_a_hint_that_already_names_its_address() {
         assert!(names_next(" VRAMCNT_A] ← r2 (= 0x83)", "VRAMCNT_A"));
         assert!(names_next(" IME", "IME"));
@@ -3397,6 +3602,26 @@ mod tests {
         );
         assert_eq!(parse_address("0x00100000"), Some(0x100000));
         assert_eq!(number_value("-5"), Some(-5));
+    }
+
+    #[gpui_kit::test]
+    fn reads_again_when_the_game_changes(cx: &mut gpui_kit::TestAppContext) {
+        let server = super::super::fake::Server::start();
+        cx.update(gpui_kit::component::init);
+        server.attach(cx);
+        let (page, window) = cx.add_window_view(Disassembly::new);
+        let shows = |code: &str, window: &mut gpui_kit::VisualTestContext| {
+            server.wait(window, code, |cx| {
+                let lines = &page.read(cx).lines;
+                !lines.is_empty() && lines.iter().all(|l| l.mnemonic == code)
+            });
+        };
+        // It stays running: no pause makes the page read again.
+        shows("code-A", window);
+        server.put_in("C:/games/B.nds");
+        shows("code-B", window);
+        server.take_out();
+        shows("code-none", window);
     }
 
     #[test]

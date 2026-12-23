@@ -128,6 +128,7 @@ codicons! {
     DEVICE_CAMERA = "device-camera",
     LINK_EXTERNAL = "link-external",
     GIT_BRANCH = "git-branch",
+    SCREEN_FULL = "screen-full",
     SCREEN_NORMAL = "screen-normal",
     QUESTION = "question",
     JSON = "json",
@@ -155,6 +156,10 @@ codicons! {
     LIST_TREE = "list-tree",
     CHECK_ALL = "check-all",
     TARGET = "target",
+    MUTE = "mute",
+    UNMUTE = "unmute",
+    BOOKMARK = "bookmark",
+    COVERAGE = "coverage",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).
