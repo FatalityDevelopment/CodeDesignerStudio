@@ -4,6 +4,8 @@
 //! in its memory. The PS2's (R5900, Ps2Emulator's `ps2 cds`), the DS's (ARM and Thumb, NdsEmulator's `nds cds`) and
 //! the Xbox's (x86 in Intel syntax, XboxEmulator's `xbox cds`).
 
+use super::cdp::pb;
+
 /// A console's script dialect.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dialect {
@@ -11,8 +13,8 @@ pub struct Dialect {
     pub console: &'static str,
     /// The format its codes are in for the cheat engine.
     pub format: &'static str,
-    /// The CPU it is applied to when the result names none.
-    pub cpu: &'static str,
+    /// The CPU it is applied to when the result names none, by each id emulators give it.
+    pub cpus: &'static [&'static str],
     pub directives: &'static [&'static str],
     pub mnemonics: &'static [&'static str],
     pub registers: &'static [&'static str],
@@ -176,7 +178,7 @@ const XBOX_REGISTERS: &[&str] = &[
 pub const PS2: Dialect = Dialect {
     console: "ps2",
     format: "ps2-raw",
-    cpu: "ee",
+    cpus: &["ee"],
     directives: PS2_DIRECTIVES,
     mnemonics: PS2_MNEMONICS,
     registers: PS2_REGISTERS,
@@ -185,7 +187,7 @@ pub const PS2: Dialect = Dialect {
 pub const NDS: Dialect = Dialect {
     console: "nds",
     format: "nds-ar",
-    cpu: "arm9",
+    cpus: &["arm9"],
     directives: NDS_DIRECTIVES,
     mnemonics: NDS_MNEMONICS,
     registers: NDS_REGISTERS,
@@ -194,12 +196,21 @@ pub const NDS: Dialect = Dialect {
 pub const XBOX: Dialect = Dialect {
     console: "xbox",
     format: "xbox-raw",
-    cpu: "x86",
+    cpus: &["ia32", "x86"],
     directives: XBOX_DIRECTIVES,
     mnemonics: XBOX_MNEMONICS,
     registers: XBOX_REGISTERS,
     dollar_registers: false,
 };
+
+impl Dialect {
+    /// The described CPU scripts are applied to.
+    pub fn cpu<'a>(&self, d: &'a pb::TargetDescription) -> Option<&'a pb::Cpu> {
+        self.cpus
+            .iter()
+            .find_map(|id| d.cpus.iter().find(|c| c.id == *id))
+    }
+}
 
 /// The dialect of a console whose emulator compiles scripts.
 pub fn dialect(console: &str) -> Option<Dialect> {
@@ -296,7 +307,7 @@ pub fn write_codes(console: &str, space: &str, address: u64, bytes: &[u8]) -> Op
         ("nds", "main-ram") => 0x0200_0000 + (address & 0x003f_ffff),
         ("nds", "arm9") => address,
         // The Xbox: the CPU's linear addresses.
-        ("xbox", "x86") => address,
+        ("xbox", "ia32" | "x86") => address,
         _ => return None,
     };
     if base + bytes.len() as u64 > 0x1000_0000 {
@@ -334,7 +345,7 @@ mod tests {
             ["22000010 00000001"]
         );
         assert_eq!(
-            write_codes("xbox", "x86", 0x0001_0001, &[1, 2, 3]).unwrap(),
+            write_codes("xbox", "ia32", 0x0001_0001, &[1, 2, 3]).unwrap(),
             ["00010001 00000001", "10010002 00000302"]
         );
         assert!(write_codes("xbox", "ee-ram", 0, &[1]).is_none());

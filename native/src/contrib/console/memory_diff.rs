@@ -327,7 +327,7 @@ impl MemoryDiff {
             scroll: ScrollHandle::new(),
             a: None,
             b: None,
-            space: "ee-ram".into(),
+            space: target::main_memory_id(cx),
             start,
             end,
             jump,
