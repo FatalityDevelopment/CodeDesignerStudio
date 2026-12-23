@@ -23,12 +23,12 @@ use super::{
 };
 use crate::{
     base::{
-        icons::{self, Glyph, icon},
+        icons::{self, icon},
         storage,
     },
     platform::{dialogs, notifications},
     theme,
-    workbench::quick_input,
+    workbench::{page::tool, quick_input},
 };
 
 pub const CHEAT_MANAGER: &str = "console.cheatManager";
@@ -583,41 +583,6 @@ impl Focusable for CheatManager {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-fn tool(
-    id: impl Into<SharedString>,
-    glyph: Glyph,
-    label: Option<String>,
-    enabled: bool,
-    active: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(gpui_kit::ElementId::Name(id.into()))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .h(px(24.))
-        .px(px(7.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if active {
-            theme::focus_border()
-        } else {
-            theme::input_border()
-        })
-        .bg(if active {
-            theme::button_bg()
-        } else {
-            theme::input_bg()
-        })
-        .when(active, |d| d.text_color(theme::button_fg()))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::dropdown_border()))
-        })
-        .child(icon(glyph, px(14.)).when(active, |i| i.text_color(theme::button_fg())))
-        .children(label)
 }
 
 fn tick(checked: bool, partly: bool) -> gpui_kit::Div {

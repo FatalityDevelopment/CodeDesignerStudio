@@ -1403,12 +1403,9 @@ impl Render for Disassembly {
         let connected = target::console(cx).is_some_and(|c| c.state == State::Connected)
             || super::memory_dump::any(cx);
         let Some(d) = target::description(cx).filter(|_| connected).cloned() else {
-            return div()
-                .size_full()
-                .p(px(20.))
-                .text_color(theme::description_foreground())
-                .child("No emulator is connected. Start one from Run and Debug.")
-                .into_any_element();
+            return super::no_emulator::page(
+                "Disassembly shows the code a CPU runs. Start an emulator to see it.",
+            );
         };
         if self.cpu(cx).is_none() {
             return div()
