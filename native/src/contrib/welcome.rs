@@ -216,10 +216,9 @@ impl Render for Welcome {
         let drawn = self.banner.drawn_width.clone();
         let banner = div()
             .relative()
-            .flex_none()
-            .w(px(welcome_banner::WIDTH))
-            .h(px(welcome_banner::HEIGHT))
-            .rounded(px(6.))
+            .w_full()
+            .aspect_ratio(welcome_banner::WIDTH / welcome_banner::HEIGHT)
+            .rounded(px(8.))
             .overflow_hidden()
             .bg(gpui_kit::rgb(0x060d16))
             .border_1()
@@ -236,58 +235,59 @@ impl Render for Welcome {
                 .absolute()
                 .size_full(),
             );
-        let head = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(24.))
-            .gap_y(px(16.))
-            .child(banner)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(320.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(26.))
-                            .line_height(px(32.))
-                            .child("Code Designer Studio"),
-                    )
-                    .child(page::muted(
-                        "Play retro console games, step through their code, and build your own.",
-                    ))
-                    .child(
-                        div()
-                            .mt(px(8.))
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(8.))
-                            .child(start(
-                                "w-start",
-                                icons::DEBUG_START,
-                                "Start Emulator…",
-                                "console.startConfiguration",
-                                true,
-                            ))
-                            .child(start(
-                                "w-folder",
-                                icons::FOLDER_OPENED,
-                                "Open Folder…",
-                                "workbench.action.files.openFolder",
-                                false,
-                            ))
-                            .child(start(
-                                "w-workspace",
-                                icons::GAME,
-                                "New Console Workspace…",
-                                "console.newWorkspace",
-                                false,
-                            )),
-                    ),
-            );
+        // The box is as wide as the banner gets, so that its height is the banner's: no gap under it in a wide page.
+        let banner = div().max_w(px(welcome_banner::WIDTH)).child(banner);
+        let head = div().child(banner).child(
+            div()
+                .mt(px(20.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .line_height(px(32.))
+                        .child("Code Designer Studio"),
+                )
+                .child(page::muted(
+                    "Play retro console games, step through their code, and build your own.",
+                ))
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(start(
+                            "w-start",
+                            icons::DEBUG_START,
+                            "Start Emulator…",
+                            "console.startConfiguration",
+                            true,
+                        ))
+                        .child(start(
+                            "w-folder",
+                            icons::FOLDER_OPENED,
+                            "Open Folder…",
+                            "workbench.action.files.openFolder",
+                            false,
+                        ))
+                        .child(start(
+                            "w-workspace",
+                            icons::GAME,
+                            "New Console Workspace…",
+                            "console.newWorkspace",
+                            false,
+                        ))
+                        .child(start(
+                            "w-tools",
+                            icons::TOOLS,
+                            "All Tools",
+                            "console.tools",
+                            false,
+                        )),
+                ),
+        );
 
         let games = recent_games::cards(GAMES, cx);
         let games = if games.is_empty() {

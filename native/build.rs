@@ -23,6 +23,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
+    println!("cargo:rerun-if-changed=assets/codedesigner.ico");
+    embed_resource::compile("assets/codedesigner.rc", embed_resource::NONE).manifest_optional()?;
     println!("cargo:rerun-if-changed={root}/consoledbg");
     println!("cargo:rerun-if-changed={root}/ps2debug");
     let files = protox::compile(CDP, [root])?;

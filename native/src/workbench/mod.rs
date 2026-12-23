@@ -135,7 +135,7 @@ impl Workbench {
             panel_container,
             sidebar_width: storage::get_f32("layout.sideBarWidth", 300.),
             panel_height: storage::get_f32("layout.panelHeight", 250.),
-            collapsed: storage::get("layout.collapsedViews")
+            collapsed: storage::get("layout.collapsedPanes")
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default(),
             groups: vec![EditorGroup::default()],
@@ -171,7 +171,7 @@ impl Workbench {
             ("layout.panelContainer", self.panel_container.into()),
             ("layout.sideBarWidth", f64::from(self.sidebar_width).into()),
             ("layout.panelHeight", f64::from(self.panel_height).into()),
-            ("layout.collapsedViews", serde_json::json!(self.collapsed)),
+            ("layout.collapsedPanes", serde_json::json!(self.collapsed)),
         ]);
     }
 
