@@ -2,6 +2,8 @@
 //! `console.launchConfigurations`, else the PS2 pack's, with their placeholders filled from settings and the file
 //! dialog.
 
+use std::path::{Path, PathBuf};
+
 use gpui_kit::{App, PathPromptOptions, Window};
 use serde_json::Value;
 
@@ -312,7 +314,22 @@ pub fn resolve_from_settings(config: &LaunchConfig, cx: &App) -> Resolve {
 
 /// Resolves `config` (asking for the files it names) and launches it.
 pub fn start(config: LaunchConfig, window: &mut Window, cx: &mut App) {
-    start_with(config, Vec::new(), window, cx);
+    start_with_files(config, Vec::new(), window, cx);
+}
+
+/// As `start`, with files chosen before (by what the configuration asks for): only others are asked for.
+pub fn start_with_files(
+    config: LaunchConfig,
+    picked: Vec<(String, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    start_with(config, picked, None, window, cx);
+}
+
+/// As `start`, for the configuration a console workspace makes: `path` is its file.
+pub fn start_workspace(config: LaunchConfig, path: &Path, window: &mut Window, cx: &mut App) {
+    start_with(config, Vec::new(), Some(path.to_owned()), window, cx);
 }
 
 /// The online services `args` asks for (`${onlineServer:<service>:<flag>[:<setting>]}`) whose setting is on (or
@@ -337,6 +354,7 @@ const ONLINE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 fn start_online_first(
     config: &LaunchConfig,
     picked: &[(String, String)],
+    workspace: Option<&Path>,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -363,6 +381,7 @@ fn start_online_first(
         }
     }
     let (config, picked) = (config.clone(), picked.to_vec());
+    let workspace = workspace.map(Path::to_owned);
     window
         .spawn(cx, async move |cx| {
             let started = std::time::Instant::now();
@@ -393,7 +412,7 @@ fn start_online_first(
                         );
                     }
                 }
-                launch_resolved(config, picked, window, cx);
+                launch_resolved(config, picked, workspace, window, cx);
             });
         })
         .detach();
@@ -403,23 +422,25 @@ fn start_online_first(
 fn start_with(
     config: LaunchConfig,
     picked: Vec<(String, String)>,
+    workspace: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if start_online_first(&config, &picked, window, cx) {
+    if start_online_first(&config, &picked, workspace.as_deref(), window, cx) {
         return;
     }
-    launch_resolved(config, picked, window, cx);
+    launch_resolved(config, picked, workspace, window, cx);
 }
 
 /// Resolves `config` with the online services as they are now, and launches it.
 fn launch_resolved(
     config: LaunchConfig,
     picked: Vec<(String, String)>,
+    workspace: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let workspace = super::super::files::folder(cx)
+    let folder = super::super::files::folder(cx)
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     let result = {
@@ -427,7 +448,7 @@ fn launch_resolved(
         let (filled, off) = with_online_servers(&config, cx);
         let flag = |k: &str| !off.iter().any(|o| o == k) && configuration::get_bool(cx, k);
         let section_file = |section: &str| write_section_file(cx, section);
-        resolve(&filled, &picked, &setting, &flag, &section_file, &workspace)
+        resolve(&filled, &picked, &setting, &flag, &section_file, &folder)
     };
     match result {
         Resolve::Done(launch) => {
@@ -441,6 +462,7 @@ fn launch_resolved(
                 );
                 return;
             }
+            super::recent_games::launched(&config.name, &picked, workspace.as_deref(), cx);
             target::launch(launch, cx);
         }
         Resolve::Unsupported(what) => crate::platform::output::log(
@@ -470,7 +492,8 @@ fn launch_resolved(
                     };
                     let mut picked = picked;
                     picked.push((title, path.display().to_string()));
-                    let _ = cx.update(|window, cx| start_with(config, picked, window, cx));
+                    let _ =
+                        cx.update(|window, cx| start_with(config, picked, workspace, window, cx));
                 })
                 .detach();
         }

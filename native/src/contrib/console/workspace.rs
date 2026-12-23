@@ -701,7 +701,7 @@ pub fn start(path: &Path, window: &mut Window, cx: &mut App) {
         );
         return;
     }
-    launch::start(config, window, cx);
+    launch::start_workspace(config, path, window, cx);
     let path = path.to_owned();
     cx.spawn(async move |cx| {
         // Wait for the connection and the description (its storage slots), up to a minute.

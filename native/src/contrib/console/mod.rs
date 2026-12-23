@@ -52,15 +52,18 @@ mod memory_edits;
 mod mod_menu;
 mod mod_menu_builder;
 mod no_emulator;
+pub mod recent_games;
 mod registers;
 mod run_info;
 mod saved_addresses;
 mod scanner;
+mod screenshots;
 mod setup;
 mod signature_view;
 mod signatures;
 mod snapshot_views;
 mod snapshots;
+mod state_slots;
 mod struct_finder;
 mod structs;
 pub mod target;
@@ -1235,6 +1238,10 @@ pub fn activate(cx: &mut App) {
         ),
     );
     map_views::activate(cx);
+    recent_games::activate(cx);
+    state_slots::activate(cx);
+    screenshots::activate(cx);
+    game::activate(cx);
 
     let connected = |cx: &App| target::is_connected(cx);
     let paused = |cx: &App| target::is_paused(cx);

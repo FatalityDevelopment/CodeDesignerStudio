@@ -128,6 +128,7 @@ codicons! {
     DEVICE_CAMERA = "device-camera",
     LINK_EXTERNAL = "link-external",
     GIT_BRANCH = "git-branch",
+    SCREEN_FULL = "screen-full",
     SCREEN_NORMAL = "screen-normal",
     QUESTION = "question",
     JSON = "json",

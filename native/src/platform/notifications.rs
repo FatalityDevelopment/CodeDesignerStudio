@@ -99,6 +99,13 @@ fn push(
     {
         let mut again = state.list.remove(i);
         again.count = again.count.saturating_add(1);
+        // What the user did again is answered again; a failing call that repeats by itself stays quiet.
+        let answer = severity == Severity::Info;
+        if answer {
+            again.until = Some(Instant::now() + stay);
+            redraw_after(cx, stay);
+        }
+        let state = cx.default_global::<Notifications>();
         state.list.push(again);
         state.unread |= !state.open;
         cx.refresh_windows();
@@ -119,14 +126,18 @@ fn push(
         state.list.remove(0);
     }
     state.unread |= !state.open;
-    // Redrawn once it has been shown long enough.
+    redraw_after(cx, stay);
+    cx.refresh_windows();
+}
+
+/// Has the windows drawn again once a notification has been shown long enough.
+fn redraw_after(cx: &mut App, stay: Duration) {
     let wait = cx.background_executor().clone();
     cx.spawn(async move |cx| {
         wait.timer(stay + Duration::from_millis(50)).await;
         cx.update(|cx| cx.refresh_windows());
     })
     .detach();
-    cx.refresh_windows();
 }
 
 /// Every notification kept, the newest first.
@@ -224,6 +235,17 @@ mod tests {
             assert_eq!(all(cx).len(), 1);
             clear(cx);
             assert!(all(cx).is_empty() && !is_open(cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_given_again_is_shown_again(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            info(cx, "Slot 1 is empty.");
+            hide_shown(cx);
+            assert!(shown(cx).is_empty());
+            info(cx, "Slot 1 is empty.");
+            assert_eq!((shown(cx).len(), all(cx)[0].count), (1, 2));
         });
     }
 
