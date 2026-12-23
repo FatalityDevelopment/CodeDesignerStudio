@@ -13,7 +13,7 @@ use map_editor::{
     models, picture,
     sculpt::{Level, Paint},
     weights::Way,
-    zipper::texture::{Palette, Texture, parse_header},
+    zipper::texture::{Palette, Texture},
 };
 use serde_json::{Value, json};
 
@@ -721,15 +721,18 @@ impl ModelPage {
         let Some((map, ..)) = &self.open else {
             return Vec::new();
         };
-        let all = map.read(cx).session.package.textures();
-        let size = |data: &[u8]| {
-            let h = parse_header(data).ok();
-            h.map(|h| format!("{} × {}", h.width, h.height))
-                .unwrap_or_default()
-        };
         // Several files can have one of the same name.
-        let all: BTreeMap<String, String> =
-            all.map(|(n, data, _)| (n.to_owned(), size(data))).collect();
+        let all: BTreeMap<String, String> = map
+            .read(cx)
+            .session
+            .package
+            .texture_list()
+            .into_iter()
+            .map(|t| {
+                let size = t.header.map(|h| format!("{} × {}", h.width, h.height));
+                (t.name, size.unwrap_or_default())
+            })
+            .collect();
         all.into_iter().collect()
     }
 
@@ -829,8 +832,9 @@ impl ModelPage {
                 Err(e) => return notifications::error(cx, e, CHANNEL),
             };
             let all: Vec<(String, String)> = from
-                .textures()
-                .map(|(n, _, f)| (n.to_owned(), f.namespace.clone()))
+                .texture_list()
+                .into_iter()
+                .map(|t| (t.name, t.namespace))
                 .collect();
             let (weak, space) = (cx.entity().downgrade(), this.space(cx));
             super::choose("The texture to import", all.clone(), window, cx, move |i, _, cx| {

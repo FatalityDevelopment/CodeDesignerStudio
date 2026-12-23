@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use super::{
     FEATURE,
     maps::{self, Map},
+    model_view::Named,
 };
 use crate::{
     base::base64::encode as base64,
@@ -32,9 +33,12 @@ use crate::{
     },
 };
 
-const INSTRUCTIONS: &str = "The Map Editor of Code Designer Studio: SOCOM II maps (a .ZDB, or a folder with its files). \
+const INSTRUCTIONS: &str = "The Map Editor of Code Designer Studio: SOCOM II maps (a .ZDB, or a folder with its files), and those of other \
+games: SOCOM (a folder of the disc's), SOCOM 3 and Combined Assault (RUN/<hash>.ZAR, or RUN/<LOCATION>), Fireteam Bravo 1 and 2 (a map's folder). \
+Those hold several missions, which assets_choose_map goes between, and take fewer edits: moveInstance {placedIndex, position?, yaw?, scale?, \
+matrix?}, movePoint, setPoint {name, newName?, position?} and mapTable. \
 Start with assets_sessions for what the user has open, or assets_open a path. assets_map_scene lists what the map places \
-with the geoIndex or clutterIndex edits take; deleting, copying or placing shifts the indices after it, so read them again \
+with the geoIndex or clutterIndex (placedIndex in maps of other games) edits take; deleting, copying or placing shifts the indices after it, so read them again \
 afterwards. Make changes with assets_edit (several at once with op batch, one undo step); they show in the user's window at \
 once and are only written by assets_save, which needs the user's word. Look at the result with assets_view, and run \
 assets_validate before saving. Y is up; positions are [x, y, z]; yaw is in degrees about Y.";
@@ -224,6 +228,24 @@ fn tools() -> Vec<AiTool> {
             &[],
             |m, _| Ok(m.session.status(&m.id)),
         ),
+        AiTool::sync(
+            "assets_choose_map",
+            Risk::Write,
+            "Goes to another map or mission of a package that holds several, for the user to see too. assets_status lists them as maps. \
+             Edits stay.",
+            object(
+                json!({ "session": string("The map's session."), "map": string("Its name, as assets_status has it.") }),
+                &["map"],
+            ),
+            |args, cx| {
+                let map = map(args, cx)?;
+                let id = need(args, "map")?;
+                map.update(cx, |m, cx| {
+                    m.go(&id, cx)?;
+                    Ok(text(m.session.status(&m.id)))
+                })
+            },
+        ),
         reads(
             "assets_history",
             "The edits that can be undone and redone, the last first, with the files each changed.",
@@ -234,9 +256,9 @@ fn tools() -> Vec<AiTool> {
         reads(
             "assets_map_scene",
             "What the map places: kind (model: the map itself; reference: a prop; clutter: trees, bushes, grass, rocks), model, position, \
-             yaw, scale, matrix, and the geoIndex or clutterIndex assets_edit takes. When more match, nextOffset is where to go on.",
+             yaw, scale, matrix, whether it is movable, and the geoIndex, clutterIndex or placedIndex assets_edit takes. When more match, nextOffset is where to go on.",
             json!({
-                "kind": { "type": "string", "enum": ["model", "reference", "visuals", "clutter"], "description": "Only this kind." },
+                "kind": { "type": "string", "enum": ["model", "reference", "visuals", "clutter", "sky"], "description": "Only this kind." },
                 "query": string("Only what has this in its model's name or path."),
                 "limit": number("How many at most (default 500, up to 5000)."),
                 "offset": number("Skip this many (a previous answer's nextOffset)."),
@@ -317,6 +339,15 @@ fn model_tools() -> Vec<AiTool> {
     mesh["arrays"] = boolean("Every vertex and face too: large.");
     let mut export = model();
     export["folder"] = string("Where to write it.");
+    let mut game = export.clone();
+    game["name"] = string("What it is called in the other game (letters, digits and _).");
+    game["pack"] = string("SOCOM II: the pack's name, m and up to 6 letters and digits.");
+    game["clips"] = array(
+        "Names of clips to take along, for a character.",
+        json!({ "type": "string" }),
+    );
+    game["maxTextureSize"] =
+        number("SOCOM II: the widest an object's textures are (default 64; memory is scarce).");
     vec![
         reads(
             "assets_model_mesh",
@@ -341,6 +372,39 @@ fn model_tools() -> Vec<AiTool> {
                 let written = models::export_obj(package, ops::model_of(package, args)?, &folder)?;
                 let names: Vec<_> = written.iter().map(|p| p.display().to_string()).collect();
                 Ok(format!("Wrote {}.", names.join(", ")))
+            },
+        ),
+        AiTool::new(
+            "assets_export_model",
+            Risk::Write,
+            "Writes a model as a package of another game: SOCOM II's as Combined Assault's (a .ZDB), others' as a memory card pack for SOCOM II \
+             (<PACK>.CDB, and its files in a folder), which needs the user's SOCOM II disc in the setting mapEditor.socom2. A character can \
+             take clips with it; they are fitted to the other game's bones.",
+            {
+                game["session"] = session_arg();
+                object(game, &["model", "folder"])
+            },
+            |args, cx, done| {
+                let asked = map(&args, cx).and_then(|map| {
+                    let folder = PathBuf::from(need(&args, "folder")?);
+                    let model = {
+                        let package = &map.read(cx).session.package;
+                        Named::of(ops::model_of(package, &args)?)
+                    };
+                    Ok((map, folder, model))
+                });
+                match asked {
+                    Err(e) => done(Err(e), cx),
+                    Ok((map, folder, model)) => {
+                        super::export::export(&map, model, args, folder, cx, move |made, cx| {
+                            let answer = made.map(|(path, mut about)| {
+                                about["path"] = json!(path.display().to_string());
+                                text(about)
+                            });
+                            done(answer, cx)
+                        })
+                    }
+                }
             },
         ),
         AiTool::sync(
@@ -955,14 +1019,8 @@ fn camera(args: &Value, scene: &Scene) -> Result<Camera, String> {
         camera.pitch = (pitch as f32).clamp(-89., 89.);
     }
     let on = |target: &Target| scene.item(target).map(|i| scene.items[i].matrix);
-    let index = |key: &str| args[key].as_u64().map(|i| i as usize);
-    let at = match (index("geoIndex"), index("clutterIndex"), arg(args, "point")) {
-        (Some(i), ..) => Some(At::Geo(i)),
-        (_, Some(i), _) => Some(At::Clutter(i)),
-        _ => None,
-    };
     let mut target = place(args, "target")?;
-    if let Some(at) = at {
+    if let Some(at) = At::of(args) {
         let i = scene.instances.iter().position(|i| i.at == at);
         let matrix = i.and_then(|i| on(&Target::Instance(i)));
         target = Some(position_of(
@@ -1002,6 +1060,7 @@ fn view() -> AiTool {
                 "target": array("What to look at, [x, y, z].", number("")),
                 "geoIndex": number("A placed prop to look at; it gets an outline."),
                 "clutterIndex": number("A piece of clutter to look at; it gets an outline."),
+                "placedIndex": number("A thing in a map of another game to look at; it gets an outline."),
                 "point": string("A start or waypoint to look at."),
                 "distance": number("How far from it (default 20)."),
                 "yaw": number("The way to look, in degrees: 0 is along -Z, 90 along -X (default 35)."),
@@ -1056,10 +1115,7 @@ fn ready_view(args: &Value, m: &Map) -> Result<(Arc<Scene>, View), String> {
             .clone()
             .unwrap_or("There is no map to draw.".into())
     })?;
-    let at = |key: &str| args[key].as_u64().map(|i| i as usize);
-    let selected = at("geoIndex")
-        .map(At::Geo)
-        .or(at("clutterIndex").map(At::Clutter))
+    let selected = At::of(args)
         .and_then(|at| scene.instances.iter().position(|i| i.at == at))
         .map(Target::Instance);
     let side = |key, default| count(args, key, default).clamp(64, 2048) as usize;

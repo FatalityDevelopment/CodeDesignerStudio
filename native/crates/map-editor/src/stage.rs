@@ -894,6 +894,33 @@ pub fn standing(
     Some(out)
 }
 
+/// The same from what the tables of another game's map say of a character: its model and its weapon's.
+pub fn standing_as(
+    p: &Package,
+    library: &Library,
+    scene: &Scene,
+    character: &serde_json::Value,
+) -> Option<Vec<(Piece, Arc<Mesh>, Matrix)>> {
+    let find = |key: &str| {
+        let (archive, name) = character[key].as_str()?.rsplit_once(':')?;
+        p.model(archive, name)
+    };
+    let m = find("model")?;
+    if !character::is_character(p, m) {
+        return Some(vec![(Piece::Body, scene.mesh(p, m)?, IDENTITY)]);
+    }
+    let body = Body::new(p, m, scene).ok()?;
+    let clip = motion::find(p, library, "seal_stand", None).ok();
+    let bones = motion::pose(&body.skeleton, clip.as_ref().map(|c| &c.0), 0.);
+    let mut out = vec![(Piece::Body, Arc::new(body.posed(&bones, None)), IDENTITY)];
+    if let (Some(m), Some(held)) = (find("weapon"), motion::held(&bones))
+        && let Ok(mesh) = weapon_mesh(p, m, scene)
+    {
+        out.push((Piece::Weapon, mesh, *held));
+    }
+    Some(out)
+}
+
 /// The box round meshes in their places.
 pub fn bounds<'a>(all: impl IntoIterator<Item = (&'a Mesh, &'a Matrix)>) -> [Vec3; 2] {
     let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);

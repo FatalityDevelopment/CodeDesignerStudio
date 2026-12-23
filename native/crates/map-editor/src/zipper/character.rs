@@ -31,8 +31,7 @@ const RUN: u32 = 0x1700_0000;
 const STEPS: f32 = 4096.;
 const ONE: f32 = 32767.;
 /// What a new group holds at most, within what the game's own do.
-const GROUP_VERTICES: usize = 48;
-const GROUP_TRIANGLES: usize = 56;
+const GROUP: [usize; 2] = [48, 56];
 /// The bones a new vertex follows at most, as the game's own do.
 const BONES: usize = 3;
 
@@ -55,7 +54,7 @@ pub struct Skeleton {
 
 impl Skeleton {
     /// The scene's nodes under `node`, and it itself as the first.
-    fn read(s: &Scene, node: usize) -> Self {
+    pub fn read(s: &Scene, node: usize) -> Self {
         let mut out = Self::default();
         out.visit(s, node, None, &IDENTITY);
         out
@@ -205,6 +204,9 @@ pub fn start(z: &Zed, model: usize) -> Option<usize> {
 }
 
 pub fn is_character(p: &Package, model: &Model) -> bool {
+    if let Some(g) = &p.guest {
+        return g.skeleton(model).is_some();
+    }
     let z = p.file(&model.archive).and_then(|f| f.zed());
     z.is_ok_and(|z| start(z, model.index).is_some())
 }
@@ -265,6 +267,44 @@ fn tags(d: &[u8], start: usize) -> Res<Vec<[u32; 4]>> {
 
 fn is_section(tag: &[u32; 4]) -> bool {
     tag[0] >> 28 & 7 == 1
+}
+
+/// What a character's chain sends, one after another.
+pub enum Raw<'a> {
+    /// A section, by its texture.
+    Section(String),
+    /// Vertices of one bone: a command, the header, 16 bytes each.
+    Vertices(&'a [u8]),
+    /// What draws those before it.
+    Draw(&'a [u8]),
+}
+
+/// What a character is stored as, for another game's files.
+pub fn raw_pieces(d: &[u8], start: usize) -> Res<Vec<Raw<'_>>> {
+    let mut out = Vec::new();
+    let mut matrix = false;
+    for tag in tags(d, start)? {
+        let (at, len) = (tag[1] as usize, (tag[0] & 0xFFFF) as usize * 16);
+        if is_section(&tag) {
+            out.push(Raw::Section(name_at(d, at)));
+        } else if tag[2] == CYCLE && tag[3] == SEND_MATRIX {
+            matrix = true;
+        } else if let Ok(block) = slice(d, at, len)
+            && !out.is_empty()
+        {
+            out.push(match std::mem::take(&mut matrix) {
+                true => Raw::Vertices(block),
+                false => Raw::Draw(block),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The triangles a block draws.
+pub fn triangles_of(draw: &[u8]) -> usize {
+    let sent = unpacks(draw);
+    sent.iter().find(|u| u.0 == 0x6E).map_or(0, |u| u.1)
 }
 
 fn groups(d: &[u8], start: usize, skeleton: &Skeleton) -> Res<Vec<Group>> {
@@ -393,8 +433,130 @@ pub fn chunks(d: &[u8], start: usize, skeleton: &Arc<Skeleton>) -> Res<Vec<Chunk
     Ok(out)
 }
 
+/// The parts of a character of SOCOM 3 in one of its mesh objects, from `start` to the end of `d`: sections of the same
+/// blocks one after another, without chains. A bone's number is its place among the nodes after the root.
+pub fn ca_chunks(d: &[u8], start: usize, skeleton: &Arc<Skeleton>) -> Vec<Chunk> {
+    let word = |at: usize| u32(d, at).unwrap_or(0);
+    let is_batch = |at: usize| word(at) == CYCLE && word(at + 4) >> 24 & 0x7F == 0x6D;
+    let mut out = Vec::new();
+    let mut at = start;
+    while at + 8 < d.len() {
+        if !is_batch(at) {
+            at += 16;
+            continue;
+        }
+        let texture = at.checked_sub(16).map(|t| format!("ca_{:08x}", word(t)));
+        // One group after another; the next section's texture comes between, which could pass for commands.
+        while is_batch(at) {
+            let mut slots: BTreeMap<usize, Vec<Follows>> = BTreeMap::new();
+            let (mut triangles, mut uvs) = (Vec::new(), Vec::new());
+            let (mut draw, mut next, mut w) = (None, None, at);
+            while w + 4 <= d.len() {
+                let v = word(w);
+                let (command, count) = (v >> 24 & 0x7F, (v >> 16 & 0xFF) as usize);
+                let count = if count == 0 { 256 } else { count };
+                let size = match command {
+                    0x6C => 16,
+                    0x6D => 8,
+                    0x6E | 0x65 => 4,
+                    0x01 | 0x00 | 0x14 | 0x15 => 0,
+                    0x17 => {
+                        if draw.is_some() {
+                            next = Some((w + 4).next_multiple_of(16));
+                            break;
+                        }
+                        0
+                    }
+                    _ => break,
+                };
+                if command == 0x01 && v & 0xFFFF == 0x102 && draw.is_none() {
+                    draw = Some(w);
+                }
+                w += 4;
+                let Some(data) = d.get(w..w + size * count).filter(|_| size > 0) else {
+                    if size > 0 {
+                        break;
+                    }
+                    continue;
+                };
+                w += data.len();
+                let four = data.as_chunks::<4>().0.iter();
+                match command {
+                    0x6D => {
+                        let last = skeleton.bones.len().saturating_sub(1);
+                        let bone = usize::try_from(i16_at(data, 4) as i32).unwrap_or(0);
+                        let bone = if bone < last { bone + 1 } else { last.min(1) };
+                        let many = usize::try_from(i16_at(data, 6) as i32).unwrap_or(0);
+                        for v in data.as_chunks::<16>().0.iter().skip(1).take(many) {
+                            let three =
+                                |k: usize, by: f32| [0, 2, 4].map(|i| i16_at(v, k + i) / by);
+                            let slot = (i16_at(v, 6) as i32 / 2).max(0) as usize;
+                            slots.entry(slot).or_default().push(Follows {
+                                bone,
+                                weight: i16_at(v, 14) / ONE,
+                                position: three(0, STEPS),
+                                normal: three(8, ONE),
+                            });
+                        }
+                    }
+                    0x6E => {
+                        triangles.extend(four.map(|t| [t[0], t[1], t[2]].map(|v| v as u16 / 3)))
+                    }
+                    // V is stored below zero, going down.
+                    0x65 => uvs.extend(four.map(|t| [i16_at(t, 0) / STEPS, -i16_at(t, 2) / STEPS])),
+                    _ => {}
+                }
+            }
+            let (Some(draw), Some(next)) = (draw, next) else {
+                break;
+            };
+            let last = slots.keys().next_back().map_or(0, |s| s + 1);
+            let count = last.max(uvs.len());
+            uvs.resize(count, [0.; 2]);
+            triangles.retain(|t: &[u16; 3]| t.iter().all(|v| (*v as usize) < count));
+            let vertices: Vec<Vec<Follows>> = (0..count)
+                .map(|slot| {
+                    let mut parts = slots.remove(&slot).unwrap_or_default();
+                    parts.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+                    parts
+                })
+                .collect();
+            let (positions, normals) = vertices
+                .iter()
+                .map(|v| pose(v, |b| &skeleton.bones[b].world))
+                .unzip();
+            out.push(Chunk {
+                offset: draw,
+                matrix: IDENTITY,
+                texture: texture.clone(),
+                positions,
+                normals,
+                uvs,
+                triangles,
+                skin: Some(Arc::new(Skin {
+                    skeleton: skeleton.clone(),
+                    vertices,
+                })),
+                ..Chunk::default()
+            });
+            at = next;
+        }
+        at = at.next_multiple_of(16).max(at);
+        if is_batch(at) {
+            // A group that could not be read: on to the next.
+            at += 16;
+        }
+    }
+    out
+}
+
 /// The bones of a character.
 pub fn skeleton(p: &Package, model: &Model) -> Res<Skeleton> {
+    if let Some(g) = &p.guest {
+        return g
+            .skeleton(model)
+            .ok_or_else(|| format!("{} is not a character with bones.", model.name));
+    }
     let (f, node) = skeleton_node(p, model)?;
     Ok(Skeleton::read(&Scene::new(f.zed()?), node))
 }
@@ -871,7 +1033,7 @@ pub fn add_mesh(
     tags.push([0x1006_0000, start as u32, 0, 0]);
     new.extend(name);
     new.resize(start + 16, 0);
-    for (vertices, triangles) in split(&mesh.triangles) {
+    for (vertices, triangles) in split(&mesh.triangles, GROUP) {
         // A block for each bone, the one most vertices follow first: it has every slot, the others only their own.
         let mut counts: Vec<(usize, usize)> = Vec::new();
         for (b, _) in vertices.iter().flat_map(|v| &follows[*v as usize]) {
@@ -972,8 +1134,12 @@ impl Open {
     }
 }
 
-/// Triangles in groups that fit the vector unit, each with its own vertices.
-fn split(triangles: &[[u32; 3]]) -> Vec<(Vec<u32>, Vec<[u8; 3]>)> {
+/// Triangles in groups that fit the vector unit, with at most so many vertices and triangles, each with its own
+/// vertices.
+pub fn split(
+    triangles: &[[u32; 3]],
+    [most_vertices, most_triangles]: [usize; 2],
+) -> Vec<(Vec<u32>, Vec<[u8; 3]>)> {
     let mut out: Vec<(Vec<u32>, Vec<[u8; 3]>)> = vec![Default::default()];
     for t in triangles {
         let (vertices, own) = out.last_mut().expect("there is one");
@@ -984,7 +1150,7 @@ fn split(triangles: &[[u32; 3]]) -> Vec<(Vec<u32>, Vec<[u8; 3]>)> {
             .collect();
         fresh.sort_unstable();
         fresh.dedup();
-        if vertices.len() + fresh.len() > GROUP_VERTICES || own.len() == GROUP_TRIANGLES {
+        if vertices.len() + fresh.len() > most_vertices || own.len() == most_triangles {
             out.push(Default::default());
         }
         let (vertices, own) = out.last_mut().expect("there is one");
@@ -1010,7 +1176,7 @@ fn close(mut block: Vec<u8>) -> Vec<u8> {
 }
 
 /// `entries`: the slot, the place and normal in the bone's space, and the weight.
-fn vertex_block(
+pub fn vertex_block(
     flags: u16,
     bone: i32,
     triangles: usize,
@@ -1035,7 +1201,7 @@ fn vertex_block(
     close(b)
 }
 
-fn draw_block(registers: &[u8; 64], triangles: &[[u8; 3]], uvs: &[[f32; 2]]) -> Vec<u8> {
+pub fn draw_block(registers: &[u8; 64], triangles: &[[u8; 3]], uvs: &[[f32; 2]]) -> Vec<u8> {
     let (n, count) = (uvs.len() as u32, triangles.len() as u32);
     let at = 3 * n + 4;
     let mut b = Vec::new();
@@ -1545,10 +1711,10 @@ mod tests {
     #[test]
     fn many_triangles_are_split_into_groups_that_fit() {
         let grid: Vec<[u32; 3]> = (0..400).map(|i| [i, i + 1, i + 2]).collect();
-        let all = split(&grid);
+        let all = split(&grid, GROUP);
         assert_eq!(all.iter().map(|g| g.1.len()).sum::<usize>(), 400);
         for (v, t) in &all {
-            assert!(v.len() <= GROUP_VERTICES && t.len() <= GROUP_TRIANGLES && !t.is_empty());
+            assert!(v.len() <= GROUP[0] && t.len() <= GROUP[1] && !t.is_empty());
         }
     }
 

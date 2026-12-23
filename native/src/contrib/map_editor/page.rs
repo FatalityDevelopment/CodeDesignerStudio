@@ -548,6 +548,27 @@ impl MapPage {
             d.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
         };
         let mut bar = page::toolbar();
+        let guest = m.session.package.guest.as_ref();
+        let places = guest.map(|g| g.places()).unwrap_or_default();
+        if places.len() > 1 {
+            let now = guest.and_then(|g| g.place()).unwrap_or_default().to_owned();
+            let map = map.clone();
+            let picker = page::picker("map-place", now.clone());
+            bar = bar
+                .child(picker.dropdown_menu(move |mut menu, _, _| {
+                    for p in &places {
+                        let (map, id) = (map.clone(), p.id.clone());
+                        let item = PopupMenuItem::new(format!("{}   {}", p.id, p.about));
+                        menu = menu.item(item.checked(p.id == now).on_click(move |_, _, cx| {
+                            if let Err(e) = map.update(cx, |m, cx| m.go(&id, cx)) {
+                                notifications::error(cx, e, CHANNEL);
+                            }
+                        }));
+                    }
+                    menu.scrollable(true)
+                }))
+                .child(page::separator());
+        }
         for (tool, glyph, name, key) in tools {
             let on = v.tool == tool && v.mode == Mode::Select;
             let button = page::tool(
@@ -938,11 +959,7 @@ fn problem_row(p: &Value, scene: Option<&Scene>) -> Row {
         Some("warning") => (icons::WARNING, Some(WARNING)),
         _ => (icons::INFO, None),
     };
-    let index = |key: &str| p[key].as_u64().map(|i| i as usize);
-    let at = index("geoIndex")
-        .map(At::Geo)
-        .or(index("clutterIndex").map(At::Clutter));
-    let pick = scene.and_then(|s| match (at, p["point"].as_str()) {
+    let pick = scene.and_then(|s| match (At::of(p), p["point"].as_str()) {
         (Some(at), _) => {
             let i = s.instances.iter().position(|i| i.at == at)?;
             Pick::of(s, Target::Instance(i))

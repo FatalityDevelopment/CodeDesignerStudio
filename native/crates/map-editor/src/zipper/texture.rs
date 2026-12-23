@@ -46,7 +46,7 @@ impl Form {
         })
     }
 
-    fn bits(self) -> usize {
+    pub fn bits(self) -> usize {
         match self {
             Form::Rgba32 => 32,
             Form::Rgb24 => 24,
@@ -85,6 +85,21 @@ pub struct Header {
 }
 
 impl Header {
+    /// One of another game: opaque, and repeating.
+    pub fn new(width: usize, height: usize, form: Form) -> Self {
+        Self {
+            width,
+            height,
+            form,
+            wide: false,
+            palette: None,
+            tail: 0,
+            clamp: [false; 2],
+            alpha_test: None,
+            blend: false,
+        }
+    }
+
     pub fn bits(&self) -> usize {
         self.form.bits()
     }
@@ -98,6 +113,17 @@ pub struct Texture {
     pub transparent: bool,
     /// False when its palette is missing and it is shown in greys.
     pub palette_found: bool,
+}
+
+impl Texture {
+    pub fn new(header: Header, rgba: Vec<u8>) -> Self {
+        Self {
+            transparent: rgba.as_chunks::<4>().0.iter().any(|c| c[3] < 255),
+            header,
+            rgba,
+            palette_found: true,
+        }
+    }
 }
 
 /// 256 colours.

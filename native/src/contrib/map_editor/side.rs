@@ -216,6 +216,8 @@ impl MapPage {
                 let kind = match i.at {
                     At::Geo(n) => format!("Prop, record {n}"),
                     At::Clutter(n) => format!("Clutter {n}"),
+                    At::Placed(_) if i.fixed => "Part of the map, which cannot be moved".into(),
+                    At::Placed(n) => format!("Thing {n}"),
                 };
                 out.push(page::section_title(i.name.clone()).into_any_element());
                 out.push(page::muted(kind).into_any_element());

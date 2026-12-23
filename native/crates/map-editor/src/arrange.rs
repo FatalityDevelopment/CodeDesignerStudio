@@ -158,10 +158,8 @@ pub fn check(scene: &Scene) -> Vec<Value> {
     let mut out = Vec::new();
     let mut add = |severity: &str, code: &str, message: String, at: At| {
         let mut p = json!({ "severity": severity, "code": code, "message": message });
-        match at {
-            At::Geo(i) => p["geoIndex"] = json!(i),
-            At::Clutter(i) => p["clutterIndex"] = json!(i),
-        }
+        let (key, index) = at.key();
+        p[key] = json!(index);
         out.push(p);
     };
     let mut seen: HashMap<(&str, [i32; 3]), &str> = HashMap::new();

@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
     Res,
+    guest::Guest,
     matrix::{Matrix, Vec3, apply, compose, scale_of},
     media::card::Icon,
     zipper::{
@@ -55,6 +56,7 @@ impl Layer {
     pub fn of(i: &Instance) -> Self {
         match i.kind {
             Kind::Clutter => Layer::Clutter,
+            Kind::Sky => Layer::Sky,
             _ if is_sky(&i.model) => Layer::Sky,
             Kind::Model => Layer::World,
             _ => Layer::Props,
@@ -279,16 +281,24 @@ impl Scene {
         // The camera starts from what the map's world takes, which the sky is not.
         let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
         for i in items.iter().filter(|i| i.layer == Layer::World) {
-            for k in 0..3 {
-                min[k] = min[k].min(i.mesh.min[k]);
-                max[k] = max[k].max(i.mesh.max[k]);
+            // Something without corners has no size.
+            if i.mesh.parts.iter().all(|p| p.sky) {
+                continue;
+            }
+            for corner in 0..8 {
+                let end = |k: usize| [i.mesh.min[k], i.mesh.max[k]][corner >> k & 1];
+                let at = apply(&i.matrix, [end(0), end(1), end(2)]);
+                for k in 0..3 {
+                    min[k] = min[k].min(at[k]);
+                    max[k] = max[k].max(at[k]);
+                }
             }
         }
         if min[0] > max[0] {
             (min, max) = ([-50.; 3], [50.; 3]);
         }
         let aimaps = p.aimaps().ok().map(|f| &f.data);
-        let points = aimaps.map(|d| points::points(d)).unwrap_or_default();
+        let points = p.points();
         let grid = aimaps.and_then(|d| points::grid(d));
         for (n, point) in points.iter().enumerate() {
             items.push(Item {
@@ -394,6 +404,14 @@ impl Scene {
             let (a, b) = (old.file(name), p.file(name));
             a.is_ok_and(|a| b.is_ok_and(|b| Arc::ptr_eq(&a.data, &b.data)))
         };
+        if let (Some(old), Some(new)) = (&old.guest, &p.guest) {
+            let mut meshes = self.meshes.clone();
+            let same = old.texture_stamp() == new.texture_stamp();
+            let stamp = |g: &Arc<dyn Guest>, k: &(String, usize)| g.stamp((&k.0, k.1));
+            meshes.retain(|k, _| same && stamp(old, k) == stamp(new, k));
+            let pictures = same.then(|| self.pictures.clone());
+            return (meshes, pictures.unwrap_or_default());
+        }
         let mut meshes = self.meshes.clone();
         meshes.retain(|(archive, i), _| {
             let node = |p: &Package| {

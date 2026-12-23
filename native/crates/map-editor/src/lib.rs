@@ -4,9 +4,12 @@
 pub mod actions;
 pub mod arrange;
 pub mod bytes;
+pub mod ca;
+pub mod convert;
 pub mod crowd;
 pub mod disc;
 pub mod gizmo;
+pub mod guest;
 pub mod matrix;
 pub mod media;
 pub mod mesh;

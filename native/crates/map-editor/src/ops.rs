@@ -75,7 +75,7 @@ fn node_name(op: &Value) -> Res<Option<&str>> {
 }
 
 /// `matrix`, or `position`, `yaw` and `scale`, of which what is left out stays as in `now`.
-fn placement(op: &Value, now: &Matrix, uniform: bool) -> Res<Matrix> {
+pub fn placement(op: &Value, now: &Matrix, uniform: bool) -> Res<Matrix> {
     if let Some(m) = numbers::<16>(op, "matrix")? {
         inverse(&m).ok_or("\"matrix\" flattens what it places.")?;
         return Ok(m);
@@ -364,6 +364,9 @@ pub fn make(p: &Package, op: &Value) -> Res<(String, Changed, Value)> {
         let file = p.aimaps()?;
         Ok(vec![(file.name.clone(), f(&file.data)?)])
     };
+    if let Some(g) = &p.guest {
+        return g.edit(op);
+    }
     people::guard(p, op)?;
     if let Some(made) = records::make(p, op) {
         return made;

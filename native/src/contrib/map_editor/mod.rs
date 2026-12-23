@@ -14,6 +14,7 @@ mod asset_look;
 mod asset_page;
 mod asset_side;
 mod asset_tools;
+mod export;
 mod fields;
 mod fx;
 mod maps;
@@ -323,8 +324,8 @@ fn pick_folder(title: &'static str, cx: &mut App) -> impl Future<Output = Option
 
 fn package_types() -> [FileType; 1] {
     [FileType {
-        name: "SOCOM II map".into(),
-        extensions: vec!["zdb".into(), "cdb".into()],
+        name: "SOCOM map".into(),
+        extensions: vec!["zdb".into(), "cdb".into(), "zar".into()],
     }]
 }
 
@@ -579,6 +580,70 @@ mod tests {
         assert_eq!(place(cx), before);
         call(cx, "assets_close", json!({ "session": "map1" })).unwrap();
         assert!(call(cx, "assets_status", json!({})).is_err());
+    }
+
+    #[gpui_kit::test]
+    fn a_location_of_combined_assault_opens_too(cx: &mut TestAppContext) {
+        start(cx);
+        let folder = Folder::new("studio-ca");
+        let path = map_editor::ca::sample::write(&folder);
+        let cx = cx.add_empty_window();
+        let page = cx.update(|window, cx| {
+            let page = cx.new(|cx| page::MapPage::new(path.clone(), window, cx));
+            maps::open(path, cx, |m, _| assert!(m.is_ok()));
+            page
+        });
+        let view = page.clone();
+        cx.draw(
+            Default::default(),
+            gpui_kit::size(gpui_kit::px(1000.), gpui_kit::px(700.)),
+            move |_, _| view.clone().into_any_element(),
+        );
+        cx.run_until_parked();
+        let args = json!({ "map": "MP7DEM" });
+        let now = json(call(cx, "assets_choose_map", args));
+        assert_eq!(now["map"], "MP7DEM");
+        let op = json!({ "op": "moveInstance", "placedIndex": 1, "position": [1, 2, 3] });
+        call(cx, "assets_edit", json!({ "op": op })).unwrap();
+        let scene = json(call(cx, "assets_map_scene", json!({})));
+        assert_eq!(scene["instances"][1]["position"], json!([1.0, 2.0, 3.0]));
+        assert_eq!(scene["instances"][3]["movable"], false);
+        let view = json!({ "placedIndex": 1, "width": 200, "height": 100 });
+        assert!(call(cx, "assets_view", view).unwrap().png.is_some());
+        let m = json(call(
+            cx,
+            "assets_list_models",
+            json!({ "kind": "character" }),
+        ));
+        assert_eq!(m.as_array().unwrap().len(), 1);
+        let to = folder.0.join("made");
+        std::fs::create_dir_all(&to).unwrap();
+        let args = json!({ "model": m[0]["name"], "folder": to, "pack": "mguard" });
+        let e = call(cx, "assets_export_model", args.clone()).err().unwrap();
+        assert!(e.contains("mapEditor.socom2"), "{e}");
+        let run = map_editor::convert::sample::run(&folder);
+        cx.update(|_, cx| {
+            // The pack has the setting.
+            configuration::register(
+                cx,
+                configuration::Section {
+                    id: "mapEditor",
+                    title: "Map Editor",
+                    order: 0,
+                    settings: vec![configuration::Setting::new(
+                        "mapEditor.socom2",
+                        configuration::Kind::String,
+                        json!(""),
+                        "",
+                    )],
+                    parent: None,
+                },
+            );
+            configuration::set_unsaved(cx, "mapEditor.socom2", json!(run.to_string_lossy()))
+        });
+        let made = json(call(cx, "assets_export_model", args));
+        assert_eq!(made["kind"], "character");
+        assert!(to.join("MGUARD.CDB").is_file());
     }
 
     #[gpui_kit::test]

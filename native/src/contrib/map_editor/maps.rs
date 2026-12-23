@@ -245,6 +245,13 @@ impl Map {
         Ok(())
     }
 
+    /// Goes to another of the maps the package holds.
+    pub fn go(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        self.session.go(id)?;
+        self.changed(cx);
+        Ok(())
+    }
+
     pub fn save(
         &mut self,
         to: Option<&Path>,

@@ -49,6 +49,8 @@ pub struct Instance {
     pub at: At,
     /// Whether the package has its model.
     pub resolved: bool,
+    /// It cannot be moved.
+    pub fixed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,6 +62,8 @@ pub enum Kind {
     /// Draws something no model is known for.
     Visuals,
     Clutter,
+    /// A sky that is placed like the rest, as in other games.
+    Sky,
 }
 
 impl Kind {
@@ -69,6 +73,7 @@ impl Kind {
             Kind::Reference => "reference",
             Kind::Visuals => "visuals",
             Kind::Clutter => "clutter",
+            Kind::Sky => "sky",
         }
     }
 }
@@ -77,6 +82,28 @@ impl Kind {
 pub enum At {
     Geo(usize),
     Clutter(usize),
+    /// In a map of another game, by its place among what the map has.
+    Placed(usize),
+}
+
+impl At {
+    /// What edits and answers call it.
+    pub fn key(self) -> (&'static str, usize) {
+        match self {
+            At::Geo(i) => ("geoIndex", i),
+            At::Clutter(i) => ("clutterIndex", i),
+            At::Placed(i) => ("placedIndex", i),
+        }
+    }
+
+    /// The one `v` names by such a key.
+    pub fn of(v: &serde_json::Value) -> Option<Self> {
+        let index = |key: &str| v[key].as_u64().map(|i| i as usize);
+        index("geoIndex")
+            .map(At::Geo)
+            .or_else(|| index("clutterIndex").map(At::Clutter))
+            .or_else(|| index("placedIndex").map(At::Placed))
+    }
 }
 
 /// A placement read from an `nparams`, or none when it does not look like one.
@@ -237,6 +264,7 @@ impl<'a> Scene<'a> {
                     matrix,
                     at: At::Geo(i),
                     resolved,
+                    fixed: false,
                 });
             };
             if !reference.is_empty() && has(&reference) {
@@ -354,6 +382,7 @@ pub fn clutter_instances(
                 matrix: p.matrix,
                 at: At::Clutter(i),
                 resolved: has(&p.model),
+                fixed: false,
             }
         })
         .collect()

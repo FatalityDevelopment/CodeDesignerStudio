@@ -7,11 +7,17 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use crate::{Res, matrix::IDENTITY, store};
+use crate::{
+    Res,
+    ca::Ca,
+    guest::{Guest, Listed},
+    matrix::IDENTITY,
+    store,
+};
 
 use super::{
     character, clutter,
-    geo::{Instance, Kind as InstanceKind, Scene, clutter_instances, is_sky, variants},
+    geo::{At, Instance, Kind as InstanceKind, Scene, clutter_instances, is_sky, variants},
     model::{Chunk, Unit, chains_of, parse_chains, read_batch},
     points, socom1,
     texture::{self, Texture},
@@ -156,6 +162,8 @@ pub struct Package {
     pub root: Option<PathBuf>,
     /// The libraries it asks for that are not there.
     pub missing: Vec<String>,
+    /// What reads it when it is of a game with files of its own; it has no `files` then.
+    pub guest: Option<Arc<dyn Guest>>,
     files: Vec<Arc<File>>,
     models: OnceLock<Arc<Models>>,
 }
@@ -169,6 +177,14 @@ impl Package {
     /// Opens a `.ZDB` or `.CDB`, a folder, or the folder a file is in.
     pub fn open(path: &Path) -> Res<Self> {
         let fail = |e: std::io::Error| format!("{} cannot be read: {e}", path.display());
+        if let Some(guest) = guest(path)? {
+            let mut p = Self::new(path.to_owned(), store::is_file(path), std::iter::empty());
+            if let Some(source) = guest.source() {
+                p = Self::new(source.to_owned(), true, std::iter::empty());
+            }
+            p.guest = Some(guest);
+            return Ok(p);
+        }
         if store::is_file(path) && is_archive_name(&path.to_string_lossy()) {
             let archive = Archive::parse(&store::read(path).map_err(fail)?)?;
             let files = archive
@@ -220,6 +236,7 @@ impl Package {
             namespace: None,
             root: None,
             missing: Vec::new(),
+            guest: None,
             files: Vec::new(),
             models: OnceLock::new(),
         };
@@ -243,9 +260,10 @@ impl Package {
 
     /// The game it is of.
     pub fn game(&self) -> &'static str {
-        match self.root {
-            Some(_) => "SOCOM",
-            None => "SOCOM II",
+        match (&self.guest, &self.root) {
+            (Some(g), _) => g.game(),
+            (_, Some(_)) => "SOCOM",
+            _ => "SOCOM II",
         }
     }
 
@@ -279,8 +297,27 @@ impl Package {
             .filter(|f| f.role == Role::Scene)
     }
 
+    /// The number of files in it.
+    pub fn count(&self) -> usize {
+        self.guest.as_ref().map_or(self.files.len(), |g| g.count())
+    }
+
+    /// The bytes of a file, by the name edits give it.
+    pub fn bytes(&self, name: &str) -> Option<Arc<[u8]>> {
+        match &self.guest {
+            Some(g) => g.file(name),
+            None => Some(self.files[self.position(name)?].data.clone()),
+        }
+    }
+
     /// Puts new bytes in a file; what was read from the old ones is read again.
     pub fn replace(&mut self, name: &str, data: Arc<[u8]>) -> Res<Arc<[u8]>> {
+        if let Some(g) = &self.guest {
+            let before = g.file(name);
+            let before = before.ok_or_else(|| format!("The package has no {name}."))?;
+            self.guest = Some(g.with(name, data)?);
+            return Ok(before);
+        }
         let i = self
             .position(name)
             .ok_or_else(|| format!("The package has no {name}."))?;
@@ -307,6 +344,9 @@ impl Package {
 
     /// Everything the map places, the scene's things first, then the clutter.
     pub fn instances(&self) -> Res<Vec<Instance>> {
+        if let Some(g) = &self.guest {
+            return g.instances();
+        }
         let has = |name: &str| self.resolve(name).is_some();
         let mut out = Scene::new(self.map_file()?.zed()?).instances(&has);
         out.extend(clutter_instances(&self.clutter()?, &has));
@@ -330,6 +370,9 @@ impl Package {
     }
 
     pub fn points(&self) -> Vec<points::Point> {
+        if let Some(g) = &self.guest {
+            return g.points();
+        }
         self.aimaps()
             .map(|f| points::points(&f.data))
             .unwrap_or_default()
@@ -387,7 +430,10 @@ impl Package {
     }
 
     pub fn models(&self) -> &[Model] {
-        &self.index().list
+        match &self.guest {
+            Some(g) => g.models(),
+            None => &self.index().list,
+        }
     }
 
     pub fn model(&self, archive: &str, name: &str) -> Option<&Model> {
@@ -398,6 +444,9 @@ impl Package {
 
     /// The model a scene's or the clutter's name means; the map's own come first.
     pub fn resolve(&self, name: &str) -> Option<&Model> {
+        if let Some(g) = &self.guest {
+            return g.resolve(name);
+        }
         let index = self.index();
         variants(name)
             .iter()
@@ -424,6 +473,9 @@ impl Package {
 
     /// What a model draws, in its own space.
     pub fn mesh(&self, model: &Model) -> Res<Vec<Chunk>> {
+        if let Some(g) = &self.guest {
+            return g.mesh(model);
+        }
         let z = self.file(&model.archive)?.zed()?;
         let data = &z.nodes[model.index].data;
         if let Some(at) = character::start(z, model.index) {
@@ -504,7 +556,25 @@ impl Package {
             })
     }
 
+    /// Every texture as a list shows it.
+    pub fn texture_list(&self) -> Vec<Listed> {
+        if let Some(g) = &self.guest {
+            return g.textures();
+        }
+        self.textures()
+            .map(|(name, data, f)| Listed {
+                name: name.to_owned(),
+                namespace: f.namespace.clone(),
+                archive: f.name.clone(),
+                header: texture::parse_header(data),
+            })
+            .collect()
+    }
+
     pub fn has_texture(&self, name: &str) -> bool {
+        if let Some(g) = &self.guest {
+            return g.has_texture(name);
+        }
         self.textures().any(|(n, ..)| n.eq_ignore_ascii_case(name))
     }
 
@@ -528,11 +598,33 @@ impl Package {
 
     /// A texture as the game shows it, and its namespace.
     pub fn texture(&self, name: &str, prefer: Option<&str>) -> Res<(Texture, &str)> {
+        if let Some(g) = &self.guest {
+            return Ok((g.texture(name, prefer)?, ""));
+        }
         let (data, file) = self
             .texture_data(name, prefer)
             .ok_or_else(|| format!("The package has no texture {name}."))?;
         let palette = self.colors_of(data, file);
         Ok((texture::decode(data, palette.as_ref())?, &file.namespace))
+    }
+
+    /// A palette's colours as they are stored, and its kind, which says how they are.
+    pub fn palette_data(&self, namespace: &str, id: u32) -> Option<(&[u8], u32)> {
+        let name = format!("texpal_{id}");
+        let of = |f: &File| -> Option<(usize, u32)> {
+            let z = f.zed().ok()?;
+            let at = z.nodes.iter().position(|n| n.name == name)?;
+            let near = || z.nodes.iter().enumerate().skip(at + 1).take(3);
+            let (buf, n) = near().find(|(_, n)| n.name == "buf")?;
+            let par = near().find(|(_, n)| n.name == "par");
+            let kind = par.and_then(|(_, p)| crate::bytes::u32(&p.data, 4).ok());
+            let usual = if n.data.len() >= 1024 { 0x400 } else { 0x20200 };
+            Some((buf, kind.unwrap_or(usual)))
+        };
+        let files = || self.files.iter().filter(|f| f.role == Role::Palettes);
+        let own = files().filter(|f| f.namespace.eq_ignore_ascii_case(namespace));
+        let (f, (buf, kind)) = own.chain(files()).find_map(|f| Some((f, of(f)?)))?;
+        Some((&f.zed().ok()?.nodes[buf].data, kind))
     }
 
     /// A palette's colours and whether they are of 32 bits; a namespace's own first, then any.
@@ -553,6 +645,11 @@ impl Package {
     }
 }
 
+/// The reader of another game's files that knows `path`.
+fn guest(path: &Path) -> Res<Option<Arc<dyn Guest>>> {
+    Ok(Ca::open(path)?.map(|g| Arc::new(g) as Arc<dyn Guest>))
+}
+
 fn find_node(f: &File, name: &str) -> Option<usize> {
     Scene::new(f.zed().ok()?).find(name)
 }
@@ -564,6 +661,8 @@ fn has_world(f: &File) -> bool {
 /// Whether an instance can be moved: the clutter, and the props the scene places.
 pub fn is_movable(i: &Instance) -> bool {
     match i.kind {
+        _ if i.fixed => false,
+        _ if matches!(i.at, At::Placed(_)) => true,
         InstanceKind::Clutter => true,
         InstanceKind::Reference => !is_sky(&i.model),
         _ => false,

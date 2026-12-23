@@ -24,7 +24,7 @@ use map_editor::{
     models,
     render::{Light, Shading},
     sculpt::Level,
-    zipper::{character, texture::parse_header},
+    zipper::character,
 };
 use serde_json::{Value, json};
 
@@ -349,6 +349,13 @@ impl ModelPage {
         .detach();
     }
 
+    fn export_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.with_view(cx, |v, _| v.model.clone()).flatten();
+        if let (Some((map, ..)), Some(model)) = (&self.open, model) {
+            super::export::ask(map, model, Vec::new(), window, cx);
+        }
+    }
+
     /// The model with its clips, when it is a character.
     fn show_clips(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Some(model)) = self.with_view(cx, |v, _| v.model.clone()) else {
@@ -434,12 +441,13 @@ impl ModelPage {
                 }
             }
             Tab::Textures => {
-                for (name, data, _) in m.session.package.textures() {
-                    let size = parse_header(data)
+                for t in m.session.package.texture_list() {
+                    let size = t
+                        .header
                         .map(|h| format!("{} × {}", h.width, h.height))
                         .unwrap_or_default();
-                    let goes = Goes::Texture(name.to_owned());
-                    out.push(row(icons::PREVIEW, name, size, goes, false));
+                    let goes = Goes::Texture(t.name.clone());
+                    out.push(row(icons::PREVIEW, &t.name, size, goes, false));
                 }
             }
         }
@@ -676,6 +684,7 @@ impl ModelPage {
         };
         let uv = page::tool("model-uv", icons::LAYOUT_PANEL, None, true, self.uv);
         let (weak, saved) = (cx.entity().downgrade(), map.clone());
+        let label = super::export::label(map, cx);
         bar = bar
             .child(page::separator())
             .child(self.shows(view, cx))
@@ -701,6 +710,7 @@ impl ModelPage {
                 let menu = item(menu, "Copy This Model…", Self::copy_model);
                 let menu = item(menu, "Show Its Animations", Self::show_clips);
                 let menu = item(menu.separator(), "Export as OBJ…", Self::export_obj);
+                let menu = item(menu, label, Self::export_game);
                 let menu = item(menu, "Round an OBJ…", Self::round_obj);
                 super::package_items(menu.separator(), &saved)
             }));

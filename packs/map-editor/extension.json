@@ -3,7 +3,7 @@
   "name": "Map Editor",
   "version": "0.1.0",
   "publisher": "Code Designer",
-  "description": "Opens SOCOM II maps: see one in 3D, move, copy, place and delete its props, clutter and points, and save it or make a memory card pack. Its MCP server gives Claude the same.",
+  "description": "Opens the maps of the SOCOM games: see one in 3D, move, copy, place and delete its props, clutter and points, and save it or make a memory card pack. Its MCP server gives Claude the same.",
   "feature": "map-editor",
   "contributes": {
     "configuration": {
@@ -15,6 +15,12 @@
           "default": "",
           "description": "The emulator's folder memory card (a folder) that Save as Memory Card Pack also puts packs on.",
           "common": true
+        },
+        "mapEditor.socom2": {
+          "type": "string",
+          "path": "file",
+          "default": "",
+          "description": "SOCOM II's disc image, or its RUN folder: models of other games are exported to SOCOM II on pieces from it."
         },
         "mapEditor.moveSpeed": {
           "type": "number",
@@ -34,7 +40,8 @@
     },
     "fileEditors": [
       { "pattern": "*.ZDB", "editor": "mapEditor.map" },
-      { "pattern": "*.CDB", "editor": "mapEditor.map" }
+      { "pattern": "*.CDB", "editor": "mapEditor.map" },
+      { "pattern": "*.ZAR", "editor": "mapEditor.map" }
     ]
   }
 }

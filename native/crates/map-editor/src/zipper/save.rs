@@ -10,6 +10,7 @@ use crate::{
     Res,
     bytes::{align, put, put_u32, to_latin1},
     disc::{self, Disc, Patched},
+    guest::Written,
     safe_file, store,
 };
 
@@ -39,6 +40,23 @@ pub fn write(p: &Package, names: &[String], to: Option<&Path>) -> Res<Vec<PathBu
             "A disc image is not written to. Save to a new disc image, which gets everything else from this one."
                 .into(),
         );
+    }
+    if let Some(g) = &p.guest {
+        let all = g.save(names)?;
+        let alone = all.len() == 1 && !store::is_folder(to);
+        let write = |w: &Written| {
+            let path = match () {
+                _ if to == p.source => w.source.clone(),
+                _ if alone => to.to_owned(),
+                _ => to.join(&w.place),
+            };
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            safe_file::write(&path, &w.data, true)?;
+            Ok(path)
+        };
+        return all.iter().map(write).collect();
     }
     if p.is_zdb {
         safe_file::write(to, &archive(p, names)?, true)?;
@@ -73,7 +91,11 @@ pub fn write_disc(p: &Package, names: &[String], disc: Option<&Path>, to: &Path)
         from.ok_or("Choose the disc image the package is from, which the copy is made of.")?;
     let on = store::disc(from).map_err(|e| e.to_string())?;
     let mut files: Vec<(String, Arc<[u8]>)> = Vec::new();
-    if p.is_zdb {
+    if let Some(g) = &p.guest {
+        for w in g.save(names)? {
+            files.push((place_on(&on, &w.source)?, w.data.into()));
+        }
+    } else if p.is_zdb {
         let place = place_on(&on, &p.source)?;
         files.push((place, archive(p, names)?.into()));
     } else {
