@@ -145,8 +145,14 @@ The same split as `web/src`:
   sends the last one again; / suggests Claude Code's skills and /compact, @ suggests labels, cheats and files
   (Enter puts in the first); Up in an empty input brings back the last message; Ctrl+F finds in the chat; Compact
   frees the context; addresses in tool results open Disassembly; a turn that ends while Studio is in the background
-  flashes its taskbar button. Ask Claude is in the Disassembly's and Memory's context menus, the Cheat Manager and
-  Terminal: Ask Claude About Terminal Output.
+  flashes its taskbar button. Ask Claude is in the Cheat Manager, in Terminal (Ask Claude About Terminal Output) and in
+  the Disassembly's and Memory's context menus: explain the function or the instruction, what the bytes are or how
+  they are laid out, or a question you type, sent with the code or the selected bytes as they are now (`console/ask.rs`).
+- When the game stops at a breakpoint, watchpoint or exception, a card over the chat's input shows why, the code
+  there, the registers that code uses (changed ones marked) and who called it, with Ask Claude Why, Ask… (your own
+  question), Continue and the steps. It follows steps, goes when the game runs, folds and closes, and
+  `chat.view.stops` turns it off (`chat/stop_card.rs`, read by `console/stopped.rs`). Run > Ask Claude Why the Game
+  Stopped asks the same after any pause.
 - Accounts (the account button, or the chat's title bar): Claude Code's install and each account's sign-in, Sign In
   (Claude Code's sign-in in its own window) and Sign Out, added Claude accounts (each in a configuration folder of
   its own), which one the chat uses (chat.claude.account), and an Anthropic API key, shown masked.

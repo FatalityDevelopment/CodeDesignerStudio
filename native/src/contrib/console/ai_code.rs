@@ -42,7 +42,7 @@ fn cpu_of(cx: &App, args: &Value) -> Result<(String, String), String> {
 
 /// What an address is called ("sceCdRead+0x14"), when a label at most 4 KB below names it (as Disassembly names
 /// branch targets).
-fn name_at(cx: &App, space: &str, address: u64) -> Option<String> {
+pub(super) fn name_at(cx: &App, space: &str, address: u64) -> Option<String> {
     let mapped = target::description(cx)
         .map(|d| labels::label_address(d, space, address))
         .unwrap_or(address);
@@ -51,7 +51,7 @@ fn name_at(cx: &App, space: &str, address: u64) -> Option<String> {
 }
 
 /// Exactly the label at an address.
-fn label_exactly(cx: &App, space: &str, address: u64) -> Option<String> {
+pub(super) fn label_exactly(cx: &App, space: &str, address: u64) -> Option<String> {
     name_at(cx, space, address).filter(|n| !n.contains('+'))
 }
 
@@ -68,6 +68,42 @@ async fn disassemble(
         count,
         ..Default::default()
     };
+    answered(cx, request).await
+}
+
+/// The code around `at`: `before` instructions and `count` from it on, with what the emulator says they do with the
+/// values now when it can tell.
+pub(super) async fn around(
+    cx: &mut AsyncApp,
+    cpu: &str,
+    space: &str,
+    at: u64,
+    before: u32,
+    count: u32,
+) -> Result<Vec<pb::Instruction>, String> {
+    let hints = cx.update(|cx| super::disassembly::has_capability(cx, "code.hints", Some(cpu)));
+    let request = pb::DisassembleRequest {
+        cpu: cpu.to_owned(),
+        address: Some(pb::Address {
+            space: space.to_owned(),
+            address: at,
+        }),
+        count,
+        before,
+        hints: if hints {
+            pb::HintLevel::Full
+        } else {
+            pb::HintLevel::None
+        } as i32,
+        ..Default::default()
+    };
+    answered(cx, request).await
+}
+
+async fn answered(
+    cx: &mut AsyncApp,
+    request: pb::DisassembleRequest,
+) -> Result<Vec<pb::Instruction>, String> {
     let answer = cx
         .update(|cx| memory_dump::disassemble(cx, request))
         .ok_or("No game is running: start it, or open a dump.")?;
@@ -119,7 +155,7 @@ fn callees(code: &[pb::Instruction]) -> Vec<u64> {
 }
 
 /// A listing line: address, label, instruction, and what its target is called.
-fn listing(cx: &App, space: &str, code: &[pb::Instruction]) -> String {
+pub(super) fn listing(cx: &App, space: &str, code: &[pb::Instruction]) -> String {
     let mut out = String::new();
     for i in code {
         if let Some(l) = label_exactly(cx, space, i.address) {
@@ -133,6 +169,8 @@ fn listing(cx: &App, space: &str, code: &[pb::Instruction]) -> String {
         if !i.hint.is_empty() {
             let _ = write!(out, " ; {}", i.hint);
         }
+        // Nothing after it: the padding is only for what follows.
+        out.truncate(out.trim_end().len());
         out.push('\n');
     }
     out
