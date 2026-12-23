@@ -255,6 +255,8 @@ pub struct Contributions {
     pub editor_bars: Vec<RenderFloating>,
     pub text_languages: Vec<Rc<TextLanguage>>,
     pub file_editors: Vec<FileEditor>,
+    pub folder_editors: Vec<FileEditor>,
+    pub named_editors: Vec<(&'static str, NamedEditor)>,
     pub title_actions: Vec<Rc<EditorTitleAction>>,
 }
 
@@ -303,6 +305,40 @@ pub fn register_file_editor(
 pub fn file_editor(cx: &App, path: &std::path::Path) -> Option<EditorInput> {
     let editors = cx.try_global::<Contributions>()?.file_editors.clone();
     editors.iter().find_map(|e| e(path, cx))
+}
+
+/// The same for folders: one that is a document of its own (a folder memory card) opens in an editor.
+pub fn register_folder_editor(
+    cx: &mut App,
+    editor: impl Fn(&std::path::Path, &App) -> Option<EditorInput> + 'static,
+) {
+    cx.default_global::<Contributions>()
+        .folder_editors
+        .push(Rc::new(editor));
+}
+
+pub fn folder_editor(cx: &App, path: &std::path::Path) -> Option<EditorInput> {
+    let editors = &cx.try_global::<Contributions>()?.folder_editors;
+    editors.iter().find_map(|e| e(path, cx))
+}
+
+/// The input for a file in an editor that others name by its id.
+pub type NamedEditor = Rc<dyn Fn(&std::path::Path) -> EditorInput>;
+
+/// Makes an editor known by `id`: a console pack's `fileEditors` say which files open in it.
+pub fn register_named_editor(
+    cx: &mut App,
+    id: &'static str,
+    input: impl Fn(&std::path::Path) -> EditorInput + 'static,
+) {
+    cx.default_global::<Contributions>()
+        .named_editors
+        .push((id, Rc::new(input)));
+}
+
+pub fn named_editor(cx: &App, id: &str) -> Option<NamedEditor> {
+    let editors = &cx.try_global::<Contributions>()?.named_editors;
+    editors.iter().find(|e| e.0 == id).map(|e| e.1.clone())
 }
 
 impl Global for Contributions {}

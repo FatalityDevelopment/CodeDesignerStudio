@@ -31,6 +31,8 @@ use crate::{
     workbench::{self, editors},
 };
 
+/// Shows a file that opens in a feature's editor as text, or as bytes when it is none.
+pub const REOPEN_AS_TEXT: &str = "workbench.action.reopenTextEditor";
 pub const TEXT_EDITOR: &str = "workbench.editors.files.textFileEditor";
 
 // ── Workspace ────────────────────────────────────────────────────────────────
@@ -125,6 +127,17 @@ pub fn open_file(path: &Path, pinned: bool, window: &mut Window, cx: &mut App) {
 /// Opens a file in the text editor even when a feature has an editor of its own for it (Edit as JSON).
 pub fn open_as_text(path: &Path, window: &mut Window, cx: &mut App) {
     editors::open_editor(file_input(path, cx), true, window, cx);
+}
+
+/// A larger file is not read whole to show its bytes.
+const MOST_AS_TEXT: u64 = 512 << 20;
+
+/// The active editor's file, when it is open in a feature's own editor.
+fn reopenable(cx: &App) -> Option<PathBuf> {
+    let input = workbench::read(cx, |wb, _| wb.active_editor().map(|e| e.input.clone()))??;
+    let path = PathBuf::from(input.resource.to_string());
+    let own = contributions::file_editor(cx, &path)?;
+    (input.type_id == own.type_id).then_some(path)
 }
 
 /// Opens a file as text with the cursor at a line and column (both from 0): a match Find in Files found.
@@ -1204,6 +1217,30 @@ pub fn activate(cx: &mut App) {
                 3.,
                 "workbench.action.files.saveAll",
             )),
+        ),
+        (
+            Command::new(
+                REOPEN_AS_TEXT,
+                "Reopen Editor With Text Editor",
+                |window, cx| {
+                    let Some(path) = reopenable(cx) else { return };
+                    // A disk image of many gigabytes would fill the memory.
+                    match std::fs::metadata(&path) {
+                        Ok(m) if m.is_file() && m.len() <= MOST_AS_TEXT => {
+                            open_as_text(&path, window, cx)
+                        }
+                        Ok(m) if m.is_file() => crate::platform::notifications::info(
+                            cx,
+                            "This file is too large to show as text or bytes.",
+                        ),
+                        _ => {}
+                    }
+                },
+            )
+            .category("File")
+            .enabled(|cx| reopenable(cx).is_some()),
+            &[],
+            None,
         ),
         (
             Command::new(

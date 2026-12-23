@@ -159,6 +159,12 @@ const GROUPS: &[(&str, &[About])] = &[
                 "Runs a piece of code once and checks what it left.",
             )
             .live(),
+            about(
+                "console.codeCoverage",
+                icons::COVERAGE,
+                "Lists the code that ran, and what is new since a moment you mark.",
+            )
+            .live(),
         ],
     ),
     (
@@ -185,8 +191,18 @@ const GROUPS: &[(&str, &[About])] = &[
                 "Keeps memory and the screen as they are now, to compare or go back to.",
             ),
             about(
-                "console.setup",
+                "console.memoryCardBrowser",
                 icons::SAVE,
+                "The saves on a memory card: export, import and delete them.",
+            ),
+            about(
+                "console.hddBrowser",
+                icons::SERVER,
+                "The games and files on a PS2 hard disk image, to look at or export.",
+            ),
+            about(
+                "console.setup",
+                icons::PLUG,
                 "Memory cards and disks: make, insert and eject them.",
             )
             .part("storage", "Memory Cards & Storage"),
