@@ -732,7 +732,10 @@ pub fn refresh_cpu_registers(cpu: String, cx: &mut App) {
         },
         move |r, cx| {
             update(cx, |c| {
-                if let Some(old) = c.registers.insert(id.clone(), r.values) {
+                // Read twice for one pause (two views want them), what the pause changed is still what changed.
+                if let Some(old) = c.registers.insert(id.clone(), r.values)
+                    && c.registers.get(&id) != Some(&old)
+                {
                     c.registers_previous.insert(id, old);
                 }
             })

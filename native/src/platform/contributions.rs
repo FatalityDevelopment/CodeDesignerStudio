@@ -55,6 +55,8 @@ pub struct View {
     pub collapsed: bool,
     /// As tall as its content, instead of sharing the container's height with the other expanded views.
     pub fit: bool,
+    /// How much of the container's height a view that fits its content may take while others share the rest.
+    pub max_share: f32,
     pub actions: Vec<ViewAction>,
     pub render: RenderView,
     /// Controls before a panel's actions (the Output channel picker).
@@ -79,6 +81,7 @@ impl View {
             order: 0,
             collapsed: false,
             fit: false,
+            max_share: 0.6,
             actions: Vec::new(),
             render: Rc::new(render),
             title_controls: None,
@@ -95,6 +98,11 @@ impl View {
     pub fn fit(mut self) -> Self {
         self.fit = true;
         self
+    }
+
+    pub fn fit_up_to(mut self, share: f32) -> Self {
+        self.max_share = share;
+        self.fit()
     }
 
     pub fn collapsed(mut self) -> Self {

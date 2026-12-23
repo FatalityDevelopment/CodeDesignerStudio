@@ -52,6 +52,7 @@ mod memory_edits;
 mod mod_menu;
 mod mod_menu_builder;
 mod no_emulator;
+mod registers;
 mod run_info;
 mod saved_addresses;
 mod scanner;
@@ -295,7 +296,8 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                 .unwrap_or_default();
             let ai = crate::platform::activity::ai_active(cx);
             let look = card_look(false, paused.is_some(), ai);
-            let launched = c.launched;
+            // The debug toolbar has the run controls and Stop, so they are here only while it is hidden.
+            let controls = !debug_toolbar::shown(cx);
             // Where the CPU that stopped is ("ee bfc00010"), from the pause's program counters.
             let stopped_at = paused.and_then(|p| {
                 let cpu = if p.cpu.is_empty() {
@@ -303,11 +305,13 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                 } else {
                     p.cpu.clone()
                 };
-                p.pcs.get(&cpu).map(|pc| format!("{cpu} {pc:08x}"))
+                p.pcs.get(&cpu).map(|pc| (cpu, *pc))
             });
             let status = div()
-                .m(px(10.))
-                .p(px(10.))
+                .mx(px(10.))
+                .my(px(6.))
+                .px(px(10.))
+                .py(px(6.))
                 .rounded(px(6.))
                 .border_1()
                 .border_color(rgb(look.border))
@@ -318,14 +322,13 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                 ))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(px(4.))
                 .child(
-                    // Wraps in a narrow side bar, so no button is cut off.
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(6.))
+                        .gap_x(px(6.))
                         .child(div().size(px(8.)).rounded_full().bg(rgb(look.dot)))
                         .child(
                             div()
@@ -333,6 +336,13 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                 .text_color(rgb(look.word))
                                 .child(if paused.is_some() { "PAUSED" } else { "LIVE" }),
                         )
+                        .when(!reason.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_color(theme::description_foreground())
+                                    .child(reason),
+                            )
+                        })
                         .when(ai, |d| {
                             d.child(
                                 div()
@@ -341,163 +351,135 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                                     .child("AI at work"),
                             )
                         })
-                        .child(
-                            div()
-                                .text_color(theme::description_foreground())
-                                .child(reason),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            parts::action_button("console-game", icons::DEVICE_DESKTOP)
-                                .tooltip(parts::command_tooltip("Game", "console.openGame"))
-                                .on_click(|_, window, cx| {
-                                    commands::execute("console.openGame", window, cx)
-                                }),
-                        )
-                        .child(
-                            parts::action_button("console-disassembly", icons::SYMBOL_MISC)
-                                .tooltip(parts::command_tooltip(
-                                    "Disassembly",
-                                    "console.openDisassembly",
-                                ))
-                                .on_click(|_, window, cx| {
-                                    commands::execute("console.openDisassembly", window, cx)
-                                }),
-                        )
-                        .child(
-                            parts::action_button("console-memory", icons::DATABASE)
-                                .tooltip(parts::command_tooltip("Memory", "console.openMemory"))
-                                .on_click(|_, window, cx| {
-                                    commands::execute("console.openMemory", window, cx)
-                                }),
-                        )
-                        .child(
-                            parts::action_button("console-controller", icons::GAME)
-                                .tooltip(parts::command_tooltip(
-                                    "Controller: press buttons in the game, build Joker codes",
-                                    "console.controller",
-                                ))
-                                .on_click(|_, window, cx| {
-                                    commands::execute("console.controller", window, cx)
-                                }),
-                        )
-                        .child(
-                            parts::action_button("console-snapshots", icons::DEVICE_CAMERA)
-                                .tooltip(parts::command_tooltip(
-                                    "Snapshots: save memory and the screen, compare, restore, address history",
-                                    "console.snapshotManager",
-                                ))
-                                .on_click(|_, window, cx| {
-                                    commands::execute("console.snapshotManager", window, cx)
-                                }),
-                        )
-                        .child(
-                            parts::action_button("console-setup", icons::SETTINGS_GEAR)
-                                .tooltip(parts::command_tooltip(
-                                    "Console Setup: controllers, memory cards, accessories",
-                                    "console.setup",
-                                ))
-                                .on_click(|_, window, cx| {
-                                    commands::execute("console.setup", window, cx)
-                                }),
-                        )
-                        .child(
-                            parts::action_button("console-output", icons::OUTPUT)
-                                .tooltip(parts::command_tooltip(
-                                    "Emulator output",
-                                    "console.showOutput",
-                                ))
-                                .on_click(|_, window, cx| {
-                                    commands::execute("console.showOutput", window, cx)
-                                }),
-                        )
-                        .child(
-                            parts::action_button(
-                                "console-stop",
-                                if launched {
-                                    icons::DEBUG_STOP
-                                } else {
-                                    icons::DEBUG_DISCONNECT
-                                },
+                        .when_some(stopped_at, |d, (cpu, pc)| {
+                            d.child(
+                                div()
+                                    .id("console-stopped-at")
+                                    .ml_auto()
+                                    .font_family(theme::MONO_FONT)
+                                    .text_size(px(12.))
+                                    .hover(|s| s.underline())
+                                    .child(format!("{cpu} {pc:08x}"))
+                                    .tooltip(parts::command_tooltip(
+                                        "Where it stopped: show it in Disassembly",
+                                        "console.openDisassembly",
+                                    ))
+                                    .on_click(move |_, window, cx| {
+                                        disassembly::show(&cpu, pc, window, cx)
+                                    }),
                             )
-                            .tooltip(parts::command_tooltip(
-                                if launched { "Stop" } else { "Disconnect" },
-                                "console.stop",
-                            ))
-                            .on_click(|_, window, cx| {
-                                commands::execute("console.stop", window, cx)
-                            }),
-                        ),
+                        }),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(4.))
-                        .child(if paused.is_some() {
-                            big_button(
-                                "console-resume",
-                                icons::DEBUG_CONTINUE,
-                                "Resume",
-                                true,
-                                "console.resume",
-                                look.button,
-                            )
-                            .into_any_element()
-                        } else {
-                            big_button(
-                                "console-pause",
-                                icons::DEBUG_PAUSE,
-                                "Pause",
-                                true,
-                                "console.pause",
-                                look.button,
-                            )
-                            .into_any_element()
-                        })
-                        .child(big_button(
-                            "console-over",
-                            icons::DEBUG_STEP_OVER,
-                            "Over",
-                            paused.is_some(),
-                            "console.stepOver",
-                            look.button,
-                        ))
-                        .child(big_button(
-                            "console-into",
-                            icons::DEBUG_STEP_INTO,
-                            "Step",
-                            paused.is_some(),
-                            "console.stepInto",
-                            look.button,
-                        ))
-                        .child(big_button(
-                            "console-out",
-                            icons::DEBUG_STEP_OUT,
-                            "Out",
-                            paused.is_some(),
-                            "console.stepOut",
-                            look.button,
-                        )),
-                )
-                .when_some(stopped_at, |d, at| {
-                    d.child(
-                        div()
-                            .font_family(theme::MONO_FONT)
-                            .text_size(px(12.))
-                            .text_color(theme::description_foreground())
-                            .child(format!("Stopped at {at}")),
-                    )
+                .child(status_actions(controls, c.launched))
+                .when(controls, |d| {
+                    d.child(run_controls(paused.is_some(), look.button))
                 });
             div()
                 .flex()
                 .flex_col()
                 .child(status)
                 .child(run_info::game_card(c, d, cover))
-                .child(run_info::regions(c, d))
-                .child(run_info::machine(c, d))
+                .child(run_info::fold(
+                    "run.regions",
+                    "Memory regions",
+                    d.spaces.len(),
+                    || run_info::regions(c, d),
+                ))
+                .child(run_info::fold(
+                    "run.machine",
+                    "CPUs and devices",
+                    d.cpus.len() + d.screens.len() + d.input_ports.len() + d.storage.len(),
+                    || run_info::machine(c, d),
+                ))
                 .into_any_element()
         }
     }
+}
+
+/// The views of the running console, one click away; what the debug toolbar has too only without it.
+fn status_actions(controls: bool, launched: bool) -> impl IntoElement {
+    let mut actions = vec![
+        ("Game", "console.openGame", icons::DEVICE_DESKTOP),
+        ("Disassembly", "console.openDisassembly", icons::SYMBOL_MISC),
+        ("Memory", "console.openMemory", icons::DATABASE),
+        (
+            "Snapshots: save memory and the screen, compare, restore, address history",
+            "console.snapshotManager",
+            icons::DEVICE_CAMERA,
+        ),
+        (
+            "Console Setup: controllers, memory cards, accessories",
+            "console.setup",
+            icons::SETTINGS_GEAR,
+        ),
+        ("Emulator output", "console.showOutput", icons::OUTPUT),
+    ];
+    if controls {
+        actions.push((
+            "Controller: press buttons in the game, build Joker codes",
+            "console.controller",
+            icons::GAME,
+        ));
+        actions.push(if launched {
+            ("Stop", "console.stop", icons::DEBUG_STOP)
+        } else {
+            ("Disconnect", "console.stop", icons::DEBUG_DISCONNECT)
+        });
+    }
+    // Wraps in a narrow side bar, so no button is cut off.
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(4.))
+        .ml(px(-3.))
+        .children(actions.into_iter().map(|(title, command, glyph)| {
+            parts::action_button(command, glyph)
+                .tooltip(parts::command_tooltip(title, command))
+                .on_click(move |_, window, cx| commands::execute(command, window, cx))
+        }))
+}
+
+fn run_controls(paused: bool, colours: (u32, u32)) -> impl IntoElement {
+    let (glyph, label, command) = if paused {
+        (icons::DEBUG_CONTINUE, "Resume", "console.resume")
+    } else {
+        (icons::DEBUG_PAUSE, "Pause", "console.pause")
+    };
+    div()
+        .flex()
+        .gap(px(4.))
+        .child(big_button(
+            "console-run",
+            glyph,
+            label,
+            true,
+            command,
+            colours,
+        ))
+        .child(big_button(
+            "console-over",
+            icons::DEBUG_STEP_OVER,
+            "Over",
+            paused,
+            "console.stepOver",
+            colours,
+        ))
+        .child(big_button(
+            "console-into",
+            icons::DEBUG_STEP_INTO,
+            "Step",
+            paused,
+            "console.stepInto",
+            colours,
+        ))
+        .child(big_button(
+            "console-out",
+            icons::DEBUG_STEP_OUT,
+            "Out",
+            paused,
+            "console.stepOut",
+            colours,
+        ))
 }
 
 fn idle_view(error: Option<String>, cx: &App) -> AnyElement {
@@ -592,77 +574,6 @@ pub fn value_hex(value: &pb::Value, bits: u32) -> String {
     padded[padded.len() - digits..].to_owned()
 }
 
-fn render_registers(_: &mut Window, cx: &mut App) -> AnyElement {
-    let Some(c) = target::console(cx).filter(|c| c.state == State::Connected) else {
-        return note("Start or attach to an emulator to see its registers.");
-    };
-    let Some(d) = c.description.as_ref() else {
-        return note("Reading the console…");
-    };
-    if c.paused.is_none() {
-        return note("Pause to see the registers.");
-    }
-    let mut list = div().flex().flex_col().pb(px(8.));
-    for cpu in &d.cpus {
-        let values = c.registers.get(&cpu.id);
-        let stopped = c.paused.as_ref().is_some_and(|p| p.cpu == cpu.id);
-        list = list.child(
-            div()
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .pl(px(12.))
-                .gap(px(6.))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(cpu.name.clone())
-                .when(stopped, |d| {
-                    d.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::description_foreground())
-                            .child("stopped here"),
-                    )
-                }),
-        );
-        for group in &cpu.register_groups {
-            list = list.child(
-                div()
-                    .pl(px(20.))
-                    .pt(px(4.))
-                    .text_size(px(11.))
-                    .text_color(theme::description_foreground())
-                    .child(group.name.to_uppercase()),
-            );
-            let rows = group.registers.iter().map(|r| {
-                let text = values
-                    .and_then(|v| v.get(&r.id))
-                    .map(|v| value_hex(v, r.bits))
-                    .unwrap_or_default();
-                div()
-                    .h(px(20.))
-                    .flex()
-                    .items_center()
-                    .pl(px(20.))
-                    .pr(px(12.))
-                    .gap(px(12.))
-                    .font_family(theme::MONO_FONT)
-                    .text_size(px(12.))
-                    .hover(|s| s.bg(theme::list_hover()))
-                    .child(
-                        div()
-                            .w(px(70.))
-                            .flex_none()
-                            .text_color(rgb(0x9cdcfe))
-                            .child(r.name.clone()),
-                    )
-                    .child(div().overflow_hidden().whitespace_nowrap().child(text))
-            });
-            list = list.children(rows);
-        }
-    }
-    list.into_any_element()
-}
-
 fn note(text: &'static str) -> AnyElement {
     div()
         .px(px(20.))
@@ -682,6 +593,8 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
     if c.breakpoints.is_empty() {
         return note("No breakpoints. Add one with the + above.");
     }
+    let d = c.description.as_ref();
+    let several = d.is_some_and(|d| d.cpus.len() > 1);
     let rows = c.breakpoints.iter().map(|b| {
         let id = b.id;
         let enabled = b.enabled;
@@ -697,11 +610,25 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
         let address = b
             .address
             .as_ref()
-            .map(|a| format!("{}:{:08x}", a.space, a.address))
+            .map(|a| format!("{:08x}", a.address))
             .unwrap_or_default();
+        // The label at its address, then what is not plain from the row: the CPU among several, a watchpoint's kind.
+        let name = b.address.as_ref().zip(d).and_then(|(a, d)| {
+            let at = labels::label_address(d, &a.space, a.address);
+            let label = labels::labels(cx)?.at(&a.space, at)?;
+            Some(label.label.name.clone())
+        });
+        let about = breakpoints::about(name.as_deref(), several.then_some(b.cpu.as_str()), &kind);
+        let execute = b.kind == pb::BreakpointKind::Execute as i32;
+        let place = b.address.clone().map(|a| (b.cpu.clone(), a));
         let group: SharedString = format!("bp-{id}").into();
         parts::list_row(SharedString::from(format!("breakpoint-{id}")), false, false)
             .group(group.clone())
+            .on_click(move |_, window, cx| match &place {
+                Some((cpu, a)) if execute => disassembly::show(cpu, a.address, window, cx),
+                Some((_, a)) => memory::show(a.space.clone(), a.address, window, cx),
+                None => {}
+            })
             .pl(px(12.))
             .child(
                 div()
@@ -716,7 +643,10 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
                     .border_1()
                     .border_color(theme::input_border())
                     .when(enabled, |d| d.child(icon(icons::CHECK, px(14.))))
-                    .on_click(move |_, _, cx| target::set_breakpoint_enabled(id, !enabled, cx)),
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        target::set_breakpoint_enabled(id, !enabled, cx)
+                    }),
             )
             .child(icon(icons::CIRCLE_FILLED, px(12.)).text_color(if enabled {
                 rgb(0xe51400)
@@ -733,7 +663,8 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
                 div()
                     .text_size(px(12.))
                     .text_color(theme::description_foreground())
-                    .child(format!("{} {kind}", b.cpu)),
+                    .whitespace_nowrap()
+                    .child(about),
             )
             .child(
                 div()
@@ -751,14 +682,22 @@ fn render_breakpoints(_: &mut Window, cx: &mut App) -> AnyElement {
                     div()
                         .text_size(px(11.))
                         .text_color(theme::description_foreground())
-                        .child(format!("{} hits", b.hits)),
+                        .whitespace_nowrap()
+                        .child(if b.hits == 1 {
+                            "1 hit".to_owned()
+                        } else {
+                            format!("{} hits", b.hits)
+                        }),
                 )
             })
             .child(
                 parts::action_button(SharedString::from(format!("bp-remove-{id}")), icons::CLOSE)
                     .invisible()
                     .group_hover(group, |s| s.visible())
-                    .on_click(move |_, _, cx| target::remove_breakpoint(id, cx)),
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        target::remove_breakpoint(id, cx)
+                    }),
             )
             .context_menu(move |menu, _, cx| {
                 breakpoints::edit_items(menu, &edited, cx).item(
@@ -1209,6 +1148,8 @@ pub fn activate(cx: &mut App) {
         cx,
         View::new("console.cheats", "run", "Cheats", cheats_view::render)
             .order(5)
+            // Its header is enough until it is wanted: the registers and breakpoints need the room.
+            .collapsed()
             .action("console.scanner", icons::SEARCH, "Cheat Scanner")
             .action("console.cheatManager", icons::SPARKLE, "Cheat Manager")
             .action("cheats.convert", icons::ARROW_SWAP, "Code Converter")
@@ -1274,7 +1215,7 @@ pub fn activate(cx: &mut App) {
     );
     contributions::register_view(
         cx,
-        View::new("console.registers", "run", "Registers", render_registers).order(1),
+        View::new("console.registers", "run", "Registers", registers::render).order(1),
     );
     contributions::register_view(
         cx,
@@ -1285,6 +1226,7 @@ pub fn activate(cx: &mut App) {
             render_breakpoints,
         )
         .order(2)
+        .fit_up_to(0.35)
         .action("console.addBreakpoint", icons::ADD, "Add Breakpoint…")
         .action(
             "console.removeAllBreakpoints",

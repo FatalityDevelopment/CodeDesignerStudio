@@ -1,7 +1,7 @@
 //! What the Emulator view says about the target under its controls (`web/src/contrib/console/console.tsx`,
-//! `TargetView`): the loaded game with its cover, serial, region and hash; the memory regions as buttons (code opens
-//! in Disassembly, as Code Designer's regions did, data in Memory); the CPUs with where each is paused; and the
-//! devices: screens, controller ports and storage.
+//! `TargetView`): the loaded game with its cover, serial, region and hash; then, folded until they are wanted, the
+//! memory regions as buttons (code opens in Disassembly, as Code Designer's regions did, data in Memory), the CPUs
+//! with where each is paused, and the devices: screens, controller ports and storage.
 
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -16,7 +16,10 @@ use super::{
     target::Console,
 };
 use crate::{
-    base::icons::{self, Glyph, icon16},
+    base::{
+        icons::{self, Glyph, icon16},
+        storage,
+    },
     theme,
 };
 
@@ -81,6 +84,57 @@ pub(super) fn code_view_of(
     None
 }
 
+/// The arrow in front of something that folds.
+pub(super) fn chevron(open: bool) -> impl IntoElement {
+    icon16(if open {
+        icons::CHEVRON_DOWN
+    } else {
+        icons::CHEVRON_RIGHT
+    })
+}
+
+/// A part of the Emulator view under a header that folds it: closed to begin with, then as it was left. `count` is
+/// how many things are in it.
+pub(super) fn fold(
+    key: &'static str,
+    title: &'static str,
+    count: usize,
+    content: impl FnOnce() -> AnyElement,
+) -> AnyElement {
+    let open = storage::get_bool(key, false);
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(key)
+                .h(px(22.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .pl(px(10.))
+                .pr(px(20.))
+                .text_size(px(11.))
+                .text_color(theme::description_foreground())
+                .hover(|s| s.bg(theme::list_hover()))
+                .child(chevron(open))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .child(title.to_uppercase()),
+                )
+                .child(count.to_string())
+                .on_click(move |_, _, cx| {
+                    storage::set(key, !open);
+                    cx.refresh_windows();
+                }),
+        )
+        .when(open, |d| d.child(content()))
+        .into_any_element()
+}
+
 fn section(title: &'static str) -> impl IntoElement {
     div()
         .pt(px(8.))
@@ -133,11 +187,6 @@ fn info_row(
             d.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         })
         .into_any_element()
-}
-
-/// The box: the cover once found, else a plain case with the game's initials.
-fn cover_box(cover: Cover, title: &str) -> AnyElement {
-    cover_box_sized(cover, title, 72.)
 }
 
 /// A game's cover `width` wide (its initials on a case while there is no picture).
@@ -231,9 +280,8 @@ pub(super) fn loaded_cover(cx: &mut App) -> Cover {
     }
 }
 
-/// The card: the loaded game (cover, title, serial, region, hash) or the system's name, and the emulator.
+/// The card: the loaded game (cover, title, serial, region, hash) and the emulator. The view's own title is the system.
 pub(super) fn game_card(c: &Console, d: &pb::TargetDescription, cover: Cover) -> AnyElement {
-    let system = d.system.as_ref();
     let game = shown(d);
     let hello = c
         .hello
@@ -253,7 +301,7 @@ pub(super) fn game_card(c: &Console, d: &pb::TargetDescription, cover: Cover) ->
                 .flex()
                 .gap(px(10.))
                 .items_start()
-                .child(cover_box(cover, &title))
+                .child(cover_box_sized(cover, &title, 44.))
                 .child(
                     div()
                         .flex_1()
@@ -299,39 +347,27 @@ pub(super) fn game_card(c: &Console, d: &pb::TargetDescription, cover: Cover) ->
                 .into_any_element()
         }
         None => div()
-            .font_family(theme::MONO_FONT)
-            .text_size(px(11.))
-            .text_color(theme::description_foreground())
-            .child("No game loaded.")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(icon16(icons::GAME))
+            .child("No game loaded")
             .into_any_element(),
     };
     div()
         .mx(px(10.))
-        .mb(px(6.))
-        .p(px(10.))
+        .mb(px(4.))
+        .px(px(10.))
+        .py(px(6.))
         .rounded(px(6.))
         .border_1()
         .border_color(theme::widget_border())
         .flex()
         .flex_col()
-        .gap(px(6.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(icon16(icons::GAME))
-                .child(if game.is_some() {
-                    "Loaded game".to_owned()
-                } else {
-                    system.map(|s| s.name.clone()).unwrap_or_default()
-                }),
-        )
+        .gap(px(4.))
         .child(body)
         .child(
             div()
-                .mt(px(4.))
                 .font_family(theme::MONO_FONT)
                 .text_size(px(11.))
                 .text_color(theme::description_foreground())
@@ -452,7 +488,6 @@ pub(super) fn regions(c: &Console, d: &pb::TargetDescription) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .child(section("Memory regions"))
         .child(
             div()
                 .grid()
