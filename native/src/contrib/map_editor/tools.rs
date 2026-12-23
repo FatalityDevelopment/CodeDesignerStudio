@@ -1,13 +1,13 @@
 //! The Map Editor's MCP server: what Claude can do with a map. The tools have the names and arguments they had in the
 //! SOCOM Map Builder, and work on the maps that are open here, so what Claude changes shows on the page at once.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{App, Entity};
 use map_editor::{
     matrix::{Vec3, position_of},
     prefabs,
-    render::{self, Camera, View},
+    render::{self, Camera, Light, View},
     scene::{Layer, Scene, Target},
     session,
     zipper::{collision, geo::At, mission},
@@ -611,6 +611,8 @@ fn view() -> AiTool {
                 "distance": number("How far from it (default 20)."),
                 "yaw": number("The way to look, in degrees: 0 is along -Z, 90 along -X (default 35)."),
                 "pitch": number("Degrees above the horizon (default -35: down)."),
+                "collision": boolean("Show what is solid: floors green, walls orange."),
+                "bright": boolean("Light it from the camera, for a dark map."),
                 "sky": boolean("Draw the sky too."),
                 "width": number("Pixels (default 960)."),
                 "height": number("Pixels (default 600)."),
@@ -670,15 +672,18 @@ fn ready_view(args: &Value, m: &Map) -> Result<(Arc<Scene>, View), String> {
         camera: camera(args, &scene)?,
         size: [side("width", 960), side("height", 600)],
         background: super::viewport::BACKGROUND,
-        hidden: if flag(args, "sky") == Some(true) {
-            vec![]
-        } else {
-            vec![Layer::Sky]
+        hidden: [(Layer::Sky, "sky"), (Layer::Collision, "collision")]
+            .into_iter()
+            .filter(|(_, key)| flag(args, key) != Some(true))
+            .map(|(l, _)| l)
+            .collect(),
+        light: match flag(args, "bright") {
+            Some(true) => Light::Studio,
+            _ => Light::Baked,
         },
-        selected,
+        selected: selected.into_iter().collect(),
         outline: super::viewport::OUTLINE,
-        moved: HashMap::new(),
-        lines: vec![],
+        ..View::default()
     };
     Ok((scene, view))
 }

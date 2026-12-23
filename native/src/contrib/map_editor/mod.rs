@@ -6,8 +6,12 @@
 //! It is the feature of the Map Editor extension pack (`packs/map-editor/extension.json`): while that is disabled,
 //! its commands, its editor and its server are not there.
 
+mod fields;
 mod maps;
+mod minimap;
 mod page;
+mod side;
+mod things;
 mod tools;
 mod viewport;
 
@@ -238,7 +242,7 @@ mod tests {
         let (at, model, before) = place(cx);
         assert!(matches!(at, At::Geo(_)));
         view.update(cx, |v, cx| {
-            v.select(Some(viewport::Pick::Placed { at, model }), cx);
+            v.select(vec![things::Pick::Placed { at, model }], cx);
             v.frame_selected(cx);
         });
         rest(cx);
@@ -266,13 +270,13 @@ mod tests {
         assert_eq!(place(cx).2, before);
         // A click on it from where it is seen selects it again.
         cx.simulate_keystrokes("escape");
-        assert!(view.read_with(cx, |v, _| v.selected.is_none()));
+        assert!(view.read_with(cx, |v, _| v.selected.is_empty()));
         let [x, y] = view.read_with(cx, |v, _| {
             v.on_screen([before[0], before[1] + 0.5, before[2]])
         });
         cx.simulate_click(point(px(x), px(y)), Modifiers::default());
         rest(cx);
-        assert!(view.read_with(cx, |v, _| v.selected.is_some()));
+        assert!(view.read_with(cx, |v, _| !v.selected.is_empty()));
         cx.simulate_keystrokes("ctrl-d");
         rest(cx);
         let count = |cx: &mut VisualTestContext| {
@@ -282,5 +286,87 @@ mod tests {
         cx.simulate_keystrokes("delete");
         rest(cx);
         assert_eq!(count(cx), more - 1);
+    }
+
+    #[gpui_kit::test]
+    fn several_things_are_worked_on_at_once(cx: &mut TestAppContext) {
+        use viewport::Mode;
+        start(cx);
+        let folder = Folder::new("studio-many");
+        let path = folder.zdb();
+        let (page, cx) = cx.add_window_view(|window, cx| page::MapPage::new(path, window, cx));
+        cx.simulate_resize(size(px(1000.), px(700.)));
+        let rest = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        };
+        rest(cx);
+        let map = cx.update(|_, cx| maps::list(cx)[0].clone());
+        let view = page.read_with(cx, |p, _| p.view().expect("the map is open"));
+        let places = |cx: &mut VisualTestContext| {
+            map.read_with(cx, |m, _| -> Vec<[f32; 3]> {
+                let all = m.session.package.instances().unwrap();
+                all[1..].iter().map(|i| position_of(&i.matrix)).collect()
+            })
+        };
+        let before = places(cx);
+        view.update(cx, |v, cx| {
+            let [w, h] = v.size().map(|s| s as f32);
+            v.select_in([0., 0.], [w, h], cx);
+            // The points stay.
+            v.selected
+                .retain(|p| matches!(p, things::Pick::Placed { .. }));
+            v.move_by([0., 7., 0.], cx);
+        });
+        rest(cx);
+        let after = places(cx);
+        assert!(before.len() > 3 && after.iter().zip(&before).all(|(a, b)| a[1] == b[1] + 7.));
+        view.update(cx, |v, cx| {
+            v.drop_down(cx);
+            v.duplicate(cx);
+        });
+        rest(cx);
+        assert_eq!(places(cx).len(), before.len() * 2);
+        assert_eq!(view.read_with(cx, |v, _| v.selected.len()), before.len());
+        view.update(cx, |v, cx| v.delete(cx));
+        rest(cx);
+        assert_eq!(places(cx), before);
+
+        // A stroke of the brush is one step, and is taken away again by the same.
+        view.update(cx, |v, cx| {
+            v.set_mode(Mode::Brush("tree".into()), cx);
+            v.start_stroke("tree", cx);
+            v.paint("tree", [-50., 0., -50.], false, cx);
+            v.end_stroke("tree", cx);
+        });
+        rest(cx);
+        let painted = places(cx).len() - before.len();
+        assert!(painted > 3, "{painted}");
+        view.update(cx, |v, cx| {
+            v.start_stroke("tree", cx);
+            v.paint("tree", [-50., 0., -50.], true, cx);
+            v.end_stroke("tree", cx);
+        });
+        rest(cx);
+        assert_eq!(places(cx).len(), before.len());
+        // Every panel draws.
+        for side in [
+            page::Beside::Place,
+            page::Beside::Actions,
+            page::Beside::Mission,
+            page::Beside::History,
+        ] {
+            page.update(cx, |p, cx| {
+                p.beside = side;
+                p.action = Some(0);
+                p.unfolded = Some("actor 0".into());
+                cx.notify();
+            });
+            rest(cx);
+        }
+        map.update(cx, |m, cx| m.go_to_step(0, cx)).unwrap();
+        rest(cx);
+        assert!(!page.read_with(cx, |p, cx| p.is_dirty(cx)));
     }
 }

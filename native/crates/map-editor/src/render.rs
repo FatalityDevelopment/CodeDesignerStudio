@@ -2,11 +2,16 @@
 //! blending, lines, and an outline round what is selected. Every pixel also knows what it shows and how far that is,
 //! so finding what is under the mouse, and where, is a look-up.
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 use crate::{
-    matrix::{Matrix, Vec3, apply, position_of, scale_of},
-    scene::{Item, Layer, Part, Picture, Scene, Target, cross, dot, length, sub, threads},
+    matrix::{Matrix, Vec3, apply, position_of},
+    scene::{
+        Layer, Mesh, Part, Picture, Scene, Target, cross, dot, largest_scale, length, sub, threads,
+    },
 };
 
 const NEAR: f32 = 0.2;
@@ -25,7 +30,34 @@ pub struct Camera {
     pub fov: f32,
 }
 
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            eye: [0.; 3],
+            yaw: 0.,
+            pitch: 0.,
+            fov: 60.,
+        }
+    }
+}
+
 impl Camera {
+    /// Looks straight down on a box from so far that it is seen as on a plan: north up, all of it.
+    pub fn plan(min: Vec3, max: Vec3) -> Self {
+        let half = (max[0] - min[0]).max(max[2] - min[2]) / 2.;
+        let fov = 1f32;
+        Self {
+            eye: [
+                (min[0] + max[0]) / 2.,
+                max[1] + half / (fov / 2.).to_radians().tan(),
+                (min[2] + max[2]) / 2.,
+            ],
+            yaw: 0.,
+            pitch: -90.,
+            fov,
+        }
+    }
+
     /// Looks at a box from above one of its corners.
     pub fn framing(min: Vec3, max: Vec3) -> Self {
         let mut c = Self {
@@ -170,18 +202,66 @@ pub struct Line {
     pub on_top: bool,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Shading {
+    #[default]
+    Textured,
+    /// Without pictures.
+    Solid,
+    /// Only the edges of the triangles.
+    Wire,
+    /// Everything can be seen through.
+    Xray,
+}
+
+impl Shading {
+    pub const ALL: [(Shading, &'static str); 4] = [
+        (Shading::Textured, "Textured"),
+        (Shading::Solid, "Solid"),
+        (Shading::Wire, "Wireframe"),
+        (Shading::Xray, "X-ray"),
+    ];
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Light {
+    /// The light in the model's own colours, as the game has it.
+    #[default]
+    Baked,
+    /// From the camera, whatever the model's colours are.
+    Studio,
+    /// Everything as bright as its picture.
+    Unlit,
+}
+
+impl Light {
+    pub const ALL: [(Light, &'static str); 3] = [
+        (Light::Baked, "Baked"),
+        (Light::Studio, "Studio"),
+        (Light::Unlit, "Unlit"),
+    ];
+}
+
 /// How to draw a scene.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct View {
     pub camera: Camera,
     pub size: [usize; 2],
     pub background: [u8; 3],
     pub hidden: Vec<Layer>,
-    pub selected: Option<Target>,
+    /// Items that are not drawn, by their places.
+    pub unseen: HashSet<usize>,
+    pub shading: Shading,
+    pub light: Light,
+    /// The edges of the triangles over what is drawn.
+    pub edges: bool,
+    pub selected: Vec<Target>,
     pub outline: [u8; 3],
     /// Where things stand instead, while they are dragged.
     pub moved: HashMap<usize, Matrix>,
     pub lines: Vec<Line>,
+    /// What is about to be placed: seen through, and not in the way of what is under it.
+    pub extra: Vec<(Arc<Mesh>, Matrix)>,
 }
 
 pub struct Frame {
@@ -261,10 +341,14 @@ pub fn draw(scene: &Scene, view: &View) -> Frame {
     let [width, height] = size;
     let bands = height.div_ceil(BAND);
 
+    let ghost = View {
+        shading: Shading::Xray,
+        ..view.clone()
+    };
     // The parts that may be seen, shared out by how many triangles they have.
-    let mut parts: Vec<(usize, &Item, &Part, Matrix)> = Vec::new();
+    let mut parts: Vec<(u32, &Part, Matrix)> = Vec::new();
     for (i, item) in scene.items.iter().enumerate() {
-        if view.hidden.contains(&item.layer) {
+        if view.hidden.contains(&item.layer) || view.unseen.contains(&i) {
             continue;
         }
         let matrix = *view.moved.get(&i).unwrap_or(&item.matrix);
@@ -275,8 +359,19 @@ pub fn draw(scene: &Scene, view: &View) -> Frame {
                 .iter()
                 .filter(|p| !(p.sky && view.hidden.contains(&Layer::Sky)))
                 .filter(|p| eye.sees(apply(&matrix, p.center), p.radius * scale))
-                .map(|p| (i, item, p, matrix)),
+                .map(|p| (i as u32 + 1, p, matrix)),
         );
+    }
+    let wires = view.edges || view.shading == Shading::Wire;
+    let edges: Vec<(&Part, Matrix)> = match wires {
+        true => parts.iter().map(|(_, p, m)| (*p, *m)).collect(),
+        false => Vec::new(),
+    };
+    if view.shading == Shading::Wire {
+        parts.clear();
+    }
+    for (mesh, matrix) in &view.extra {
+        parts.extend(mesh.parts.iter().map(|p| (NOTHING, p, *matrix)));
     }
     let next = Mutex::new(parts.chunks(8));
     let done = Mutex::new(Vec::new());
@@ -291,8 +386,9 @@ pub fn draw(scene: &Scene, view: &View) -> Frame {
                     let Some(some) = next.lock().unwrap().next() else {
                         break;
                     };
-                    for (i, _, part, matrix) in some {
-                        add_part(&mut bin, &eye, size, part, matrix, *i as u32 + 1);
+                    for (id, part, matrix) in some {
+                        let view = if *id == NOTHING { &ghost } else { view };
+                        add_part(&mut bin, &eye, view, part, matrix, *id);
                     }
                 }
                 done.lock().unwrap().push(bin);
@@ -347,8 +443,23 @@ pub fn draw(scene: &Scene, view: &View) -> Frame {
         ids,
         depth,
     };
-    if let Some(i) = view.selected.as_ref().and_then(|t| scene.item(t)) {
-        outline(&mut frame, i as u32 + 1, view.outline);
+    for (part, matrix) in edges {
+        draw_edges(
+            &mut frame,
+            &eye,
+            part,
+            &matrix,
+            view.shading == Shading::Wire,
+        );
+    }
+    let on: HashSet<u32> = view
+        .selected
+        .iter()
+        .filter_map(|t| scene.item(t))
+        .map(|i| i as u32 + 1)
+        .collect();
+    if !on.is_empty() {
+        outline(&mut frame, &on, view.outline);
     }
     for line in &view.lines {
         draw_line(&mut frame, &eye, line);
@@ -356,21 +467,16 @@ pub fn draw(scene: &Scene, view: &View) -> Frame {
     frame
 }
 
-fn largest_scale(m: &Matrix) -> f32 {
-    [0, 4, 8]
-        .map(|k| length([m[k], m[k + 1], m[k + 2]]))
-        .into_iter()
-        .fold(scale_of(m), f32::max)
-}
-
 fn add_part<'a>(
     bin: &mut Bin<'a>,
     eye: &Eye,
-    size: [usize; 2],
+    view: &View,
     part: &'a Part,
     matrix: &Matrix,
     id: u32,
 ) {
+    let size = view.size.map(|s| s.max(1));
+    let studio = view.light == Light::Studio && !part.sky;
     // Straight to the camera's space.
     let columns = [0, 4, 8].map(|k| {
         let column = [matrix[k], matrix[k + 1], matrix[k + 2]];
@@ -394,7 +500,24 @@ fn add_part<'a>(
         })
         .collect();
     for t in &part.triangles {
-        let c = t.corners.map(|i| corners[i as usize]);
+        let mut c = t.corners.map(|i| corners[i as usize]);
+        if studio || view.light == Light::Unlit {
+            let bright = if studio {
+                let n = cross(sub(c[1].at, c[0].at), sub(c[2].at, c[0].at));
+                let to = dot(n, c[0].at).abs() / (length(n) * length(c[0].at)).max(1e-12);
+                0.4 + 0.6 * to
+            } else {
+                1.
+            };
+            for c in &mut c {
+                c.of[2..5].fill(bright);
+            }
+        }
+        if view.shading == Shading::Xray {
+            for c in &mut c {
+                c.of[5] *= 0.35;
+            }
+        }
         if t.front_only {
             let n = cross(sub(c[1].at, c[0].at), sub(c[2].at, c[0].at));
             // The camera's space has forward for its third axis, which mirrors it.
@@ -404,7 +527,15 @@ fn add_part<'a>(
         }
         let (near, count) = clip(c);
         for i in 1..count.saturating_sub(1) {
-            add_shape(bin, eye, size, part, [near[0], near[i], near[i + 1]], id);
+            add_shape(
+                bin,
+                eye,
+                size,
+                view.shading,
+                part,
+                [near[0], near[i], near[i + 1]],
+                id,
+            );
         }
     }
 }
@@ -435,6 +566,7 @@ fn add_shape<'a>(
     bin: &mut Bin<'a>,
     eye: &Eye,
     size: [usize; 2],
+    shading: Shading,
     part: &'a Part,
     c: [Corner; 3],
     id: u32,
@@ -468,7 +600,10 @@ fn add_shape<'a>(
     for k in 0..6 {
         planes[k + 1] = plane(std::array::from_fn(|i| c[i].of[k] as f64 * near[i]));
     }
-    let picture = part.picture.as_deref();
+    let picture = part
+        .picture
+        .as_deref()
+        .filter(|_| shading != Shading::Solid);
     let detail = picture.map_or(0., |pic| {
         let l = &pic.levels[0];
         let uv = |i: usize| {
@@ -489,10 +624,14 @@ fn add_shape<'a>(
         planes,
         picture,
         detail,
-        alpha_test: part.alpha_test,
+        alpha_test: match shading {
+            Shading::Textured => part.alpha_test,
+            Shading::Xray => part.alpha_test * 0.35,
+            _ => 0.,
+        },
         id,
     };
-    if part.blend {
+    if (part.blend && shading != Shading::Solid) || shading == Shading::Xray {
         let far = c.iter().map(|c| c.at[2]).sum::<f32>() / 3.;
         bin.blended.push((far, shape));
         return;
@@ -615,20 +754,46 @@ fn sample(p: &Picture, u: f32, v: f32, pixels: f32) -> [f32; 4] {
     })
 }
 
-/// Two pixels of `color` round what shows `id`.
-fn outline(f: &mut Frame, id: u32, [r, g, b]: [u8; 3]) {
+/// The edges of a part's triangles, each once.
+fn draw_edges(f: &mut Frame, eye: &Eye, part: &Part, matrix: &Matrix, on_top: bool) {
+    let at: Vec<Vec3> = part
+        .vertices
+        .iter()
+        .map(|v| apply(matrix, v.position))
+        .collect();
+    let mut done = HashSet::new();
+    for t in &part.triangles {
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (a, b) = (t.corners[a], t.corners[b]);
+            if done.insert((a.min(b), a.max(b))) {
+                let line = Line {
+                    from: at[a as usize],
+                    to: at[b as usize],
+                    color: [0x9A, 0xB4, 0xCE],
+                    width: 1.,
+                    on_top,
+                };
+                draw_line(f, eye, &line);
+            }
+        }
+    }
+}
+
+/// Two pixels of `color` round what shows one of `ids`.
+fn outline(f: &mut Frame, ids: &HashSet<u32>, [r, g, b]: [u8; 3]) {
     let [w, h] = f.size;
+    let on: Vec<bool> = f
+        .ids
+        .iter()
+        .map(|i| *i != NOTHING && ids.contains(i))
+        .collect();
     let is = |x: isize, y: isize| {
-        x >= 0
-            && y >= 0
-            && (x as usize) < w
-            && (y as usize) < h
-            && f.ids[y as usize * w + x as usize] == id
+        x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h && on[y as usize * w + x as usize]
     };
-    let Some(first) = f.ids.iter().position(|i| *i == id) else {
+    let Some(first) = on.iter().position(|i| *i) else {
         return;
     };
-    let last = f.ids.iter().rposition(|i| *i == id).unwrap_or(first);
+    let last = on.iter().rposition(|i| *i).unwrap_or(first);
     for y in (first / w).saturating_sub(2)..(last / w + 3).min(h) {
         for x in 0..w {
             let (sx, sy) = (x as isize, y as isize);
@@ -710,8 +875,6 @@ fn draw_line(f: &mut Frame, eye: &Eye, line: &Line) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::{fixture::Folder, matrix::compose, zipper::package::Package};
 
@@ -725,11 +888,9 @@ mod tests {
             camera,
             size: [320, 200],
             background: [10, 20, 30],
-            hidden: vec![],
-            selected: None,
             outline: [255, 128, 0],
-            moved: HashMap::new(),
-            lines: vec![],
+            hidden: vec![Layer::Collision],
+            ..View::default()
         }
     }
 
@@ -768,10 +929,10 @@ mod tests {
         v.moved.insert(1, compose([500., 0., 500.], 0., 1.));
         assert_ne!(draw(&s, &v).item_at(160., 100.), Some(1));
         v.moved.clear();
-        v.hidden = vec![Layer::Props];
+        v.hidden.push(Layer::Props);
         assert_ne!(draw(&s, &v).item_at(160., 100.), Some(1));
-        v.hidden.clear();
-        v.selected = Some(Target::Instance(1));
+        v.hidden.pop();
+        v.selected = vec![Target::Instance(1)];
         let f = draw(&s, &v);
         let orange = f
             .bgra
@@ -779,6 +940,44 @@ mod tests {
             .filter(|p| *p == [0, 128, 255, 255])
             .count();
         assert!(orange > 50, "{orange}");
+    }
+
+    #[test]
+    fn draws_with_other_shading_and_light() {
+        let s = scene("shading");
+        let mut v = view(at_crate());
+        let at = |v: &View| {
+            let f = draw(&s, v);
+            let i = (100 * 320 + 160) * 4;
+            (
+                [f.bgra[i], f.bgra[i + 1], f.bgra[i + 2]],
+                f.item_at(160., 100.),
+            )
+        };
+        let (textured, id) = at(&v);
+        v.light = Light::Unlit;
+        v.shading = Shading::Solid;
+        assert_eq!(at(&v), ([255; 3], id));
+        v.light = Light::Studio;
+        assert!(at(&v).0[0] > 240);
+        v.shading = Shading::Wire;
+        assert_eq!(at(&v).1, None);
+        v.shading = Shading::Xray;
+        v.light = Light::Baked;
+        assert_ne!(at(&v).0, textured);
+        v.unseen = HashSet::from([1]);
+        assert_ne!(at(&v).1, Some(1));
+    }
+
+    #[test]
+    fn a_plan_has_north_up() {
+        let c = Camera::plan([-100., 0., -50.], [100., 30., 150.]);
+        let at = |p| {
+            c.project(p, [200, 200])
+                .map(|[x, y, _]| [x.round(), y.round()])
+        };
+        assert_eq!(at([-100., 30., -50.]), Some([0., 0.]));
+        assert_eq!(at([100., 0., 50.]).unwrap()[1], 100.);
     }
 
     #[test]

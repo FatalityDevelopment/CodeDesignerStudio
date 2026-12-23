@@ -155,6 +155,11 @@ The same split as `web/src`:
   Its MCP server, map-editor, is listed on MCP Servers and in every chat while the pack is enabled: Claude opens a
   map, reads what it places, edits it, looks at it from anywhere (assets_view) and saves it, on the same map and with
   the same undo as the page. What it has yet to take over is in `docs/map-editor-plan.md`.
+  Shift and drag (or Shift+click) works on several things at once: moved, turned, scaled, lined up, stood on the
+  ground, hidden, copied to another map or kept as a prefab. Drags keep to a grid, the ground or corners as the Snap
+  menu says. A model is placed with a click (P) or painted with a brush (B). The panels on the right have what is
+  selected, the map's actions, its mission (objectives, actors, weapons, texts) and every edit made; the View menu
+  has the layers, what is solid among them, shading, light, bookmarks and walking. M measures, N is the minimap.
 - Controller (Run > Controller, or the Emulator view's controller button): the pack's controller picture, live.
   Click to press a button (Shift-click holds it), drag the sticks, and the keys bound in Console Setup work while it
   has the focus; what is sent lights up, and what the game reads is outlined once its pad word is known. The Joker

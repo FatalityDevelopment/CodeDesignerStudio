@@ -1,11 +1,14 @@
 //! The Map Editor without its user interface: Zipper Interactive's file formats (SOCOM II's packages), edits on them
 //! with undo, saving, and a renderer. Nothing here knows GPUI, so it builds and tests quickly.
 
+pub mod actions;
+pub mod arrange;
 pub mod bytes;
 pub mod gizmo;
 pub mod matrix;
 pub mod ops;
 pub mod prefabs;
+pub mod radar;
 pub mod render;
 pub mod safe_file;
 pub mod scene;
