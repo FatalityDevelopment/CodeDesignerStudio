@@ -46,8 +46,8 @@ The same split as `web/src`:
   breakpoints (add, enable, remove, stop only at the nth hit, a condition where the emulator takes one, or log instead
   of stopping), kept per game and set again when it next runs; the emulator's output in the Emulator channel. The Emulator view shows the
   loaded game (its box cover, title and region from the pack's game list, serial, hash), the memory regions as
-  buttons (code opens in Disassembly, data in Memory), the CPUs with where each is paused, and the devices, both folded
-  until opened. Its run controls show while the debug toolbar is hidden. Registers show short (the whole value in a hover
+  buttons (code opens in Disassembly, data in Memory), the CPUs with where each is paused, and the devices, both open
+  at first (the panes below start closed). Its run controls show while the debug toolbar is hidden. Registers show short (the whole value in a hover
   hint) with what the last step changed in orange; CPUs, groups and panes stay folded or open as they were left.
 - Covers: your artwork folders first (`console.artworkFolders`), then PX86's game database, then the pack's cover
   source (the ps2-covers repository), fetched off the UI thread over Windows' own TLS and kept in the web build's
@@ -116,7 +116,15 @@ The same split as `web/src`:
   calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,
   Always Allow, Deny), with cards for Claude's questions and plans; a turn ends with its time, tokens and cost.
   Model, effort and permission mode pickers; messages sent while Claude works wait in a queue; Stop interrupts.
-  Chats are saved where the web build saves them and continue with --resume (Show Chats..., New Chat).
+  Chats are saved where the web build saves them and continue with --resume (Show Chats..., New Chat), in the folder
+  they began in with the open one beside it (--add-dir). A chat is saved as Claude works, so one cut off (Studio
+  closed or crashed) offers Continue; when Claude Code no longer has the conversation, or another account is chosen,
+  Claude is given the saved chat as text. A chat left while Claude works goes on in the background and says when it is
+  done or needs an answer. Continue a Claude Code Session... opens one begun in a terminal.
+  Code is coloured as the Disassembly colours it, in replies (fences cds, mips, arm, x86, listing, hexdump, codes,
+  registers), tool results, approvals and diffs. A code block has Copy, and for the game's code Disassembly, Open as
+  Script, Apply and Stop; addresses in replies open the Disassembly, file links the editor. What Studio's tools did
+  shows as cards (chat.view.cards): listings, memory, cheats and labels.
   Every chat gets Code Designer's own MCP server, studio, built into this executable (`--mcp-studio`, which
   Claude Code starts; it reaches the app over loopback with a per-run token): ui_state, ui_screenshot (the window
   as a picture), ui_click (with Shift, Ctrl or Alt) / ui_type / ui_key / ui_scroll at the screenshot's positions, ui_commands and
@@ -139,8 +147,26 @@ The same split as `web/src`:
   sends the last one again; / suggests Claude Code's skills and /compact, @ suggests labels, cheats and files
   (Enter puts in the first); Up in an empty input brings back the last message; Ctrl+F finds in the chat; Compact
   frees the context; addresses in tool results open Disassembly; a turn that ends while Studio is in the background
-  flashes its taskbar button. Ask Claude is in the Disassembly's and Memory's context menus, the Cheat Manager and
-  Terminal: Ask Claude About Terminal Output.
+  flashes its taskbar button. Ask Claude is in the Cheat Manager, in Terminal (Ask Claude About Terminal Output) and in
+  the Disassembly's and Memory's context menus: explain the function or the instruction, what the bytes are or how
+  they are laid out, or a question you type, sent with the code or the selected bytes as they are now (`console/ask.rs`).
+- Edit on a message asks it differently in a branch: a chat of its own with what came before, going on in a copy of
+  Claude Code's conversation (`--fork-session`, from the message before it; `resume::branch_point`), or told what was
+  said when there is none. The first chat stays, and files and the game are not put back.
+- An approval offers Always in This Project too: a command exactly as it was, a site, a tool, or edits of files inside
+  the folder (not its `.git`, `.claude`, `.mcp.json` or `CLAUDE.md`). It is kept with the user's state, never in the
+  folder, which could else allow itself things (`chat/allowed.rs`). Chat > Always Allowed in This Project... takes
+  them back.
+- Cards for the game: a **patch** shows what a write to memory changed, before and after, as instructions where it is
+  code, with Undo and Apply Again; it asks first when something else wrote there since (`console/patches.rs`;
+  Studio's `memory_patch`, and Ps2Emulator's `write_memory` read around). A **call graph** opens and folds, reads
+  deeper when asked and lists callers (`chat/graph_card.rs`). A **struct** (`struct_show`, `tool_struct_find`) shows
+  its fields' values as the game runs, read only while it is on screen (`console/live_struct.rs`).
+- When the game stops at a breakpoint, watchpoint or exception, a card over the chat's input shows why, the code
+  there, the registers that code uses (changed ones marked) and who called it, with Ask Claude Why, Ask… (your own
+  question), Continue and the steps. It follows steps, goes when the game runs, folds and closes, and
+  `chat.view.stops` turns it off (`chat/stop_card.rs`, read by `console/stopped.rs`). Run > Ask Claude Why the Game
+  Stopped asks the same after any pause.
 - Accounts (the account button, or the chat's title bar): Claude Code's install and each account's sign-in, Sign In
   (Claude Code's sign-in in its own window) and Sign Out, added Claude accounts (each in a configuration folder of
   its own), which one the chat uses (chat.claude.account), and an Anthropic API key, shown masked.
@@ -188,9 +214,9 @@ The same split as `web/src`:
   `console.screenshotFolder`, else `Pictures\Code Designer Studio`.
 - Recent games (Run > Start Recent Game…) and folders (File > Open Recent…), newest first; the Welcome page shows them
   with the games' covers. A game starts the way it did last; one whose file is gone is shown as missing.
-- Game sound (`media.audio`; the DS emulator streams it): played through Windows' default output (`waveOut`) while the
+- Game sound (`media.audio`; the DS and PS2 emulators stream it): played through Windows' default output (`waveOut`) while the
   game runs, with Mute and the volume in the Game view's bar. Muted until you unmute it, which is remembered.
-- Code Coverage (View > Emulator; needs `trace.execution`, which the DS and Xbox emulators have): Record lists every
+- Code Coverage (View > Emulator; needs `trace.execution`, which the DS, Xbox and PS2 emulators have): Record lists every
   function that ran, by your labels, or a range where there is none, with how often; Mark a moment and New Since Mark is
   what had not run before it ("what runs when I press jump"). Sorts by any column; a click opens Disassembly; Copy gives
   tab-separated text. `console.markCoverage` can be given a key, for marking while playing.

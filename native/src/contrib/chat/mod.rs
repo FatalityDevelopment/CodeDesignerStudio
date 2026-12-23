@@ -4,17 +4,25 @@
 //! get their own cards), and the input picks the model, effort and what Claude may do without asking.
 
 mod accounts;
+mod allowed;
+mod cards;
 mod claude_info;
 pub mod code;
 mod code_actions;
 mod customizations;
 mod display;
 mod edits;
+mod graph_card;
 mod images;
+mod links;
 mod look;
 mod manager;
 mod mcp;
+mod patch_card;
+mod resume;
 mod session;
+mod stop_card;
+mod struct_card;
 pub mod studio;
 mod suggest;
 mod tab;
@@ -30,9 +38,10 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, ClipboardEntry, Context, Entity, ExternalPaths,
-    FocusHandle, Focusable, Global, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent,
-    ObjectFit, ParentElement, PathPromptOptions, Render, Rgba, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, WeakEntity, Window,
+    FocusHandle, Focusable, Global, ImageFormat, InteractiveElement, InteractiveText, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement, PathPromptOptions, Render, Rgba, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription,
+    WeakEntity, Window,
     component::{
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
@@ -60,7 +69,8 @@ use crate::{
         quick_input::{self, QuickPickItem},
     },
 };
-use display::{describe_tool, edit_diff, permission_question};
+use code::As;
+use display::{Diff, DiffKind, describe_tool, edit_diff, permission_question};
 use look::colour;
 use session::{ChatSession, Decision, Options};
 use transcript::{Answer, ChatItem, ToolStatus};
@@ -72,6 +82,22 @@ struct Chat {
     session: Entity<ChatSession>,
     view: Option<Entity<ChatView>>,
     tabs: Vec<WeakEntity<ChatView>>,
+    /// Chats left while Claude worked in them: it goes on, and says when it is done or needs an answer.
+    background: Vec<Background>,
+}
+
+struct Background {
+    session: Entity<ChatSession>,
+    /// What was last said of it.
+    told: Told,
+    _watch: Subscription,
+}
+
+#[derive(Clone, PartialEq)]
+enum Told {
+    Nothing,
+    Asks(String),
+    Done,
 }
 
 impl Global for Chat {}
@@ -89,14 +115,95 @@ fn session(cx: &mut App) -> Entity<ChatSession> {
         session: session.clone(),
         view: None,
         tabs: Vec::new(),
+        background: Vec::new(),
     });
+    // Closed while Claude worked: what it had done so far is kept, and the chat can be continued.
+    cx.on_app_quit(|cx| {
+        for s in all_sessions(cx) {
+            s.update(cx, |s, _| s.save());
+        }
+        async {}
+    })
+    .detach();
     session
 }
 
-/// Whether Claude is working in the open chat (Discord's presence says so).
-pub fn is_busy(cx: &App) -> bool {
+/// The open chat and those working in the background.
+fn all_sessions(cx: &App) -> Vec<Entity<ChatSession>> {
     cx.try_global::<Chat>()
-        .is_some_and(|c| c.session.read(cx).busy)
+        .map(|c| {
+            std::iter::once(&c.session)
+                .chain(c.background.iter().map(|b| &b.session))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether Claude is working in a chat (the open one, or one left while it worked).
+fn is_working(id: &str, cx: &App) -> bool {
+    all_sessions(cx).iter().any(|s| {
+        let s = s.read(cx);
+        s.busy && s.id == id
+    })
+}
+
+/// Whether Claude is working in a chat (Discord's presence says so).
+pub fn is_busy(cx: &App) -> bool {
+    all_sessions(cx).iter().any(|s| s.read(cx).busy)
+}
+
+/// Leaves a chat to work in the background.
+fn leave_working(session: Entity<ChatSession>, cx: &mut App) {
+    let watch = cx.subscribe(&session, |session, _: &session::Changed, cx| {
+        let (now, title, id) = {
+            let s = session.read(cx);
+            let asks = s.transcript.items.iter().rev().find_map(|i| match i {
+                ChatItem::Permission {
+                    id,
+                    status: Answer::Pending,
+                    ..
+                } => Some(Told::Asks(id.clone())),
+                _ => None,
+            });
+            let now = if s.busy {
+                asks.unwrap_or(Told::Nothing)
+            } else {
+                Told::Done
+            };
+            (now, s.title.clone(), s.id.clone())
+        };
+        let Some(b) = cx
+            .global_mut::<Chat>()
+            .background
+            .iter_mut()
+            .find(|b| b.session == session)
+        else {
+            return;
+        };
+        if b.told == now {
+            return;
+        }
+        b.told = now.clone();
+        let text = match now {
+            Told::Nothing => return,
+            Told::Asks(_) => format!("Claude needs your answer in \"{title}\"."),
+            Told::Done => {
+                // Its process is not needed until the chat goes on; what it changed can still be undone.
+                session.update(cx, |s, _| s.stop());
+                format!("Claude finished in \"{title}\".")
+            }
+        };
+        crate::platform::notifications::with_action(cx, text, "Open Chat", move |window, cx| {
+            open(id.clone(), cx);
+            show(window, cx);
+        });
+    });
+    cx.global_mut::<Chat>().background.push(Background {
+        session,
+        told: Told::Nothing,
+        _watch: watch,
+    });
 }
 
 /// A chat tab's view, so it follows the chat opened (the side bar's is `Chat::view`).
@@ -107,14 +214,35 @@ fn add_view(view: &Entity<ChatView>, cx: &mut App) {
     tabs.push(view.downgrade());
 }
 
+/// Opens a saved chat (or a new one, for a new id). Claude goes on working in the one left.
 fn open(id: String, cx: &mut App) {
-    let current = session(cx);
+    if session(cx).read(cx).id == id {
+        return;
+    }
+    let left = cx
+        .global::<Chat>()
+        .background
+        .iter()
+        .position(|b| b.session.read(cx).id == id);
+    let session = match left {
+        Some(i) => cx.global_mut::<Chat>().background.remove(i).session,
+        None => cx.new(|_| ChatSession::load(&id)),
+    };
+    open_session(session, cx);
+}
+
+fn open_session(session: Entity<ChatSession>, cx: &mut App) {
+    let current = self::session(cx);
     current.update(cx, |s, _| {
+        if !s.busy {
+            s.stop();
+        }
         s.save();
-        s.stop();
     });
-    storage::set("chat.active", id.as_str());
-    let session = cx.new(|_| ChatSession::load(&id));
+    if current.read(cx).busy {
+        leave_working(current, cx);
+    }
+    storage::set("chat.active", session.read(cx).id.as_str());
     let views: Vec<Entity<ChatView>> = {
         let c = cx.global::<Chat>();
         c.view
@@ -151,6 +279,45 @@ fn chat_in_side_bar(cx: &App) -> bool {
     .unwrap_or(false)
 }
 
+fn allowed_project(cx: &mut App) -> Option<PathBuf> {
+    session(cx)
+        .read(cx)
+        .project()
+        .or_else(|| crate::contrib::files::folder(cx))
+}
+
+/// What Claude may always do in the open project; picking one takes it away.
+fn manage_allowed(window: &mut Window, cx: &mut App) {
+    use crate::{
+        platform::commands::RunCommand,
+        workbench::quick_input::{self, QuickPickItem},
+    };
+    let Some(project) = allowed_project(cx) else {
+        return crate::platform::notifications::info(cx, "Open a folder first.");
+    };
+    let list = allowed::list(&project);
+    if list.is_empty() {
+        return crate::platform::notifications::info(
+            cx,
+            "Nothing is always allowed in this project. Choose Always in This Project when Claude asks.",
+        );
+    }
+    let items = list
+        .into_iter()
+        .map(|key| {
+            // Claude shapes these: one line, not a wall of text.
+            let title = allowed::title(&key).replace('\n', " ");
+            QuickPickItem {
+                label: title.into(),
+                keys: None,
+                keywords: Vec::new(),
+                run: RunCommand::with_arg("workbench.action.chat.askAgain", key),
+            }
+        })
+        .collect();
+    quick_input::show("Pick one for Claude to ask about again", items, window, cx);
+}
+
 /// Whether one of the chat's extras is on: its own setting, unless Classic view turns them all off.
 fn view_on(cx: &App, key: &str) -> bool {
     !configuration::get_bool(cx, "chat.view.classic") && configuration::get_bool(cx, key)
@@ -158,9 +325,10 @@ fn view_on(cx: &App, key: &str) -> bool {
 
 /// Renames a saved chat (the open one too).
 fn rename(id: &str, name: &str, cx: &mut App) {
-    let current = session(cx);
-    if current.read(cx).id == id {
-        current.update(cx, |s, cx| {
+    session(cx);
+    let here = all_sessions(cx).into_iter().find(|s| s.read(cx).id == id);
+    if let Some(here) = here {
+        here.update(cx, |s, cx| {
             s.title = name.to_owned();
             s.save();
             cx.notify();
@@ -180,8 +348,30 @@ fn rename(id: &str, name: &str, cx: &mut App) {
 
 /// Deletes a saved chat; the open one is replaced by a new chat.
 fn delete(id: &str, cx: &mut App) {
+    let is_open = session(cx).read(cx).id == id;
+    for s in all_sessions(cx) {
+        if s.read(cx).id == id {
+            // Before anything saves it again.
+            s.update(cx, |s, cx| {
+                s.mark_deleted();
+                s.stop();
+                s.busy = false;
+                cx.notify();
+            });
+        }
+    }
+    let ids: Vec<bool> = cx
+        .global::<Chat>()
+        .background
+        .iter()
+        .map(|b| b.session.read(cx).id != id)
+        .collect();
+    let mut keep = ids.into_iter();
+    cx.global_mut::<Chat>()
+        .background
+        .retain(|_| keep.next().unwrap_or(true));
     ChatSession::delete_saved(id);
-    if session(cx).read(cx).id == id {
+    if is_open {
         open(session::new_id(), cx);
     }
 }
@@ -191,6 +381,7 @@ fn options(cx: &App) -> Options {
     let path = configuration::get_string(cx, "chat.claude.path");
     Options {
         cwd: crate::contrib::files::folder(cx),
+        add_dir: None,
         model: configuration::get_string(cx, "chat.claude.model").to_string(),
         effort: configuration::get_string(cx, "chat.claude.effort").to_string(),
         permission_mode: configuration::get_string(cx, "chat.claude.permissionMode").to_string(),
@@ -303,6 +494,8 @@ pub struct ChatView {
     find: Option<Entity<gpui_kit::component::input::InputState>>,
     /// The open folder's files, for @ (read when @ is typed, again after a while).
     files: Option<(Instant, Vec<String>)>,
+    /// The message being asked differently: what is sent next begins a branch of the chat before it.
+    editing: Option<String>,
     /// Busy at the last draw, to tell when a turn ends.
     was_busy: bool,
     _subscriptions: Vec<Subscription>,
@@ -346,6 +539,7 @@ impl ChatView {
             wide,
             find: None,
             files: None,
+            editing: None,
             was_busy: false,
             _subscriptions: vec![enter],
         };
@@ -362,6 +556,7 @@ impl ChatView {
         self.open.clear();
         self.choices.clear();
         self.agent = None;
+        self.editing = None;
         self.thinking.clear();
         self.tasks_closed = None;
         self.preview = None;
@@ -408,29 +603,28 @@ impl ChatView {
         });
     }
 
-    /// The last message the user sent.
-    fn last_sent(&self, cx: &App) -> Option<String> {
-        self.session
-            .read(cx)
-            .transcript
-            .items
-            .iter()
-            .rev()
-            .find_map(|i| match i {
-                ChatItem::User {
-                    text,
-                    queued: false,
-                    ..
-                } if !text.is_empty() => Some(text.clone()),
-                _ => None,
-            })
+    /// The last message the user sent, with its pictures.
+    fn last_sent(&self, cx: &App) -> Option<(String, Vec<String>)> {
+        let t = &self.session.read(cx).transcript;
+        t.items.iter().rev().find_map(|i| match i {
+            ChatItem::User {
+                id,
+                text,
+                queued: false,
+            } => {
+                let pictures = t.images.get(id).cloned().unwrap_or_default();
+                (!text.is_empty() || !pictures.is_empty()).then(|| (text.clone(), pictures))
+            }
+            _ => None,
+        })
     }
 
     /// Sends a message as if typed (Retry, Compact).
-    fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
+    fn send_text(&mut self, text: String, pictures: Vec<String>, cx: &mut Context<Self>) {
         let options = options(cx);
+        storage::set("chat.active", self.session.read(cx).id.as_str());
         self.session
-            .update(cx, |s, cx| s.send(text, Vec::new(), options, cx));
+            .update(cx, |s, cx| s.send(text, pictures, options, cx));
         self.agent = None;
         self.scroll.scroll_to_bottom();
     }
@@ -456,6 +650,19 @@ impl ChatView {
         let options = options(cx);
         let attachments = std::mem::take(&mut self.attachments);
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        if let Some(item) = self.editing.take() {
+            let config = accounts::config_dir(&options.auth);
+            if let Some(branch) = self.session.read(cx).branched(&item, &config) {
+                // This view changes to the branch, so once it is no longer being updated.
+                cx.defer(move |cx| {
+                    let branch = cx.new(|_| branch);
+                    open_session(branch.clone(), cx);
+                    branch.update(cx, |s, cx| s.send(text, attachments, options, cx));
+                });
+                self.scroll.scroll_to_bottom();
+                return;
+            }
+        }
         storage::set("chat.active", self.session.read(cx).id.as_str());
         self.session
             .update(cx, |s, cx| s.send(text, attachments, options, cx));
@@ -570,7 +777,8 @@ fn muted() -> Rgba {
     theme::description_foreground()
 }
 
-fn mono_block(text: String) -> gpui_kit::Div {
+/// The box code and other mono text is shown in.
+fn mono_box() -> gpui_kit::Div {
     div()
         .px(px(8.))
         .py(px(6.))
@@ -578,61 +786,125 @@ fn mono_block(text: String) -> gpui_kit::Div {
         .bg(theme::editor_bg())
         .font_family(theme::MONO_FONT)
         .text_size(px(12.))
-        .child(text)
 }
 
-/// A tool's result as mono text, its addresses links that open Disassembly there (the console's first CPU).
-fn result_block(text: String) -> gpui_kit::Div {
-    // Long results stay plain text: links are for the lines one reads.
-    if text.len() > 20_000 || suggest::addresses(&text).is_empty() && !text.contains('\n') {
-        return mono_block(text);
+fn mono_block(text: String) -> gpui_kit::Div {
+    mono_box().child(text)
+}
+
+/// Longer texts stay plain: colours and links are for what one reads.
+const MOST_COLOURED: usize = 60_000;
+
+/// Code or a tool's answer as mono text in its colours, its addresses links that open Disassembly there.
+fn code_block(id: String, text: &str, how: &As, cx: &App) -> gpui_kit::Div {
+    let text = text.trim_end();
+    if text.len() > MOST_COLOURED {
+        return mono_block(text.to_owned());
     }
-    let mut n = 0usize;
-    let lines = text.lines().map(|line| {
-        let found = suggest::addresses(line);
-        if found.is_empty() {
-            return div()
-                .min_h(px(16.))
-                .child(line.to_owned())
-                .into_any_element();
-        }
-        let mut row = div().flex().flex_wrap().min_h(px(16.));
-        let mut at = 0;
-        for (a, b) in found {
-            if a > at {
-                row = row.child(line[at..a].replace(' ', "\u{a0}"));
+    let shown = code::shown(text, how, cx);
+    let styled = StyledText::new(text.to_owned()).with_highlights(shown.runs.iter().cloned());
+    if shown.links.is_empty() {
+        return mono_box().child(styled);
+    }
+    let ranges = shown.links.iter().map(|l| l.0.clone()).collect();
+    mono_box().child(
+        InteractiveText::new(SharedString::from(id), styled)
+            .on_click(ranges, move |i, window, cx| {
+                links::show_code(shown.links[i].1, window, cx)
+            }),
+    )
+}
+
+/// How a call's result is coloured: a file read in its language, a script as one, the rest by its lines.
+fn result_as(name: &str, input: &Value) -> As {
+    if name == "Read" {
+        let path = input.get("file_path").and_then(Value::as_str);
+        return As::Numbered(code::language_of(path.unwrap_or_default()).to_owned());
+    }
+    match look::mcp_parts(name) {
+        Some(("studio", "code_to_cds" | "cheat_list_get")) => As::Lang("cds".into()),
+        _ => As::Output,
+    }
+}
+
+/// A call's result: its text in its colours.
+fn result_block(id: &str, name: &str, input: &Value, result: &str, cx: &App) -> gpui_kit::Div {
+    if result.is_empty() {
+        return mono_block("(no output)".into());
+    }
+    code_block(format!("out-{id}"), result, &result_as(name, input), cx)
+}
+
+/// A call's input, all of it: code as code, each other argument on its line.
+fn input_block(id: &str, name: &str, input: &Value, cx: &App) -> AnyElement {
+    let Some(map) = input.as_object().filter(|m| !m.is_empty()) else {
+        return mono_block(serde_json::to_string_pretty(input).unwrap_or_default())
+            .into_any_element();
+    };
+    let studio = look::mcp_parts(name).is_some_and(|(server, _)| server == "studio");
+    let mut rows = div().flex().flex_col().gap(px(4.));
+    let mut lines = div().flex().flex_col();
+    let mut any = false;
+    let mut blocks = Vec::new();
+    for (key, value) in map {
+        let block = match value {
+            Value::String(s) => {
+                let lang = match key.as_str() {
+                    "command" => Some("bash"),
+                    "source" | "code" | "codes" if studio => Some("cds"),
+                    _ if s.contains('\n') => Some("plaintext"),
+                    _ => None,
+                };
+                lang.map(|l| (s.clone(), l))
             }
-            let token = line[a..b].to_owned();
-            let address = crate::platform::ai_tools::parse_hex(&token).unwrap_or(0);
-            n += 1;
-            row = row.child(
-                div()
-                    .id(SharedString::from(format!("addr-{n}-{token}")))
-                    .cursor_pointer()
-                    .text_color(theme::text_link())
-                    .hover(|s| s.underline())
-                    .child(token)
-                    .on_click(move |_, window, cx| {
-                        if let Some(cpu) = crate::contrib::console::default_cpu(cx) {
-                            crate::contrib::console::show_disassembly(&cpu, address, window, cx);
-                        }
-                    }),
-            );
-            at = b;
+            Value::Array(_) | Value::Object(_) => Some((
+                serde_json::to_string_pretty(value).unwrap_or_default(),
+                "json",
+            )),
+            _ => None,
+        };
+        match block {
+            Some((text, lang)) => blocks.push((key.clone(), text, lang)),
+            None => {
+                any = true;
+                let (text, tint) = match value {
+                    Value::String(s) => (s.clone(), colour::string()),
+                    other => (other.to_string(), colour::address()),
+                };
+                lines = lines.child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(colour::argument())
+                                .child(key.clone()),
+                        )
+                        .child(div().min_w_0().text_color(tint).child(text)),
+                );
+            }
         }
-        if at < line.len() {
-            row = row.child(line[at..].replace(' ', "\u{a0}"));
-        }
-        row.into_any_element()
-    });
-    div()
-        .px(px(8.))
-        .py(px(6.))
-        .rounded(px(4.))
-        .bg(theme::editor_bg())
-        .font_family(theme::MONO_FONT)
-        .text_size(px(12.))
-        .children(lines.collect::<Vec<_>>())
+    }
+    let one = blocks.len() == 1 && map.len() == 1;
+    if any {
+        rows = rows.child(mono_box().child(lines));
+    }
+    for (key, text, lang) in blocks {
+        let block = code_block(format!("in-{id}-{key}"), &text, &As::Lang(lang.into()), cx);
+        rows = rows
+            .when(!one, |d| {
+                d.child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_family(theme::MONO_FONT)
+                        .text_color(colour::argument())
+                        .child(key),
+                )
+            })
+            .child(block);
+    }
+    rows.into_any_element()
 }
 
 fn button(
@@ -659,37 +931,171 @@ fn button(
         .child(label)
 }
 
-/// Markdown, its code blocks coloured as the editor colours code.
+/// Markdown, its code blocks coloured as the rest of Studio colours code, with what can be done with each at its
+/// corner; its addresses and files open here.
 fn markdown(id: impl Into<SharedString>, text: &str, cx: &App) -> AnyElement {
-    gpui_kit::base::text::TextView::markdown(gpui_kit::ElementId::Name(id.into()), text.to_owned())
-        .selectable(true)
-        .shared_code_block_highlighter(code::highlighter(cx))
-        .text_size(px(13.))
-        .into_any_element()
+    use gpui_kit::base::text::{TextView, TextViewStyle};
+    let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
+        .with_link(theme::text_link().into())
+        .with_code_block(
+            gpui_kit::StyleRefinement::default()
+                .pt(px(32.))
+                .pb(px(10.))
+                .px(px(12.))
+                .text_size(px(12.)),
+        );
+    TextView::markdown(
+        gpui_kit::ElementId::Name(id.into()),
+        links::with_addresses(text).into_owned(),
+    )
+    .selectable(true)
+    .style(style)
+    .shared_code_block_highlighter(code::highlighter(cx))
+    .code_block_actions(|block, _, _| {
+        fence_actions(&block.lang().unwrap_or_default(), &block.code())
+    })
+    .on_link_click(|url, _, window, cx| {
+        let folder = session(cx)
+            .read(cx)
+            .folder
+            .clone()
+            .or_else(|| crate::contrib::files::folder(cx));
+        links::open(url, folder, window, cx)
+    })
+    .text_size(px(13.))
+    .into_any_element()
 }
 
-fn diff_lines(lines: Vec<(bool, String)>) -> gpui_kit::Div {
+/// A small text button in a card's or a code block's corner.
+fn small_action(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    tip: &'static str,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(gpui_kit::ElementId::Name(id.into()))
+        .flex_none()
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(px(3.))
+        .cursor_pointer()
+        .text_color(muted())
+        .hover(|s| s.bg(theme::list_hover()).text_color(theme::foreground()))
+        .child(label)
+        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+        .on_click(move |_, window, cx| run(window, cx))
+}
+
+const APPLY_TIP: &str = "Apply to the running game every frame, until Stop";
+const SCRIPT_TIP: &str = "Open in a new editor";
+
+/// A code block's corner: its language, Copy, and for the game's code where it goes and what it can do.
+fn fence_actions(lang: &str, text: &str) -> impl IntoElement + use<> {
+    let offers = cards::offers(lang, text);
+    let (copy, open, apply) = (text.to_owned(), text.to_owned(), text.to_owned());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .font_family(theme::UI_FONT)
+        .text_size(px(11.))
+        .when(!lang.is_empty(), |d| {
+            d.child(div().pr(px(4.)).text_color(muted()).child(lang.to_owned()))
+        })
+        .when_some(offers.address, |d, address| {
+            d.child(small_action(
+                "disassembly",
+                "Disassembly",
+                "Show this address in the Disassembly",
+                move |window, cx| links::show_code(address, window, cx),
+            ))
+        })
+        .when(offers.script, |d| {
+            d.child(small_action(
+                "script",
+                "Open as Script",
+                SCRIPT_TIP,
+                move |window, cx| cards::open_text(open.clone(), window, cx),
+            ))
+            .child(small_action("apply", "Apply", APPLY_TIP, move |_, cx| {
+                cards::apply("Chat", Some(&apply), "Chat", None, cx)
+            }))
+            .child(small_action(
+                "stop",
+                "Stop",
+                "Stop applying the code last applied from a reply",
+                |_, cx| cards::stop("Chat", cx),
+            ))
+        })
+        .child(small_action(
+            "copy",
+            "Copy",
+            "Copy the code",
+            move |_, cx| cards::copy(&copy, cx),
+        ))
+}
+
+/// An edit's changed lines, in the file's language over what was removed and added.
+fn diff_lines(lines: Diff, lang: &str, cx: &App) -> gpui_kit::Div {
     const MAX: usize = 60;
     let more = lines.len().saturating_sub(MAX);
+    // Each side coloured as a whole, so a comment or string over lines keeps its colour.
+    let side = |other: DiffKind| {
+        let mut text = String::new();
+        let mut starts = Vec::new();
+        for (kind, line) in lines.iter().take(MAX) {
+            starts.push(text.len());
+            if *kind != other {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        (code::shown(&text, &As::Lang(lang.to_owned()), cx), starts)
+    };
+    let (old, new) = (side(DiffKind::Added), side(DiffKind::Removed));
+    let rows: Vec<AnyElement> = lines
+        .iter()
+        .take(MAX)
+        .enumerate()
+        .map(|(i, (kind, text))| {
+            let (shown, starts) = if *kind == DiffKind::Removed {
+                &old
+            } else {
+                &new
+            };
+            let (start, end) = (starts[i], starts[i] + text.len());
+            let first = shown.runs.partition_point(|(r, _)| r.end <= start);
+            let runs: Vec<_> = shown.runs[first..]
+                .iter()
+                .take_while(|(r, _)| r.start < end)
+                .map(|(r, s)| (r.start.max(start) - start..r.end.min(end) - start, *s))
+                .collect();
+            let (mark, bg, tint) = match kind {
+                DiffKind::Added => ("+", rgba(0x2ea04333), rgb(0x89d185)),
+                DiffKind::Removed => ("-", rgba(0xf8514933), rgb(0xf48771)),
+                DiffKind::Same => (" ", rgba(0), muted()),
+                DiffKind::Gap => ("⋯", rgba(0), muted()),
+            };
+            div()
+                .flex()
+                .px(px(8.))
+                .min_h(px(16.))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .bg(bg)
+                .child(div().flex_none().w(px(14.)).text_color(tint).child(mark))
+                .child(StyledText::new(text.clone()).with_highlights(runs))
+                .into_any_element()
+        })
+        .collect();
     div()
         .py(px(4.))
         .rounded(px(4.))
         .bg(theme::editor_bg())
         .font_family(theme::MONO_FONT)
         .text_size(px(12.))
-        .children(lines.into_iter().take(MAX).map(|(added, text)| {
-            div()
-                .px(px(8.))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .bg(if added {
-                    rgba(0x2ea04326)
-                } else {
-                    rgba(0xf8514926)
-                })
-                .text_color(if added { rgb(0xa8e3b0) } else { rgb(0xffb3ae) })
-                .child(format!("{} {text}", if added { '+' } else { '-' }))
-        }))
+        .children(rows)
         .when(more > 0, |d| {
             d.child(
                 div()
@@ -698,6 +1104,18 @@ fn diff_lines(lines: Vec<(bool, String)>) -> gpui_kit::Div {
                     .child(format!("… {more} more lines")),
             )
         })
+}
+
+/// A call's input as its row and its approval show it: an edit as what it changes, else its arguments.
+fn call_input(id: &str, name: &str, input: &Value, cx: &App) -> AnyElement {
+    match edit_diff(input) {
+        Some(lines) => {
+            let path = input.get("file_path").and_then(Value::as_str);
+            let lang = code::language_of(path.unwrap_or_default());
+            diff_lines(lines, lang, cx).into_any_element()
+        }
+        None => input_block(id, name, input, cx),
+    }
 }
 
 fn status_mark(status: ToolStatus) -> AnyElement {
@@ -711,13 +1129,6 @@ fn status_mark(status: ToolStatus) -> AnyElement {
         ToolStatus::Error => icon(icons::CLOSE, px(14.))
             .text_color(rgb(0xf48771))
             .into_any_element(),
-    }
-}
-
-fn pretty_input(input: &Value) -> String {
-    match input.get("command").and_then(Value::as_str) {
-        Some(command) => command.to_owned(),
-        None => serde_json::to_string_pretty(input).unwrap_or_default(),
     }
 }
 
@@ -735,6 +1146,294 @@ fn count(n: u64) -> String {
     } else {
         n.to_string()
     }
+}
+
+/// A card: its title and buttons, then what it is about.
+fn render_card(id: &str, card: &cards::Card, cx: &App) -> AnyElement {
+    use cards::Card;
+    let head = |glyph, title: String, detail: String| {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(4.))
+            .bg(colour::toolbar())
+            .border_b_1()
+            .border_color(colour::border())
+            .text_size(px(12.))
+            .child(icon(glyph, px(14.)).text_color(colour::label()))
+            .child(
+                div()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(muted())
+                    .child(detail),
+            )
+    };
+    let actions = |list: Vec<AnyElement>| div().flex().text_size(px(11.)).children(list);
+    let key = |what: &str| format!("card-{what}-{id}");
+    let copy = |text: &str| {
+        let text = text.to_owned();
+        small_action(key("copy"), "Copy", "Copy the text", move |_, cx| {
+            cards::copy(&text, cx)
+        })
+        .into_any_element()
+    };
+    let script = |text: &str| {
+        let text = text.to_owned();
+        small_action(
+            key("script"),
+            "Open as Script",
+            SCRIPT_TIP,
+            move |window, cx| cards::open_text(text.clone(), window, cx),
+        )
+        .into_any_element()
+    };
+    let body = |text: &str, how: As| {
+        div()
+            .id(SharedString::from(key("body")))
+            .max_h(px(220.))
+            // Lines stay whole: a listing or a dump is read down its columns.
+            .overflow_scroll()
+            .whitespace_nowrap()
+            .flex()
+            .child(
+                code_block(key("text"), text, &how, cx)
+                    .flex_none()
+                    .min_w_full()
+                    .rounded(px(0.)),
+            )
+    };
+    let at = |address: &Option<u64>| address.map_or(String::new(), |a| format!("{a:08X}"));
+    let frame = div()
+        .rounded(px(6.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(colour::border());
+    match card {
+        Card::Code {
+            address,
+            text,
+            script: is_script,
+        } => {
+            let mut list = Vec::new();
+            if let Some(a) = *address {
+                list.push(
+                    small_action(
+                        key("go"),
+                        "Disassembly",
+                        "Show this address in the Disassembly",
+                        move |window, cx| links::show_code(a, window, cx),
+                    )
+                    .into_any_element(),
+                );
+            }
+            if *is_script {
+                list.push(script(text));
+            }
+            list.push(copy(text));
+            let (title, how) = if *is_script {
+                ("Script", As::Lang("cds".into()))
+            } else {
+                ("Code", As::Output)
+            };
+            frame
+                .child(head(icons::FILE_CODE, title.into(), at(address)).child(actions(list)))
+                .child(body(text, how))
+        }
+        Card::Memory { address, text } => {
+            let mut list = Vec::new();
+            if let Some(a) = *address {
+                list.push(
+                    small_action(
+                        key("go"),
+                        "Memory",
+                        "Show this address in Memory",
+                        move |window, cx| links::show_memory(a, window, cx),
+                    )
+                    .into_any_element(),
+                );
+            }
+            list.push(copy(text));
+            frame
+                .child(head(icons::FILE_BINARY, "Memory".into(), at(address)).child(actions(list)))
+                .child(body(text, As::Output))
+        }
+        Card::Cheat {
+            name,
+            place,
+            notes,
+            source,
+            engine,
+            list: in_list,
+            said,
+        } => {
+            let mut list = Vec::new();
+            let (e, s, n, l) = (
+                engine.clone(),
+                source.clone(),
+                name.clone(),
+                in_list.clone(),
+            );
+            list.push(
+                small_action(key("apply"), "Apply", APPLY_TIP, move |_, cx| {
+                    cards::apply(&e, s.as_deref(), &n, l.as_deref(), cx)
+                })
+                .into_any_element(),
+            );
+            let e = engine.clone();
+            list.push(
+                small_action(
+                    key("stop"),
+                    "Stop",
+                    "Stop applying it to the running game",
+                    move |_, cx| cards::stop(&e, cx),
+                )
+                .into_any_element(),
+            );
+            if let Some(source) = source {
+                list.push(script(source));
+                list.push(copy(source));
+            }
+            list.push(
+                small_action(
+                    key("manager"),
+                    "Cheat Manager",
+                    "Open the Cheat Manager",
+                    |window, cx| commands::execute("console.cheatManager", window, cx),
+                )
+                .into_any_element(),
+            );
+            frame
+                .child(head(icons::WAND, name.clone(), place.clone()).child(actions(list)))
+                .when(!notes.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .text_size(px(12.))
+                            .text_color(muted())
+                            .child(notes.clone()),
+                    )
+                })
+                .when_some(source.as_deref(), |d, source| {
+                    d.child(body(source, As::Lang("cds".into())))
+                })
+                .when(!said.is_empty(), |d| {
+                    // The compiled codes, or where it went.
+                    d.child(
+                        code_block(key("said"), said, &As::Output, cx)
+                            .rounded(px(0.))
+                            .border_t_1()
+                            .border_color(colour::border()),
+                    )
+                })
+        }
+        Card::Graph { root, cpu, text } => {
+            let list = vec![
+                graph_card::callers_button(id, root.address, cpu.clone()),
+                copy(text),
+            ];
+            frame
+                .child(
+                    head(icons::LIST_TREE, "Call graph".into(), root.name.clone())
+                        .child(actions(list)),
+                )
+                .child(graph_card::body(id, root, cpu))
+        }
+        Card::Struct(object) => {
+            let address = object.address;
+            let state = struct_card::state(object, cx);
+            let list = vec![
+                small_action(
+                    key("go"),
+                    "Memory",
+                    "Show this object in Memory",
+                    move |window, cx| links::show_memory(address, window, cx),
+                )
+                .into_any_element(),
+            ];
+            frame
+                .child(
+                    head(
+                        icons::SYMBOL_FIELD,
+                        object.name.clone(),
+                        format!("{address:08X} \u{b7} {state}"),
+                    )
+                    .child(actions(list)),
+                )
+                .child(struct_card::body(id, object, cx))
+        }
+        Card::Labels { labels, said } => {
+            const MAX: usize = 12;
+            let more = labels.len().saturating_sub(MAX);
+            let manager = small_action(
+                key("manager"),
+                "Label Manager",
+                "Open the Label Manager",
+                |window, cx| commands::execute("console.labelManager", window, cx),
+            )
+            .into_any_element();
+            let title = match labels.len() {
+                1 => "Label".to_owned(),
+                n => format!("{n} labels"),
+            };
+            frame
+                .child(head(icons::TAG, title, said.clone()).child(actions(vec![manager])))
+                .child(
+                    mono_box()
+                        .rounded(px(0.))
+                        .children(labels.iter().take(MAX).enumerate().map(|(i, l)| {
+                            let address = crate::platform::ai_tools::parse_hex(&l.address);
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("label-{id}-{i}")))
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .text_color(colour::address())
+                                        .hover(|s| s.underline())
+                                        .child(address.map_or_else(
+                                            || l.address.clone(),
+                                            |a| format!("{a:08X}"),
+                                        ))
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(a) = address {
+                                                links::show_code(a, window, cx)
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(colour::label())
+                                        .child(l.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_color(crate::platform::code_colors::current().comment)
+                                        .child(l.comment.clone()),
+                                )
+                        }))
+                        .when(more > 0, |d| {
+                            d.child(div().text_color(muted()).child(format!("… {more} more")))
+                        }),
+                )
+        }
+    }
+    .into_any_element()
 }
 
 // ── The view ────────────────────────────────────────────────────────────────
@@ -766,7 +1465,7 @@ impl ChatView {
                                 .border_1()
                                 .border_color(theme::input_border())
                                 .when(*queued, |d| d.opacity(0.7))
-                                .child(text.clone())
+                                .children(stop_card::message(&id, text, cx))
                                 .when(*queued, |d| {
                                     d.child(
                                         div()
@@ -798,7 +1497,7 @@ impl ChatView {
                         let id = item_id;
                         let restorable = self.session.read(cx).can_restore(&id);
                         let (copy, edit) = (text.clone(), text.clone());
-                        let restore_id = id.clone();
+                        let (restore_id, edit_id) = (id.clone(), id.clone());
                         d.child(
                             div()
                                 .flex()
@@ -823,9 +1522,23 @@ impl ChatView {
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(theme::foreground()))
                                         .child("Edit")
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new("Ask this differently, in a branch of the chat from here")
+                                                .build(w, cx)
+                                        })
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, window, cx| {
                                                 let text = edit.clone();
+                                                let pictures = this
+                                                    .session
+                                                    .read(cx)
+                                                    .transcript
+                                                    .images
+                                                    .get(&edit_id)
+                                                    .cloned();
+                                                this.attachments = pictures.unwrap_or_default();
+                                                this.editing = Some(edit_id.clone());
+                                                cx.notify();
                                                 this.input.update(cx, |s, cx| {
                                                     s.set_value(text, window, cx);
                                                     s.focus(window, cx);
@@ -928,7 +1641,6 @@ impl ChatView {
                 let d = describe_tool(name, input);
                 let open = self.open.contains(id);
                 let key = id.clone();
-                let diff = edit_diff(input);
                 div()
                     .when(parent.is_some(), |d| d.ml(px(18.)))
                     .border_1()
@@ -981,21 +1693,14 @@ impl ChatView {
                                 .px(px(8.))
                                 .pb(px(8.))
                                 .child(label("Input"))
-                                .child(match diff {
-                                    Some(lines) => diff_lines(lines),
-                                    None => mono_block(pretty_input(input)),
-                                })
+                                .child(call_input(id, name, input, cx))
                                 .when_some(result.clone(), |el, r| {
                                     el.child(label("Result")).child(
                                         div()
                                             .id(SharedString::from(format!("result-{id}")))
                                             .max_h(px(260.))
                                             .overflow_y_scroll()
-                                            .child(result_block(if r.is_empty() {
-                                                "(no output)".into()
-                                            } else {
-                                                r
-                                            })),
+                                            .child(result_block(id, name, input, &r, cx)),
                                     )
                                 }),
                         )
@@ -1023,7 +1728,7 @@ impl ChatView {
             } => {
                 if *is_error {
                     return Some(notice(
-                        true,
+                        text.as_deref() != Some(session::STOPPED),
                         text.as_deref().unwrap_or("The request failed."),
                     ));
                 }
@@ -1103,6 +1808,11 @@ impl ChatView {
                 if value.get("kind").and_then(Value::as_str) == Some("edits") =>
             {
                 self.render_edits(value, cx)
+            }
+            ChatItem::Other { value, .. }
+                if value.get("kind").and_then(Value::as_str) == Some("patch") =>
+            {
+                return patch_card::render(value, self.session.clone(), cx);
             }
             ChatItem::Other { .. } => return None,
         })
@@ -1460,7 +2170,11 @@ impl ChatView {
             paths.insert(0, file.to_owned());
         }
         let pictures = self.picture_row(id, paths, 120., cx);
-        let diff = edit_diff(input);
+        // Open, the row shows the same in full.
+        let card = result
+            .as_deref()
+            .filter(|_| *status == ToolStatus::Done && !open && view_on(cx, "chat.view.cards"))
+            .and_then(|r| cards::card(name, input, r));
         div()
             .flex()
             .flex_col()
@@ -1531,24 +2245,20 @@ impl ChatView {
                                 .child(name.clone()),
                         )
                         .child(label("INPUT"))
-                        .child(match diff {
-                            Some(lines) => diff_lines(lines),
-                            None => mono_block(pretty_input(input)),
-                        })
+                        .child(call_input(id, name, input, cx))
                         .when_some(result.clone(), |el, r| {
                             el.child(label("RESULT")).child(
                                 div()
                                     .id(SharedString::from(format!("result-{id}")))
                                     .max_h(px(260.))
                                     .overflow_y_scroll()
-                                    .child(result_block(if r.is_empty() {
-                                        "(no output)".into()
-                                    } else {
-                                        r
-                                    })),
+                                    .child(result_block(id, name, input, &r, cx)),
                             )
                         }),
                 )
+            })
+            .when_some(card, |d, c| {
+                d.child(div().ml(px(22.)).child(render_card(id, &c, cx)))
             })
             .when_some(pictures, |d, p| d.child(div().ml(px(22.)).child(p)))
             .into_any_element()
@@ -2256,6 +2966,12 @@ impl ChatView {
     ) -> AnyElement {
         let d = describe_tool(tool, input);
         let (a, b, c) = (id.to_owned(), id.to_owned(), id.to_owned());
+        let project = self
+            .session
+            .read(cx)
+            .project()
+            .filter(|_| status == Answer::Pending)
+            .and_then(|p| Some((allowed::key(tool, input, &p)?, p, id.to_owned())));
         Self::permission_card(status)
             .child(
                 div()
@@ -2264,12 +2980,9 @@ impl ChatView {
                     .gap(px(6.))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(icon(d.icon, px(14.)).text_color(theme::foreground()))
-                    .child(permission_question(tool, input)),
+                    .child(div().min_w_0().child(permission_question(tool, input))),
             )
-            .child(match edit_diff(input) {
-                Some(lines) => diff_lines(lines),
-                None => mono_block(pretty_input(input)),
-            })
+            .child(call_input(id, tool, input, cx))
             .child(if status == Answer::Pending {
                 div()
                     .flex()
@@ -2283,6 +2996,18 @@ impl ChatView {
                             .tooltip(|w, cx| Tooltip::new("Allow this (this command, or this tool) for the rest of the chat").build(w, cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(&b, Decision::Always, None, None, cx))),
                     )
+                    .children(project.map(|(key, folder, p)| {
+                        let tip = format!(
+                            "Allow this in every chat in {}: {}",
+                            folder.display(),
+                            allowed::title(&key)
+                        );
+                        button(format!("project-{p}"), "Always in This Project", false)
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.answer(&p, Decision::Project, None, None, cx)
+                            }))
+                    }))
                     .child(button(format!("deny-{c}"), "Deny", false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.answer(&c, Decision::Deny, None, None, cx)
                     })))
@@ -2662,7 +3387,7 @@ impl ChatView {
             .capture_action(cx.listener(
                 |this, _: &gpui_kit::component::input::MoveUp, window, cx| {
                     if this.input.read(cx).value().is_empty()
-                        && let Some(text) = this.last_sent(cx)
+                        && let Some((text, _)) = this.last_sent(cx)
                     {
                         this.input.update(cx, |s, cx| s.set_value(text, window, cx));
                         cx.stop_propagation();
@@ -2828,6 +3553,16 @@ impl Render for ChatView {
                 s.transcript.mcp_servers.clone(),
             )
         };
+        // Messages a chat still had waiting when it closed come back to the input, not lost and not sent unasked.
+        if !self.session.read(cx).unsent.is_empty() && self.input.read(cx).value().is_empty() {
+            let unsent = self
+                .session
+                .update(cx, |s, _| std::mem::take(&mut s.unsent));
+            let (texts, pictures): (Vec<_>, Vec<_>) = unsent.into_iter().unzip();
+            self.attachments.extend(pictures.into_iter().flatten());
+            let text = texts.join("\n\n");
+            self.input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
         let classic = configuration::get_bool(cx, "chat.view.classic");
         // The turn's clock, and how long each thinking block took (as seen here).
         match (busy, self.busy_since) {
@@ -2991,7 +3726,7 @@ impl Render for ChatView {
                         })
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if !this.session.read(cx).busy {
-                                this.send_text("/compact".into(), cx);
+                                this.send_text("/compact".into(), Vec::new(), cx);
                             }
                         })),
                 )
@@ -3116,9 +3851,11 @@ impl Render for ChatView {
             list.push(welcome());
         }
         let grouping = view_on(cx, "chat.view.groupTools");
+        let kept = view_on(cx, "chat.view.cards");
         let plain_tool = |i: &ChatItem| {
             matches!(i, ChatItem::Tool { name, status, .. }
                 if name != "TodoWrite"
+                    && !(kept && cards::keeps(name))
                     && !(cards && session::is_agent_tool(name))
                     && *status != ToolStatus::Running)
         };
@@ -3152,35 +3889,34 @@ impl Render for ChatView {
             }
             i += 1;
         }
-        // After a turn: Retry sends the last message again.
+        // After a turn: Retry sends the last message again. One cut off (Studio closed meanwhile) can go on.
         let ended = matches!(
             items.last(),
             Some(ChatItem::Result { .. } | ChatItem::Notice { error: true, .. })
         );
-        if agent.is_none()
-            && query.is_none()
-            && !busy
-            && ended
-            && let Some(text) = self.last_sent(cx)
-        {
-            list.push(
-                div()
-                    .flex()
-                    .justify_end()
-                    .text_size(px(11.))
-                    .text_color(muted())
-                    .child(
-                        div()
-                            .id("chat-retry")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme::foreground()))
-                            .child("Retry")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.send_text(text.clone(), cx)
-                            })),
-                    )
-                    .into_any_element(),
-            );
+        if agent.is_none() && query.is_none() && !busy {
+            if self.session.read(cx).cut_off() {
+                list.push(self.render_cut_off(&items, cx));
+            } else if ended && let Some((text, pictures)) = self.last_sent(cx) {
+                list.push(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .text_size(px(11.))
+                        .text_color(muted())
+                        .child(
+                            div()
+                                .id("chat-retry")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme::foreground()))
+                                .child("Retry")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.send_text(text.clone(), pictures.clone(), cx)
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
         // A finished subagent's answer to the chat.
         if let Some((_, _, status, Some(result))) = &agent
@@ -3219,6 +3955,12 @@ impl Render for ChatView {
         } else {
             self.render_task_panel(&all_items, busy, cx)
         };
+        let stop = stop_card::render(self, cx).map(|card| {
+            div()
+                .w_full()
+                .when(wide, |d| d.max_w(px(COLUMN)).mx_auto())
+                .child(card)
+        });
         let preview = self.preview.clone().map(|path| {
             div()
                 .id("chat-preview")
@@ -3282,7 +4024,10 @@ impl Render for ChatView {
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
-                    if this.preview.take().is_some() || this.find.take().is_some() {
+                    if this.preview.take().is_some()
+                        || this.find.take().is_some()
+                        || this.editing.take().is_some()
+                    {
                         cx.notify();
                     } else if this.session.read(cx).busy {
                         this.session.update(cx, |s, _| s.interrupt());
@@ -3316,6 +4061,8 @@ impl Render for ChatView {
                     ),
             )
             .children(tasks)
+            .children(stop)
+            .children(self.render_editing(wide, cx))
             .child(
                 div()
                     .w_full()
@@ -3327,6 +4074,80 @@ impl Render for ChatView {
 }
 
 impl ChatView {
+    /// Over the input while an earlier message is edited: what sending does, and a way out.
+    fn render_editing(&self, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.editing.as_ref()?;
+        Some(
+            div()
+                .w_full()
+                .when(wide, |d| d.max_w(px(COLUMN)).mx_auto())
+                .child(
+                    div()
+                        .mx(px(10.))
+                        .mt(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(colour::toolbar())
+                        .border_1()
+                        .border_color(colour::border())
+                        .text_size(px(12.))
+                        .child(icon(icons::GIT_BRANCH, px(14.)).text_color(colour::label()))
+                        .child(div().flex_1().min_w_0().child(
+                            "Sending begins a branch from this message. This chat stays as it is; files and the game do too.",
+                        ))
+                        .child(button("chat-edit-cancel", "Cancel", false).on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.editing = None;
+                                this.attachments.clear();
+                                this.input.update(cx, |s, cx| s.set_value("", window, cx));
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Under a chat whose last turn was cut off: Continue, or the message again when Claude had not begun.
+    fn render_cut_off(&self, items: &[ChatItem], cx: &mut Context<Self>) -> AnyElement {
+        let begun = !matches!(items.last(), Some(ChatItem::User { .. }));
+        let (label, text) = if begun {
+            ("Continue", "Claude was cut off here.")
+        } else {
+            ("Send Again", "Claude had not answered this yet.")
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .bg(colour::running_bg())
+            .border_1()
+            .border_color(Rgba {
+                a: 0.35,
+                ..colour::current()
+            })
+            .text_size(px(12.))
+            .child(icon(icons::HISTORY, px(14.)).text_color(colour::current()))
+            .child(div().flex_1().child(text))
+            .child(button("chat-continue", label, true).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    let (text, pictures) = match this.last_sent(cx) {
+                        Some(last) if !begun => last,
+                        _ => ("Continue from where you left off.".to_owned(), Vec::new()),
+                    };
+                    this.send_text(text, pictures, cx);
+                },
+            )))
+            .into_any_element()
+    }
+
     /// Finished tool calls in a row, folded: "Ran 5 tools · Read ×3 · ps2 ×2".
     fn render_group(
         &mut self,
@@ -3630,6 +4451,20 @@ fn register_settings(cx: &mut App) {
                 )
                 .order(15),
                 s(
+                    "chat.view.cards",
+                    Kind::Boolean,
+                    json!(true),
+                    "Show what Studio's tools did as cards: code listings, memory, cheats (with Apply and Stop) and labels. Off: one line each, as other tools.",
+                )
+                .order(17),
+                s(
+                    "chat.view.stops",
+                    Kind::Boolean,
+                    json!(true),
+                    "Show a card above the input when the game stops at a breakpoint, watchpoint or exception: the code there, its registers, and Ask Claude Why.",
+                )
+                .order(18),
+                s(
                     "chat.view.thumbnails",
                     Kind::Boolean,
                     json!(true),
@@ -3731,7 +4566,7 @@ pub fn activate(cx: &mut App) {
         cx.try_global::<Chat>()
             .is_some_and(|c| c.session.read(cx).busy)
     };
-    crate::platform::activity::register_ai_source(cx, busy);
+    crate::platform::activity::register_ai_source(cx, is_busy);
     let open_screen =
         |type_id: &'static str, title: &'static str, glyph, window: &mut Window, cx: &mut App| {
             let input = contributions::EditorInput {
@@ -3895,6 +4730,29 @@ pub fn activate(cx: &mut App) {
         ),
         (
             Command::new(
+                "workbench.action.chat.manageAllowed",
+                "Always Allowed in This Project...",
+                manage_allowed,
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
+            Command::with_arg(
+                "workbench.action.chat.askAgain",
+                "Ask Again",
+                |key, _, cx| {
+                    if let (Some(key), Some(project)) = (key, allowed_project(cx)) {
+                        allowed::remove(&key, &project);
+                    }
+                },
+            )
+            .category("Chat")
+            .hidden(),
+            &[],
+        ),
+        (
+            Command::new(
                 "workbench.action.chat.history",
                 "Show Chats...",
                 |window, cx| {
@@ -3908,7 +4766,14 @@ pub fn activate(cx: &mut App) {
                                 c.title
                             )
                             .into(),
-                            keys: Some(when(c.updated).into()),
+                            keys: Some(
+                                if is_working(&c.id, cx) {
+                                    "working".to_owned()
+                                } else {
+                                    when(c.updated)
+                                }
+                                .into(),
+                            ),
                             keywords: Vec::new(),
                             run: RunCommand::with_arg("workbench.action.chat.openChat", c.id),
                         })
@@ -3922,6 +4787,64 @@ pub fn activate(cx: &mut App) {
                 },
             )
             .category("Chat"),
+            &[],
+        ),
+        (
+            Command::new(
+                "workbench.action.chat.continueSession",
+                "Continue a Claude Code Session...",
+                |window, cx| {
+                    let config = accounts::config_dir(&accounts::chat_auth(cx));
+                    let known: Vec<String> = session::list_chats()
+                        .into_iter()
+                        .filter_map(|c| c.session_id)
+                        .collect();
+                    let items = resume::cli_sessions(&config, &known, 100)
+                        .into_iter()
+                        .map(|c| {
+                            let folder = c.folder.file_name().unwrap_or(c.folder.as_os_str());
+                            QuickPickItem {
+                                label: format!("{} · {}", c.title, folder.to_string_lossy()).into(),
+                                keys: Some(when(c.updated).into()),
+                                keywords: Vec::new(),
+                                run: RunCommand::with_arg(
+                                    "workbench.action.chat.openSession",
+                                    c.id,
+                                ),
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let placeholder = if items.is_empty() {
+                        "No Claude Code sessions that are not chats here already"
+                    } else {
+                        "Select a session begun in a terminal or another program"
+                    };
+                    quick_input::show(placeholder, items, window, cx);
+                },
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
+            Command::with_arg(
+                "workbench.action.chat.openSession",
+                "Continue a Claude Code Session",
+                |arg, window, cx| {
+                    let config = accounts::config_dir(&accounts::chat_auth(cx));
+                    let Some(chat) = arg.and_then(|id| {
+                        let from = resume::cli_session(&config, &id)?;
+                        ChatSession::from_cli(session::new_id(), &config, &from)
+                    }) else {
+                        crate::platform::notifications::info(cx, "That session cannot be read.");
+                        return;
+                    };
+                    let chat = cx.new(|_| chat);
+                    open_session(chat, cx);
+                    show(window, cx);
+                },
+            )
+            .category("Chat")
+            .hidden(),
             &[],
         ),
         (
@@ -3945,8 +4868,7 @@ pub fn activate(cx: &mut App) {
                 "Delete This Chat",
                 |window, cx| {
                     let id = session(cx).read(cx).id.clone();
-                    ChatSession::delete_saved(&id);
-                    open(session::new_id(), cx);
+                    delete(&id, cx);
                     show(window, cx);
                 },
             )

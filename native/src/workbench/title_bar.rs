@@ -204,6 +204,12 @@ pub fn hwnd(window: &Window) -> Option<isize> {
     }
 }
 
+/// There is none away from Windows.
+#[cfg(not(windows))]
+pub fn hwnd(_: &Window) -> Option<isize> {
+    None
+}
+
 /// Maximise, or restore a maximised window (GPUI can maximise one but has no call to restore it).
 #[cfg(windows)]
 fn toggle_maximized(window: &Window) {

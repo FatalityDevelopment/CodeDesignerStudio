@@ -2604,8 +2604,13 @@ impl Disassembly {
                     }
                     cx.notify();
                 }))
-                .context_menu(move |menu, _, cx| {
+                .context_menu(move |menu, window, cx| {
                     let bp = target::breakpoint_at(cx, &cpu_menu, address);
+                    let asked = super::ask::Code {
+                        cpu: cpu_menu.clone(),
+                        space: space.clone(),
+                        address,
+                    };
                     let has_bp = bp.is_some();
                     let (cpu_a, cpu_b) = (cpu_menu.clone(), cpu_menu.clone());
                     let (weak_a, weak_b, weak_c, weak_d) =
@@ -2686,19 +2691,7 @@ impl Disassembly {
                         }
                     }))
                     .separator()
-                    .item(
-                        PopupMenuItem::new("Ask Claude About This Function").on_click(
-                            move |_, window, cx| {
-                                super::ai_studio::ask_claude(
-                                    format!(
-                                        "What does the function at {address:08X} do? Read it with code_listing (function: true), see who calls it with code_callers and what it calls with code_callgraph, and check the labels there with label_at. Explain it, suggest names for it and the data it uses, and add the labels with label_add once you are sure."
-                                    ),
-                                    window,
-                                    cx,
-                                )
-                            },
-                        ),
-                    )
+                    .map(|menu| super::ask::code_menu(menu, asked, window, cx))
                     .item(
                         PopupMenuItem::new("Find References").on_click(move |_, window, cx| {
                             let _ = weak_c

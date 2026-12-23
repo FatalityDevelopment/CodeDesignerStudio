@@ -10,6 +10,7 @@ mod ai_labels;
 mod ai_progress;
 mod ai_studio;
 mod apa_pfs;
+mod ask;
 mod breakpoints;
 mod bridge;
 pub mod cdp;
@@ -50,6 +51,7 @@ mod label_manager;
 mod label_sets;
 mod labels;
 mod launch;
+pub mod live_struct;
 mod load_game;
 mod map_views;
 mod memory;
@@ -62,6 +64,7 @@ mod memory_edits;
 mod mod_menu;
 mod mod_menu_builder;
 mod no_emulator;
+pub mod patches;
 pub mod recent_games;
 mod registers;
 mod run_info;
@@ -78,6 +81,7 @@ mod snapshot_views;
 mod snapshots;
 mod sound;
 mod state_slots;
+pub mod stopped;
 mod struct_finder;
 mod structs;
 pub mod target;
@@ -398,13 +402,13 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                 .child(status)
                 .child(run_info::game_card(c, d, cover))
                 .child(run_info::fold(
-                    "run.regions",
+                    "run.regionsOpen",
                     "Memory regions",
                     d.spaces.len(),
                     || run_info::regions(c, d),
                 ))
                 .child(run_info::fold(
-                    "run.machine",
+                    "run.machineOpen",
                     "CPUs and devices",
                     d.cpus.len() + d.screens.len() + d.input_ports.len() + d.storage.len(),
                     || run_info::machine(c, d),
@@ -808,7 +812,9 @@ pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
     });
 }
 
-pub use cds_language::fence_tokens;
+pub use cds_language::{assembly_of, fence_tokens};
+pub use cheats::is_raw_line;
+pub use disassembly::operand_tokens;
 pub use launch::{LaunchConfig, Resolve, emulator_mcp_servers, resolve_from_settings};
 
 /// Opens Disassembly on a CPU at an address (the chat's ui_open).
@@ -1054,6 +1060,9 @@ pub fn activate(cx: &mut App) {
     ai_code::register(cx);
     ai_progress::register(cx);
     ai_studio::register(cx);
+    stopped::register(cx);
+    patches::register(cx);
+    live_struct::register(cx);
     data_formats::register(cx);
     bridge::register(cx);
     sound::register(cx);
@@ -1200,7 +1209,6 @@ pub fn activate(cx: &mut App) {
         cx,
         View::new("console.cheats", "run", "Cheats", cheats_view::render)
             .order(5)
-            // Its header is enough until it is wanted: the registers and breakpoints need the room.
             .collapsed()
             .action("console.scanner", icons::SEARCH, "Cheat Scanner")
             .action("console.cheatManager", icons::SPARKLE, "Cheat Manager")
@@ -1267,7 +1275,10 @@ pub fn activate(cx: &mut App) {
     );
     contributions::register_view(
         cx,
-        View::new("console.registers", "run", "Registers", registers::render).order(1),
+        // Closed until wanted, as every pane below the Emulator's: its regions and devices are what is open first.
+        View::new("console.registers", "run", "Registers", registers::render)
+            .order(1)
+            .collapsed(),
     );
     contributions::register_view(
         cx,
@@ -1279,6 +1290,7 @@ pub fn activate(cx: &mut App) {
         )
         .order(2)
         .fit_up_to(0.35)
+        .collapsed()
         .action("console.addBreakpoint", icons::ADD, "Add Breakpoint…")
         .action(
             "console.removeAllBreakpoints",

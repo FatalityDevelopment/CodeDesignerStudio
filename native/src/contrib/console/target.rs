@@ -63,6 +63,8 @@ pub struct Console {
     pub modules: Vec<pb::Module>,
     /// Counts pauses (and steps), so views refresh what they read on each.
     pub pauses: u64,
+    /// Counts the pauses and resumes the emulator told of: a status asked for before one is older than it.
+    told: u64,
     cdp: Option<Cdp>,
     child: Option<Arc<Mutex<Child>>>,
     port_file: Option<PathBuf>,
@@ -618,6 +620,7 @@ fn on_event(event: pb::Event, cx: &mut App) {
             update(cx, |c| {
                 c.paused = Some(pause);
                 c.pauses += 1;
+                c.told += 1;
             });
             refresh_registers(cx);
             refresh_breakpoints(cx);
@@ -627,7 +630,10 @@ fn on_event(event: pb::Event, cx: &mut App) {
             super::labels::refresh_symbols(cx);
             refresh_modules(cx);
         }
-        Some(Kind::Resumed(_)) => update(cx, |c| c.paused = None),
+        Some(Kind::Resumed(_)) => update(cx, |c| {
+            c.paused = None;
+            c.told += 1;
+        }),
         Some(Kind::DescriptionChanged(_)) => refresh_description(cx),
         Some(Kind::Console(out)) => {
             let source = if out.source.is_empty() {
@@ -690,11 +696,15 @@ pub fn refresh_modules(cx: &mut App) {
 }
 
 pub fn refresh_status(cx: &mut App) {
+    let told = console(cx).map(|c| c.told);
     call(
         cx,
         "Session.Status",
         |c| async move { c.session_client().status(pb::StatusRequest {}).await },
-        |s, cx| {
+        move |s, cx| {
+            if console(cx).map(|c| c.told) != told {
+                return;
+            }
             let paused =
                 (s.state == pb::RunState::Paused as i32).then(|| s.pause.unwrap_or_default());
             update(cx, |c| {

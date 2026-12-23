@@ -52,6 +52,8 @@ tonic-prost = "=0.14.5"
 ureq = { version = "=3.6.0", default-features = false, features = ["native-tls"] }
 
 [build-dependencies]
+# Puts the icon in the program; the version GPUI already builds.
+embed-resource = "=3.0.12"
 protox = "=0.10.0"
 tonic-prost-build = "=0.14.5"
 

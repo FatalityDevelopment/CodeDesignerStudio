@@ -29,6 +29,7 @@ struct World {
     loads: Vec<String>,
     paused: bool,
     breakpoints: Vec<pb::Breakpoint>,
+    registers: std::collections::HashMap<String, pb::Value>,
     /// The trace running or stopped last, and how many were started.
     trace: Option<u64>,
     recording: bool,
@@ -99,6 +100,18 @@ impl pb::target_server::Target for Fake {
             cpus: vec![pb::Cpu {
                 id: "cpu".into(),
                 code_space: "cpu".into(),
+                register_groups: vec![pb::RegisterGroup {
+                    id: "gpr".into(),
+                    registers: ["a0", "s0"]
+                        .map(|id| pb::Register {
+                            id: id.into(),
+                            name: id.into(),
+                            bits: 32,
+                            ..Default::default()
+                        })
+                        .to_vec(),
+                    ..Default::default()
+                }],
                 ..Default::default()
             }],
             capabilities: ["media.audio", "trace.execution"]
@@ -198,6 +211,20 @@ impl pb::execution_server::Execution for Fake {
     }
 
     async fn reset(&self, _: Request<pb::ResetRequest>) -> Reply<pb::ResetReply> {
+        Err(Status::unimplemented(""))
+    }
+}
+
+#[tonic::async_trait]
+impl pb::registers_server::Registers for Fake {
+    async fn read(&self, _: Request<pb::ReadRegistersRequest>) -> Reply<pb::ReadRegistersReply> {
+        Ok(Response::new(pb::ReadRegistersReply {
+            values: self.world().registers.clone(),
+            ..Default::default()
+        }))
+    }
+
+    async fn write(&self, _: Request<pb::WriteRegisterRequest>) -> Reply<pb::WriteRegisterReply> {
         Err(Status::unimplemented(""))
     }
 }
@@ -323,11 +350,12 @@ impl pb::code_server::Code for Fake {
         let r = request.into_inner();
         let game = self.world().describe_game();
         let mnemonic = format!("code-{}", game.map_or("none".into(), |g| g.serial));
-        let from = r.address.unwrap_or_default().address;
+        let from = r.address.unwrap_or_default().address - u64::from(r.before) * 4;
         Ok(Response::new(pb::DisassembleReply {
-            instructions: (0..u64::from(r.count))
+            instructions: (0..u64::from(r.before + r.count))
                 .map(|i| pb::Instruction {
                     address: from + i * 4,
+                    operands: "a0".into(),
                     bytes: vec![0; 4],
                     mnemonic: mnemonic.clone(),
                     text: mnemonic.clone(),
@@ -367,6 +395,7 @@ impl Server {
                 .add_service(pb::target_server::TargetServer::new(served.clone()))
                 .add_service(pb::session_server::SessionServer::new(served.clone()))
                 .add_service(pb::execution_server::ExecutionServer::new(served.clone()))
+                .add_service(pb::registers_server::RegistersServer::new(served.clone()))
                 .add_service(pb::breakpoints_server::BreakpointsServer::new(
                     served.clone(),
                 ))
@@ -388,6 +417,8 @@ impl Server {
         cx.executor().allow_parking();
         cx.update(|cx| target::attach(self.address.to_string(), cx));
         self.wait(cx, "the connection", |cx| target::is_connected(cx));
+        // What happens before it listens is not told to it.
+        self.wait(cx, "listener", |_| !self.fake.world().events.is_empty());
     }
 
     /// Lets both sides run until `f` holds.
@@ -402,6 +433,31 @@ impl Server {
             cx.executor().advance_clock(Duration::from_millis(100));
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The game stops by itself at `pc` for `reason`, a0 holding `a0`.
+    pub fn stop_at(&self, reason: cdp::pb::PauseReason, pc: u64, a0: u64) {
+        let mut w = self.fake.world();
+        for (id, value) in [("a0", a0), ("s0", 7)] {
+            let value = pb::Value {
+                bytes: Vec::new(),
+                u64: Some(value),
+            };
+            w.registers.insert(id.into(), value);
+        }
+        w.paused = true;
+        w.tell(pb::event::Kind::Paused(pb::PauseInfo {
+            reason: reason as i32,
+            cpu: "cpu".into(),
+            pcs: [("cpu".to_owned(), pc)].into(),
+            ..Default::default()
+        }));
+    }
+
+    pub fn go_on(&self) {
+        let mut w = self.fake.world();
+        w.paused = false;
+        w.tell(pb::event::Kind::Resumed(Default::default()));
     }
 
     /// 20 ms of sound, every sample `value`.
