@@ -10,6 +10,7 @@ mod ai_labels;
 mod ai_progress;
 mod ai_studio;
 mod apa_pfs;
+mod ask;
 mod breakpoints;
 mod bridge;
 pub mod cdp;
@@ -50,6 +51,7 @@ mod label_manager;
 mod label_sets;
 mod labels;
 mod launch;
+pub mod live_struct;
 mod load_game;
 mod map_views;
 mod memory;
@@ -62,6 +64,7 @@ mod memory_edits;
 mod mod_menu;
 mod mod_menu_builder;
 mod no_emulator;
+pub mod patches;
 pub mod recent_games;
 mod registers;
 mod run_info;
@@ -78,6 +81,7 @@ mod snapshot_views;
 mod snapshots;
 mod sound;
 mod state_slots;
+pub mod stopped;
 mod struct_finder;
 mod structs;
 pub mod target;
@@ -808,7 +812,9 @@ pub fn reveal_on_break(pause: &pb::PauseInfo, cx: &mut App) {
     });
 }
 
-pub use cds_language::fence_tokens;
+pub use cds_language::{assembly_of, fence_tokens};
+pub use cheats::is_raw_line;
+pub use disassembly::operand_tokens;
 pub use launch::{LaunchConfig, Resolve, emulator_mcp_servers, resolve_from_settings};
 
 /// Opens Disassembly on a CPU at an address (the chat's ui_open).
@@ -1054,6 +1060,9 @@ pub fn activate(cx: &mut App) {
     ai_code::register(cx);
     ai_progress::register(cx);
     ai_studio::register(cx);
+    stopped::register(cx);
+    patches::register(cx);
+    live_struct::register(cx);
     data_formats::register(cx);
     bridge::register(cx);
     sound::register(cx);

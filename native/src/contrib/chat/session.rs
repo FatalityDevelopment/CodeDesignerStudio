@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use futures::{
@@ -20,12 +20,16 @@ use futures::{
 use gpui_kit::{App, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use serde_json::{Value, json};
 
+use crate::contrib::console::patches;
+
 use super::transcript::{Answer, ChatItem, ToolStatus, Transcript};
 
 /// What a message is sent with: the chat's settings when it was sent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub cwd: Option<PathBuf>,
+    /// Another folder Claude may work in: the open one, when the chat goes on in the folder it began in.
+    pub add_dir: Option<PathBuf>,
     /// A model alias or name; "default" leaves it to Claude Code.
     pub model: String,
     pub effort: String,
@@ -48,6 +52,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             cwd: None,
+            add_dir: None,
             model: String::new(),
             effort: String::new(),
             permission_mode: String::new(),
@@ -61,8 +66,29 @@ impl Default for Options {
     }
 }
 
+/// What Claude is told of where its replies show, so it writes them for it. One line, without quotes: it goes on the
+/// command line.
+const REPLIES: &str = "Your replies show in the chat of Code Designer Studio, a debugger workbench for console games, as Markdown. \
+    Name the language of each code block: cds for Code Designer Script, mips, arm or x86 for assembly, listing for disassembly with its addresses, \
+    hexdump for memory, codes for raw cheat codes, registers for register values; they are coloured as in the Disassembly. \
+    A cds block that starts with an address line gets buttons that open it as a script and apply it to the running game. \
+    Write addresses as 0x00123450: they become links to the Disassembly. Link a file as [name](path:line) to open it in the editor. \
+    What the studio tools answer (listings, memory, cheats, labels) shows as a card under the call, so do not repeat it whole.";
+
+/// What ends a turn the user stopped.
+pub const STOPPED: &str = "You stopped Claude.";
+
+/// A stopped turn's result, which Claude Code reports as an error with its own diagnostics, as what it is.
+fn stopped_by_user(result: &mut Value) {
+    if result.get("is_error").and_then(Value::as_bool) == Some(true) {
+        result["subtype"] = Value::Null;
+        result["errors"] = Value::Null;
+        result["result"] = STOPPED.into();
+    }
+}
+
 /// The command-line arguments for a chat's Claude Code process.
-pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
+pub fn claude_args(options: &Options, resume: Option<&str>, fork: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -96,11 +122,20 @@ pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
         args.push("--allowedTools".into());
         args.extend(options.allowed.iter().cloned());
     }
+    args.extend(["--append-system-prompt".into(), REPLIES.to_owned()]);
+    if let Some(dir) = &options.add_dir {
+        args.extend(["--add-dir".into(), dir.to_string_lossy().into_owned()]);
+    }
     if let Some(config) = &options.mcp_config {
         args.extend(["--mcp-config".into(), config.clone()]);
     }
     if let Some(id) = resume {
         args.extend(["--resume".into(), id.to_owned()]);
+        // A copy of the conversation as far as this message, under an id of its own.
+        if let Some(at) = fork {
+            args.push("--fork-session".into());
+            args.extend(["--resume-session-at".into(), at.to_owned()]);
+        }
     }
     args
 }
@@ -193,45 +228,94 @@ pub fn is_chat_id(id: &str) -> bool {
 }
 
 /// A saved chat's title and when it last changed, for the chats list.
+#[derive(Clone)]
 pub struct Summary {
     pub id: String,
     pub title: String,
     pub updated: u64,
+    /// Claude Code's own id for the conversation.
+    pub session_id: Option<String>,
 }
 
-/// Saved chats, newest first.
+/// A saved chat's file as it was last read: when it changed, its size, and what it says.
+type ReadFile = (Option<SystemTime>, u64, Option<Summary>);
+
+/// Saved chats, newest first. Views ask while they draw, so a file is read again only once it has changed.
 pub fn list_chats() -> Vec<Summary> {
-    let mut out: Vec<Summary> = std::fs::read_dir(chats_dir())
+    thread_local! {
+        static READ: std::cell::RefCell<HashMap<PathBuf, ReadFile>> = Default::default();
+    }
+    let files = std::fs::read_dir(chats_dir())
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| {
-            let v: Value = serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
-            Some(Summary {
-                id: v.get("id")?.as_str()?.to_owned(),
-                title: v
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Chat")
-                    .to_owned(),
-                updated: v.get("updated").and_then(Value::as_u64).unwrap_or(0),
-            })
-        })
-        .collect();
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"));
+    let mut out: Vec<Summary> = READ.with(|read| {
+        let mut read = read.borrow_mut();
+        let mut now = HashMap::new();
+        for file in files {
+            let path = file.path();
+            let (at, len) = file
+                .metadata()
+                .map(|m| (m.modified().ok(), m.len()))
+                .unwrap_or_default();
+            let entry = match read.remove(&path) {
+                Some(known) if known.0 == at && known.1 == len => known,
+                _ => (at, len, summary(&path)),
+            };
+            now.insert(path, entry);
+        }
+        *read = now;
+        read.values().filter_map(|r| r.2.clone()).collect()
+    });
     out.sort_by_key(|c| std::cmp::Reverse(c.updated));
     out
 }
 
+fn summary(path: &Path) -> Option<Summary> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    Some(Summary {
+        id: text("id")?,
+        title: text("title").unwrap_or_else(|| "Chat".into()),
+        updated: v.get("updated").and_then(Value::as_u64).unwrap_or(0),
+        session_id: text("sessionId"),
+    })
+}
+
+/// While Claude works, the chat is saved this often, so a crash loses little of it.
+const SAVE_EVERY: Duration = Duration::from_secs(10);
+
+/// How long an ended Claude Code's last words (why it ended) are waited for.
+const LAST_WORDS: Duration = Duration::from_millis(500);
+
+/// Which configuration folder keeps an account's conversations: an added account's own (its id, which the web build
+/// saves bare), or Claude Code's own (None), which its sign-in and the API key share.
+fn conversation_store(account: &Value) -> Option<&str> {
+    match account.as_str()? {
+        "subscription" | "apiKey" => None,
+        id => Some(id.strip_prefix("claude:").unwrap_or(id)),
+    }
+}
+
+/// The user's folder, for chats with no folder open.
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 enum Line {
     Out(Value),
-    Exit(Option<i32>),
+    Exit,
 }
 
 struct Process {
     child: Child,
     stdin: ChildStdin,
     fingerprint: Options,
+    /// Which start this is: what an earlier process still had to say is not taken for this one's.
+    run: u64,
     _reader: Task<()>,
 }
 
@@ -243,9 +327,23 @@ pub struct ChatSession {
     pub transcript: Transcript,
     pub busy: bool,
     account: Value,
+    /// The folder the conversation began in: Claude Code goes on with it there.
+    pub folder: Option<PathBuf>,
+    /// Messages a saved chat still had waiting in its queue, with their pictures: put back in the input.
+    pub unsent: Vec<(String, Vec<String>)>,
+    /// Deleted: not saved again.
+    deleted: bool,
+    /// The user stopped this turn: its end is no error.
+    interrupted: bool,
+    saved_at: Option<Instant>,
     process: Option<Process>,
+    runs: u64,
     stderr: Arc<Mutex<String>>,
     always_allow: HashSet<String>,
+    /// A branch not begun yet: where in the conversation it came from (still its session id) it branches off.
+    fork: Option<String>,
+    /// Calls that write the game's memory, running now: where, and what was there (None: the tool tells itself).
+    patches: HashMap<String, Option<(patches::Place, Vec<u8>)>>,
     /// Messages sent while a turn ran, waiting for it to end.
     queue: Vec<(String, String, Options)>,
     /// The message the turn now running was sent with: sent again in a new conversation when Claude Code no longer
@@ -423,9 +521,17 @@ impl ChatSession {
             transcript: Transcript::default(),
             busy: false,
             account: Value::Null,
+            folder: None,
+            unsent: Vec::new(),
+            deleted: false,
+            interrupted: false,
+            saved_at: None,
             process: None,
+            runs: 0,
             stderr: Arc::new(Mutex::new(String::new())),
             always_allow: HashSet::new(),
+            fork: None,
+            patches: HashMap::new(),
             queue: Vec::new(),
             delivered: None,
             requests: 0,
@@ -439,13 +545,17 @@ impl ChatSession {
 
     /// A saved chat (the web build's or this one's), or a new one when there is none.
     pub fn load(id: &str) -> Self {
-        let mut session = Self::new(id.to_owned());
-        let Some(saved) = std::fs::read_to_string(chats_dir().join(format!("{id}.json")))
+        match std::fs::read_to_string(chats_dir().join(format!("{id}.json")))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
-            return session;
-        };
+        {
+            Some(saved) => Self::from_saved(id, &saved),
+            None => Self::new(id.to_owned()),
+        }
+    }
+
+    fn from_saved(id: &str, saved: &Value) -> Self {
+        let mut session = Self::new(id.to_owned());
         session.title = saved
             .get("title")
             .and_then(Value::as_str)
@@ -460,12 +570,31 @@ impl ChatSession {
             .and_then(Value::as_u64)
             .unwrap_or(session.updated);
         session.account = saved.get("account").cloned().unwrap_or(Value::Null);
-        let items = saved
-            .get("items")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(ChatItem::from_json).collect())
-            .unwrap_or_default();
-        session.transcript = Transcript::new(items);
+        session.folder = saved
+            .get("folder")
+            .and_then(Value::as_str)
+            .map(PathBuf::from);
+        let is_queued = |v: &&Value| v.get("queued").and_then(Value::as_bool) == Some(true);
+        let items = saved.get("items").and_then(Value::as_array);
+        let waiting: Vec<(String, String)> = items
+            .into_iter()
+            .flatten()
+            .filter(is_queued)
+            .filter_map(|v| {
+                let text = |k: &str| Some(v.get(k)?.as_str()?.to_owned());
+                Some((text("id")?, text("text")?))
+            })
+            .collect();
+        session.transcript = Transcript::new(
+            items
+                .into_iter()
+                .flatten()
+                .filter(|v| !is_queued(v))
+                .filter_map(ChatItem::from_json)
+                .collect(),
+        );
+        // Saved while Claude worked: what ran then does not run now.
+        session.transcript.settle();
         // What the saved chat's agents did is history: Output gets only what happens from here on.
         agent_log(&session.transcript.items, &mut session.logged);
         session.transcript.images = saved
@@ -489,26 +618,123 @@ impl ChatSession {
             .get("sessionId")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        session.fork = saved.get("fork").and_then(Value::as_str).map(str::to_owned);
+        session.unsent = waiting
+            .into_iter()
+            .map(|(id, text)| {
+                let pictures = session.transcript.images.remove(&id).unwrap_or_default();
+                (text, pictures)
+            })
+            .collect();
         session
     }
 
-    pub fn save(&self) {
-        if self.transcript.items.is_empty() {
+    /// A conversation Claude Code keeps (begun in a terminal), as a new chat that goes on with it.
+    pub fn from_cli(id: String, config: &Path, from: &super::resume::CliSession) -> Option<Self> {
+        let mut session = Self::new(id);
+        session.transcript = super::resume::read_session(config, &from.id)?;
+        session.title = from.title.chars().take(60).collect();
+        session.updated = from.updated;
+        session.folder = Some(from.folder.clone());
+        agent_log(&session.transcript.items, &mut session.logged);
+        Some(session)
+    }
+
+    /// This chat as it was before one of its messages, as a chat of its own (this one stays as it is). Claude goes on
+    /// with a copy of the conversation up to there; when there is none to copy, it is given the messages as text.
+    pub fn branched(&self, item_id: &str, config: &Path) -> Option<Self> {
+        let items = &self.transcript.items;
+        let at = items.iter().position(|i| i.id() == item_id)?;
+        let ChatItem::User { text, .. } = &items[at] else {
+            return None;
+        };
+        let same = |i: &&ChatItem| matches!(i, ChatItem::User { text: t, queued: false, .. } if t.trim() == text.trim());
+        let later = items[at + 1..].iter().filter(same).count();
+        let answered = super::resume::has_answer(&items[..at]);
+        // Itself not begun yet: it branches off the same conversation.
+        let fork = self
+            .transcript
+            .session_id
+            .as_deref()
+            .filter(|_| answered)
+            .and_then(|id| super::resume::branch_point(config, id, text, later));
+        let mut saved = self.to_saved();
+        if let Some(list) = saved.get_mut("items").and_then(Value::as_array_mut) {
+            list.truncate(at);
+        }
+        if fork.is_none() {
+            saved["sessionId"] = Value::Null;
+            saved["folder"] = Value::Null;
+        }
+        saved["fork"] = json!(fork);
+        saved["created"] = now_ms().into();
+        saved["updated"] = now_ms().into();
+        let mut branch = Self::from_saved(&new_id(), &saved);
+        let kept: HashSet<String> = branch
+            .transcript
+            .items
+            .iter()
+            .map(|i| i.id().to_owned())
+            .collect();
+        branch.transcript.images.retain(|id, _| kept.contains(id));
+        branch.unsent.clear();
+        branch.title = if at == 0 {
+            // Named by what it asks.
+            "New Chat".into()
+        } else {
+            format!("{} (branch)", self.title.trim_end_matches(" (branch)"))
+        };
+        Some(branch)
+    }
+
+    /// Not saved again: its file was deleted.
+    pub fn mark_deleted(&mut self) {
+        self.deleted = true;
+    }
+
+    /// Whether Claude was cut off: the chat closed, or Claude Code ended, before the last turn did.
+    pub fn cut_off(&self) -> bool {
+        !self.busy
+            && self
+                .transcript
+                .items
+                .iter()
+                .rev()
+                .filter(|i| super::item_parent(i).is_none())
+                .find(|i| {
+                    !matches!(
+                        i,
+                        ChatItem::Notice { error: false, .. }
+                            | ChatItem::Hook { .. }
+                            | ChatItem::Other { .. }
+                    )
+                })
+                .is_some_and(|i| !matches!(i, ChatItem::Result { .. } | ChatItem::Notice { .. }))
+    }
+
+    pub fn save(&mut self) {
+        if self.transcript.items.is_empty() || self.deleted {
             return;
         }
-        let saved = json!({
-            "id": self.id, "title": self.title, "created": self.created, "updated": self.updated,
-            "sessionId": self.transcript.session_id,
-            "items": self.transcript.items.iter().map(ChatItem::to_json).collect::<Vec<_>>(),
-            "account": self.account,
-            "images": self.transcript.images,
-        });
+        self.saved_at = Some(Instant::now());
         let dir = chats_dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = crate::base::safe_file::write_quick(
             &dir.join(format!("{}.json", self.id)),
-            saved.to_string().as_bytes(),
+            self.to_saved().to_string().as_bytes(),
         );
+    }
+
+    fn to_saved(&self) -> Value {
+        json!({
+            "id": self.id, "title": self.title, "created": self.created, "updated": self.updated,
+            "sessionId": self.transcript.session_id,
+            "fork": self.fork,
+            "items": self.transcript.items.iter().map(ChatItem::to_json).collect::<Vec<_>>(),
+            "account": self.account,
+            "folder": self.folder,
+            "images": self.transcript.images,
+        })
     }
 
     pub fn delete_saved(id: &str) {
@@ -538,8 +764,54 @@ impl ChatSession {
         format!("cds-{:x}", self.requests)
     }
 
+    /// The options with the folder Claude works in: the open one, or (going on with a conversation) the one it began
+    /// in, with the open one beside it. Older versions of Claude Code find a conversation only from its own folder.
+    fn placed(&mut self, options: &Options) -> Options {
+        let open = options.cwd.clone().filter(|p| p.is_dir());
+        if self.folder.is_none()
+            && let Some(id) = &self.transcript.session_id
+        {
+            let config = super::accounts::config_dir(&options.auth);
+            self.folder = super::resume::conversation_folder(&config, id);
+        }
+        let began = self
+            .folder
+            .clone()
+            .filter(|p| self.transcript.session_id.is_some() && p.is_dir());
+        let cwd = began.or_else(|| open.clone()).unwrap_or_else(home);
+        Options {
+            add_dir: open.filter(|o| !super::edits::same(o, &cwd)),
+            cwd: Some(cwd),
+            ..options.clone()
+        }
+    }
+
     /// Starts Claude Code for these options (again, if they changed), resuming the conversation.
     fn start(&mut self, options: &Options, cx: &mut Context<Self>) -> bool {
+        let auth = match &options.auth {
+            Ok(a) => a.clone(),
+            Err(e) => {
+                self.notice(true, e.clone(), cx);
+                return false;
+            }
+        };
+        // Claude Code keeps a conversation in its configuration folder: another folder does not have it.
+        let account = Value::String(options.account.clone());
+        if self.transcript.session_id.is_some()
+            && !self.account.is_null()
+            && conversation_store(&self.account) != conversation_store(&account)
+        {
+            self.transcript.session_id = None;
+            self.fork = None;
+            self.folder = None;
+            self.notice(
+                false,
+                "This chat now runs on another account: Claude goes on in a new conversation, with the messages above given to it as text.",
+                cx,
+            );
+        }
+        self.account = account;
+        let options = &self.placed(options);
         if self
             .process
             .as_ref()
@@ -557,36 +829,15 @@ impl ChatSession {
             );
             return false;
         };
-        let cwd = options
-            .cwd
-            .clone()
-            .filter(|p| p.is_dir())
-            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("."));
-        let auth = match &options.auth {
-            Ok(a) => a.clone(),
-            Err(e) => {
-                self.notice(true, e.clone(), cx);
-                return false;
-            }
-        };
-        // Claude Code keeps a conversation in its configuration folder: on another account it starts afresh.
-        let account = Value::String(options.account.clone());
-        if self.transcript.session_id.is_some()
-            && !self.account.is_null()
-            && self.account != account
-        {
-            self.transcript.session_id = None;
-            self.notice(
-                false,
-                "This chat now runs on another account: Claude starts a new conversation and does not see the messages above.",
-                cx,
-            );
-        }
-        self.account = account;
+        let cwd = options.cwd.clone().unwrap_or_else(home);
+        self.folder = Some(cwd.clone());
         let mut command = Command::new(&path);
         command
-            .args(claude_args(options, self.transcript.session_id.as_deref()))
+            .args(claude_args(
+                options,
+                self.transcript.session_id.as_deref(),
+                self.fork.as_deref(),
+            ))
             .current_dir(&cwd)
             .env("CLAUDE_CODE_ENTRYPOINT", "code-designer")
             // The subscription login is used only when no key is in the environment.
@@ -628,6 +879,7 @@ impl ChatSession {
             return false;
         };
         let (tx, mut rx) = mpsc::unbounded::<Line>();
+        let (said_all, last_words) = std::sync::mpsc::channel::<()>();
         // Output is read on threads of its own: a line at a time, each line one JSON message.
         let out_tx = tx.clone();
         std::thread::spawn(move || {
@@ -639,7 +891,10 @@ impl ChatSession {
                     return;
                 }
             }
-            let _ = out_tx.unbounded_send(Line::Exit(None));
+            // Why it ended is on its error output, read by the other thread. Not waited for long: a program it
+            // started may still hold that open.
+            let _ = last_words.recv_timeout(LAST_WORDS);
+            let _ = out_tx.unbounded_send(Line::Exit);
         });
         let errors = self.stderr.clone();
         if let Ok(mut e) = errors.lock() {
@@ -656,14 +911,25 @@ impl ChatSession {
                     keep_end(&mut e, 4000);
                 }
             }
+            let _ = said_all.send(());
         });
+        self.runs += 1;
+        let run = self.runs;
         let reader = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             while let Some(line) = rx.next().await {
-                let alive = this.update(cx, |this, cx| match line {
-                    Line::Out(v) => this.handle(v, cx),
-                    Line::Exit(code) => this.exited(code, cx),
+                let ours = this.update(cx, |this, cx| {
+                    // Handling a line may have started another process (a lost conversation's), while this one's
+                    // end was already on its way.
+                    if this.process.as_ref().is_none_or(|p| p.run != run) {
+                        return false;
+                    }
+                    match line {
+                        Line::Out(v) => this.handle(v, cx),
+                        Line::Exit => this.exited(cx),
+                    }
+                    true
                 });
-                if alive.is_err() {
+                if !ours.unwrap_or(false) {
                     break;
                 }
             }
@@ -672,6 +938,7 @@ impl ChatSession {
             child,
             stdin,
             fingerprint: options.clone(),
+            run,
             _reader: reader,
         });
         let id = self.request_id();
@@ -685,12 +952,19 @@ impl ChatSession {
         true
     }
 
-    fn exited(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
+    fn exited(&mut self, cx: &mut Context<Self>) {
         let Some(mut p) = self.process.take() else {
             return;
         };
-        let code = code.or_else(|| p.child.wait().ok().and_then(|s| s.code()));
+        let code = exit_code(&mut p.child);
+        self.waiting.clear();
         self.transcript.settle();
+        // Older versions of Claude Code say so here only, not as a result.
+        let lost = self.stderr.lock().is_ok_and(|e| is_lost(&e));
+        if lost && self.transcript.session_id.is_some() {
+            self.conversation_lost(cx);
+            return;
+        }
         cx.emit(Changed);
         cx.notify();
         if self.busy {
@@ -723,8 +997,32 @@ impl ChatSession {
                 cx,
             );
             self.set_busy(false, cx);
+            self.save();
             self.next_in_queue(cx);
         }
+    }
+
+    /// Claude Code no longer has the conversation this chat resumes (it keeps them by account, and removes old ones):
+    /// the chat goes on in a new one, given the messages so far as text. A message that was on its way goes again.
+    fn conversation_lost(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.transcript.session_id = None;
+        self.fork = None;
+        self.folder = None;
+        if super::resume::has_answer(&self.transcript.items) {
+            self.notice(
+                false,
+                "Claude Code no longer has this chat's conversation: Claude goes on in a new one, with the messages above given to it as text.",
+                cx,
+            );
+        }
+        let was_busy = std::mem::take(&mut self.busy);
+        if let Some((id, text, options)) = self.delivered.take().filter(|_| was_busy) {
+            self.deliver(id, text, options, cx);
+        }
+        self.save();
+        cx.emit(Changed);
+        cx.notify();
     }
 
     pub fn stop(&mut self) {
@@ -740,6 +1038,7 @@ impl ChatSession {
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         let changed = self.busy != busy;
         self.busy = busy;
+        self.interrupted &= !changed;
         cx.emit(Changed);
         cx.notify();
         if changed {
@@ -797,32 +1096,37 @@ impl ChatSession {
                 return;
             }
             Some("result") if lost_conversation(&line) && self.transcript.session_id.is_some() => {
-                // Claude Code no longer has the conversation this chat resumes (it keeps them by folder and account,
-                // and may have removed it): the message goes again in a new one instead of every turn failing.
-                self.stop();
-                self.transcript.session_id = None;
-                self.notice(
-                    false,
-                    "Claude Code no longer has this chat's conversation, so Claude starts a new one: it does not see the messages above.",
-                    cx,
-                );
-                self.busy = false;
-                if let Some((id, text, options)) = self.delivered.take() {
-                    self.deliver(id, text, options, cx);
-                }
-                self.save();
-                cx.emit(Changed);
-                cx.notify();
+                self.conversation_lost(cx);
                 return;
             }
             _ => {}
         }
+        let mut line = line;
+        if line.get("type").and_then(Value::as_str) == Some("result")
+            && std::mem::take(&mut self.interrupted)
+        {
+            stopped_by_user(&mut line);
+        }
+        let resumed = self.transcript.session_id.clone();
         self.transcript.ingest(&line);
+        if self.transcript.session_id != resumed {
+            // The branch has its own conversation now.
+            self.fork = None;
+        }
         self.track_edits();
+        self.track_patches(cx);
         self.log_agents(cx);
-        if line.get("type").and_then(Value::as_str) == Some("result") {
+        let kind = |k: &str| line.get(k).and_then(Value::as_str);
+        // Now the conversation can be gone on with: kept at once, not only when the turn ends.
+        if kind("type") == Some("system") && kind("subtype") == Some("init")
+            || self.saved_at.is_none_or(|t| t.elapsed() > SAVE_EVERY)
+        {
+            self.save();
+        }
+        if kind("type") == Some("result") {
             self.updated = now_ms();
             self.busy = false;
+            self.delivered = None;
             self.save();
             self.next_in_queue(cx);
             // The turn is over: what shows AI activity goes back (unless a queued message started another).
@@ -838,6 +1142,11 @@ impl ChatSession {
             .and_then(|p| p.fingerprint.cwd.clone())
     }
 
+    /// The folder Claude works in, when it is a project and not merely the user's own folder.
+    pub fn project(&self) -> Option<PathBuf> {
+        self.cwd().filter(|c| !super::edits::same(c, &home()))
+    }
+
     /// Before a file edit or a change to the game runs (the snapshot hook): the file is saved, or the game's state
     /// (once a turn); then the tool may run.
     fn before_tool(&mut self, request_id: String, input: Value, cx: &mut Context<Self>) {
@@ -850,6 +1159,32 @@ impl ChatSession {
         if let Some(path) = super::edits::edited_path(&tool, &tool_input, self.cwd().as_deref()) {
             self.edits.snapshot(&path);
         }
+        let call = input
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(call) = call {
+            if patches::tells(&tool) {
+                self.patches.insert(call, None);
+            } else if let Some(place) = patches::place(&tool, &tool_input, cx) {
+                cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                    let before = patches::read(&place, cx).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(before) = before {
+                            this.patches.insert(call, Some((place, before)));
+                        }
+                        this.keep_state(request_id, tool, cx);
+                    });
+                })
+                .detach();
+                return;
+            }
+        }
+        self.keep_state(request_id, tool, cx);
+    }
+
+    /// Keeps the game's state before the turn's first change to it; then the tool may run.
+    fn keep_state(&mut self, request_id: String, tool: String, cx: &mut Context<Self>) {
         let needs_state = super::edits::writes_game(&tool)
             && self.edits.current().is_some_and(|t| t.state.is_none());
         if !needs_state {
@@ -870,6 +1205,130 @@ impl ChatSession {
                 });
             }),
         );
+    }
+
+    /// Writes to the game that ran: each gets a card with what it changed.
+    fn track_patches(&mut self, cx: &mut Context<Self>) {
+        if self.patches.is_empty() {
+            return;
+        }
+        let ended: Vec<(String, bool, String)> = self
+            .transcript
+            .items
+            .iter()
+            .rev()
+            .filter_map(|i| match i {
+                ChatItem::Tool {
+                    id, status, result, ..
+                } if *status != ToolStatus::Running && self.patches.contains_key(id) => Some((
+                    id.clone(),
+                    *status == ToolStatus::Done,
+                    result.clone().unwrap_or_default(),
+                )),
+                _ => None,
+            })
+            .collect();
+        for (call, ran, result) in ended {
+            let before = self.patches.remove(&call).flatten();
+            if !ran {
+                continue;
+            }
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let (place, before, after) = match before {
+                    Some((place, before)) => {
+                        let after = patches::read(&place, cx).await?;
+                        (place, before, after)
+                    }
+                    None => patches::told(&result)?,
+                };
+                let value = patches::record(place, before, after, cx).await?;
+                this.update(cx, |this, cx| this.put_patch(&call, value, cx))
+                    .ok()
+            })
+            .detach();
+        }
+    }
+
+    fn put_patch(&mut self, call: &str, mut value: Value, cx: &mut Context<Self>) {
+        let id = format!("patch:{call}");
+        value["id"] = id.clone().into();
+        self.transcript
+            .put_after(call, ChatItem::Other { id, value });
+        self.save();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Puts back what a patch changed, or (undone) applies it again. Memory something else wrote since is left as it
+    /// is unless `force`.
+    pub fn switch_patch(&mut self, id: &str, force: bool, cx: &mut Context<Self>) {
+        let Some(ChatItem::Other { value, .. }) = self.transcript.get(id).cloned() else {
+            return;
+        };
+        let bytes = |k: &str| value.get(k)?.as_str().and_then(patches::bytes_of);
+        let (Some(before), Some(after), Some(address), Some(space)) = (
+            bytes("before"),
+            bytes("after"),
+            value.get("address").and_then(Value::as_u64),
+            value.get("space").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        let place = patches::Place {
+            space: space.to_owned(),
+            address,
+            length: before.len(),
+        };
+        let undone = value.get("undone").and_then(Value::as_bool) == Some(true);
+        let (expected, want) = if undone {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        let game = value.get("game").and_then(Value::as_str);
+        if game.is_some() && patches::game(cx).as_deref() != game {
+            let game = game.unwrap_or_default();
+            crate::platform::notifications::info(
+                cx,
+                format!("This patch is for {game}, which is not running."),
+            );
+            return;
+        }
+        let id = id.to_owned();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let done = patches::put(&place, &expected, want, force, cx).await;
+            let _ = this.update(cx, |this, cx| match done {
+                Ok(()) => {
+                    let Some(ChatItem::Other { mut value, .. }) = this.transcript.get(&id).cloned()
+                    else {
+                        return;
+                    };
+                    value["undone"] = json!(!undone);
+                    this.transcript.upsert(ChatItem::Other { id, value });
+                    this.save();
+                    cx.emit(Changed);
+                    cx.notify();
+                }
+                Err(patches::Problem::Changed) => {
+                    let weak = cx.entity().downgrade();
+                    crate::platform::notifications::with_action(
+                        cx,
+                        format!(
+                            "{:08X} was changed again since, so it was left as it is.",
+                            place.address
+                        ),
+                        "Write It Anyway",
+                        move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| this.switch_patch(&id, true, cx));
+                        },
+                    );
+                }
+                Err(patches::Problem::Other(e)) => {
+                    crate::platform::notifications::info(cx, format!("Not changed: {e}"))
+                }
+            });
+        })
+        .detach();
     }
 
     /// Edits seen in the stream: saved as they start (when the hook did not run), listed once they ran.
@@ -1100,7 +1559,10 @@ impl ChatSession {
                     .unwrap_or("tool")
                     .to_owned();
                 let input = request.get("input").cloned().unwrap_or(json!({}));
-                if self.always_allow.contains(&permission_key(&tool, &input)) {
+                let in_project = self
+                    .project()
+                    .is_some_and(|p| super::allowed::has(&tool, &input, &p));
+                if in_project || self.always_allow.contains(&permission_key(&tool, &input)) {
                     self.respond(
                         &request_id,
                         json!({ "behavior": "allow", "updatedInput": input }),
@@ -1159,6 +1621,12 @@ impl ChatSession {
         } else {
             if decision == Decision::Always {
                 self.always_allow.insert(permission_key(&tool_name, &input));
+            }
+            if decision == Decision::Project
+                && let Some(project) = self.project()
+                && let Some(key) = super::allowed::key(&tool_name, &input, &project)
+            {
+                super::allowed::add(key, &project);
             }
             let mut updated = input.clone();
             if let (Some(answers), Some(obj)) = (answers, updated.as_object_mut())
@@ -1285,6 +1753,7 @@ impl ChatSession {
         }
         self.edits.start_turn(&item_id);
         self.delivered = Some((item_id.clone(), text.clone(), options.clone()));
+        self.updated = now_ms();
         self.set_busy(true, cx);
         if !self.start(&options, cx) {
             self.set_busy(false, cx);
@@ -1301,12 +1770,38 @@ impl ChatSession {
             .flatten()
             .filter_map(|p| super::images::block(std::path::Path::new(p)))
             .collect();
-        // What Studio has now goes with the message, for Claude only (the chat shows what was typed).
-        let text = match studio_context(cx) {
-            Some(c) if !text.trim().is_empty() => {
-                format!("{text}\n\n<studio-context>\n{c}\n</studio-context>")
+        // What Studio has now goes with the message, for Claude only (the chat shows what was typed). Claude Code's
+        // own commands take what follows them as their argument, so they go as typed.
+        let text = if text.trim().is_empty() || is_builtin_command(&text) {
+            text
+        } else {
+            let mut parts = Vec::new();
+            // A chat whose conversation is gone: Claude reads it as text.
+            if self.transcript.session_id.is_none() {
+                let before = self.transcript.items.iter().position(|i| i.id() == item_id);
+                let earlier = &self.transcript.items[..before.unwrap_or(0)];
+                parts.extend(super::resume::recap(earlier, super::resume::RECAP_CHARS));
             }
-            _ => text,
+            parts.push(text);
+            let mut context: Vec<String> = studio_context(cx).into_iter().collect();
+            if let Some(open) = self
+                .process
+                .as_ref()
+                .and_then(|p| p.fingerprint.add_dir.as_ref())
+            {
+                context.push(format!(
+                    "Folder open in Studio now: {} (this conversation began in another, which is still the working \
+                     directory)",
+                    open.display()
+                ));
+            }
+            if !context.is_empty() {
+                parts.push(format!(
+                    "<studio-context>\n{}\n</studio-context>",
+                    context.join("\n")
+                ));
+            }
+            parts.join("\n\n")
         };
         let content = if pictures.is_empty() {
             Value::String(text)
@@ -1320,11 +1815,13 @@ impl ChatSession {
         self.write(&json!({
             "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null, "session_id": session,
         }));
+        self.save();
     }
 
     pub fn interrupt(&mut self) {
         if self.process.is_some() && self.busy {
             let id = self.request_id();
+            self.interrupted = true;
             self.write(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }));
         }
     }
@@ -1339,7 +1836,10 @@ impl Drop for ChatSession {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Decision {
     Allow,
+    /// For the rest of the chat.
     Always,
+    /// In every chat in this folder.
+    Project,
     Deny,
 }
 
@@ -1351,6 +1851,37 @@ fn studio_context(cx: &App) -> Option<String> {
     crate::platform::ai_tools::context(cx)
 }
 
+/// The exit code of a process that closed its output. One that lingers is ended, so the window never waits for it.
+fn exit_code(child: &mut Child) -> Option<i32> {
+    for _ in 0..20 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    child.wait().ok().and_then(|s| s.code())
+}
+
+/// Claude Code's own commands that take what follows as their argument.
+fn is_builtin_command(text: &str) -> bool {
+    matches!(
+        text.split_whitespace().next(),
+        Some("/compact" | "/clear" | "/context" | "/cost" | "/usage")
+    )
+}
+
+/// What Claude Code says when the conversation to resume is gone.
+const NO_CONVERSATION: &str = "No conversation found";
+
+/// What it says when the message to branch at is not in it (compacted away).
+const NO_MESSAGE: &str = "No message found with message.uuid";
+
+fn is_lost(error: &str) -> bool {
+    error.contains(NO_CONVERSATION) || error.contains(NO_MESSAGE)
+}
+
 /// A failed result because the conversation to resume is gone ("No conversation found with session ID: …").
 fn lost_conversation(result: &Value) -> bool {
     result.get("is_error").and_then(Value::as_bool) == Some(true)
@@ -1360,12 +1891,28 @@ fn lost_conversation(result: &Value) -> bool {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .any(|e| e.contains("No conversation found"))
+            .any(is_lost)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_the_user_stopped_is_not_an_error() {
+        let mut t = Transcript::default();
+        let mut line = json!({"type": "result", "is_error": true, "subtype": "error_during_execution",
+            "errors": ["[ede_diagnostic] result_type=user"]});
+        stopped_by_user(&mut line);
+        t.ingest(&line);
+        assert!(
+            matches!(t.items.last(), Some(ChatItem::Result { text: Some(x), .. }) if x == STOPPED)
+        );
+        // One that ended well just before stays as it is.
+        let mut line = json!({"type": "result", "is_error": false, "result": "done"});
+        stopped_by_user(&mut line);
+        assert_eq!(line["result"], "done");
+    }
 
     #[test]
     fn starts_claude_code_as_the_web_build_does() {
@@ -1375,7 +1922,7 @@ mod tests {
             permission_mode: "plan".into(),
             ..Default::default()
         };
-        let args = claude_args(&options, Some("s1"));
+        let args = claude_args(&options, Some("s1"), None);
         assert_eq!(
             &args[..5],
             [
@@ -1402,7 +1949,7 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            !claude_args(&ask, None)
+            !claude_args(&ask, None, None)
                 .iter()
                 .any(|a| a == "--permission-mode")
         );
@@ -1489,6 +2036,92 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_cut_off_comes_back_ready_to_go_on() {
+        let saved = |items: Value| {
+            json!({ "id": "abcd-1234", "title": "Pad", "sessionId": "s1", "folder": "/w/game",
+                    "images": { "u2": ["a.png"] }, "items": items })
+        };
+        // Studio closed while a tool ran, with a message waiting.
+        let chat = ChatSession::from_saved(
+            "abcd-1234",
+            &saved(json!([
+                { "kind": "user", "id": "u1", "text": "Find it" },
+                { "kind": "tool", "id": "t1", "name": "Bash", "input": {}, "status": "running" },
+                { "kind": "user", "id": "u2", "text": "and patch it", "queued": true },
+            ])),
+        );
+        assert!(chat.cut_off());
+        assert!(matches!(
+            chat.transcript.get("t1"),
+            Some(ChatItem::Tool {
+                status: ToolStatus::Error,
+                ..
+            })
+        ));
+        assert_eq!(
+            chat.transcript.items.len(),
+            2,
+            "the waiting message was not sent"
+        );
+        assert_eq!(chat.unsent, [("and patch it".into(), vec!["a.png".into()])]);
+        // What it goes on with is kept when it is saved again.
+        let again = chat.to_saved();
+        assert_eq!(
+            (&again["sessionId"], &again["folder"]),
+            (&json!("s1"), &json!("/w/game"))
+        );
+        // A turn that ended was not cut off, whatever cards follow it.
+        let chat = ChatSession::from_saved(
+            "abcd-1234",
+            &saved(json!([
+                { "kind": "user", "id": "u1", "text": "Find it" },
+                { "kind": "result", "id": "r1", "isError": false },
+                { "kind": "edits", "id": "edits:u1", "files": [] },
+            ])),
+        );
+        assert!(!chat.cut_off());
+        assert!(!ChatSession::new("abcd-1234".into()).cut_off());
+    }
+
+    #[test]
+    fn a_conversation_goes_on_in_the_folder_it_began_in() {
+        let began = std::env::temp_dir();
+        let open = std::env::current_dir().unwrap();
+        let options = Options {
+            cwd: Some(open.clone()),
+            ..Default::default()
+        };
+        let mut chat = ChatSession::new("abcd-1234".into());
+        chat.folder = Some(began.clone());
+        // A new conversation begins in the open folder.
+        let placed = chat.placed(&options);
+        assert_eq!((placed.cwd, placed.add_dir), (Some(open.clone()), None));
+        // An old one goes on where it began, with the open folder beside it.
+        chat.transcript.session_id = Some("s1".into());
+        let placed = chat.placed(&options);
+        assert_eq!(placed.cwd, Some(began.clone()));
+        assert_eq!(placed.add_dir, Some(open.clone()));
+        assert!(
+            claude_args(&placed, Some("s1"), None)
+                .windows(2)
+                .any(|w| w[0] == "--add-dir" && Path::new(&w[1]) == open)
+        );
+        // Its folder is gone: the open one.
+        chat.folder = Some(began.join("no-such-folder"));
+        assert_eq!(chat.placed(&options).cwd, Some(open));
+    }
+
+    #[test]
+    fn accounts_that_share_a_folder_share_conversations() {
+        let store = |a: Value| conversation_store(&a).map(str::to_owned);
+        assert_eq!(store(json!("subscription")), store(json!("apiKey")));
+        assert_eq!(store(Value::Null), store(json!("apiKey")));
+        assert_ne!(store(json!("claude:a1")), store(json!("subscription")));
+        // The web build saves an added account's id alone.
+        assert_eq!(store(json!("claude:a1")), store(json!("a1")));
+    }
+
+    #[test]
     fn always_allows_a_command_exactly_and_other_tools_by_name() {
         assert_eq!(
             permission_key("Bash", &json!({"command": "npm test"})),
@@ -1506,5 +2139,46 @@ mod tests {
         assert_eq!(text, "éé");
         keep_end(&mut text, 5);
         assert_eq!(text, "éé");
+    }
+
+    #[test]
+    fn a_branch_holds_what_came_before_the_message() {
+        let mut chat = ChatSession::new(new_id());
+        chat.title = "Jump".into();
+        chat.transcript.session_id = Some("s1".into());
+        let user = |id: &str, text: &str| json!({"kind": "user", "id": id, "text": text});
+        let items = [
+            user("u1", "Find it"),
+            json!({"kind": "text", "id": "x1", "text": "There."}),
+            user("u2", "Change it"),
+        ];
+        for i in items {
+            chat.transcript.upsert(ChatItem::from_json(&i).unwrap());
+        }
+        let config = Path::new("no-such-folder");
+        let branch = chat.branched("u2", config).unwrap();
+        let ids: Vec<_> = branch.transcript.items.iter().map(|i| i.id()).collect();
+        assert_eq!(ids, ["u1", "x1"]);
+        assert_eq!(branch.title, "Jump (branch)");
+        assert_ne!(branch.id, chat.id);
+        // No conversation of Claude Code's to copy: Claude is told what was said instead.
+        assert!(branch.transcript.session_id.is_none() && branch.fork.is_none());
+        assert_eq!(chat.transcript.items.len(), 3, "this one stays");
+        assert_eq!(chat.branched("u1", config).unwrap().title, "New Chat");
+        assert!(chat.branched("x1", config).is_none());
+
+        let args = claude_args(&Options::default(), Some("s1"), Some("m1"));
+        let at = args.iter().position(|a| a == "--resume").unwrap();
+        assert_eq!(
+            args[at..at + 5],
+            [
+                "--resume",
+                "s1",
+                "--fork-session",
+                "--resume-session-at",
+                "m1"
+            ]
+        );
+        assert!(is_lost("No message found with message.uuid of: m1"));
     }
 }

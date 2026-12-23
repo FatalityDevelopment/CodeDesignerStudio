@@ -166,7 +166,12 @@ pub fn argument_tokens(input: &Value, max_chars: usize) -> Vec<(String, Rgba)> {
         }
         let (text, colour) = match v {
             Value::String(s) => {
-                let short: String = s.chars().take(40).collect();
+                // One line, whatever the text: a script's lines run on.
+                let short: String = s
+                    .chars()
+                    .take(40)
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
                 let more = if s.chars().count() > 40 { "…" } else { "" };
                 (format!("\"{short}{more}\""), colour::string())
             }
@@ -236,6 +241,8 @@ mod tests {
         assert_eq!(text, "address=4096 space=\"ee\"");
         assert_eq!(t[1].1, colour::address());
         assert_eq!(t[4].1, colour::string());
+        let script = argument_tokens(&json!({"source": "nop\njr ra"}), 80);
+        assert_eq!(script[1].0, "\"nop jr ra\"");
     }
 
     #[test]
