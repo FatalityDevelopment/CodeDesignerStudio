@@ -128,6 +128,34 @@ impl Zed {
         self.insert(self.nodes.len(), name, data, children);
     }
 
+    pub fn rename(&mut self, index: usize, name: &str) {
+        self.remember(name);
+        name.clone_into(&mut self.nodes[index].name);
+    }
+
+    /// The first record with this name, in any case.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.nodes
+            .iter()
+            .position(|n| n.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Adds a record with all under it beside the outermost ones.
+    pub fn add(&mut self, tree: &Tree) -> usize {
+        let at = self.nodes.len();
+        self.put(at, tree);
+        self.root_value += 1;
+        at
+    }
+
+    /// Takes an outermost record out, or any other.
+    pub fn cut(&mut self, index: usize) {
+        if self.parents()[index].is_none() {
+            self.root_value = self.root_value.saturating_sub(1);
+        }
+        self.remove(index);
+    }
+
     fn insert(&mut self, at: usize, name: &str, data: Vec<u8>, children: u32) {
         self.remember(name);
         self.nodes.insert(
@@ -252,17 +280,16 @@ impl Zed {
         }
     }
 
+    /// One past the last record it put in.
+    fn put(&mut self, at: usize, t: &Tree) -> usize {
+        self.insert(at, &t.name, t.data.clone(), t.children.len() as u32);
+        t.children.iter().fold(at + 1, |at, c| self.put(at, c))
+    }
+
     /// Puts `tree` in as the last child of `parent`; where it is now.
     pub fn append(&mut self, parent: usize, tree: &Tree) -> usize {
-        fn put(z: &mut Zed, at: &mut usize, t: &Tree) {
-            z.insert(*at, &t.name, t.data.clone(), t.children.len() as u32);
-            *at += 1;
-            for c in &t.children {
-                put(z, at, c);
-            }
-        }
         let start = self.end(parent);
-        put(self, &mut start.clone(), tree);
+        self.put(start, tree);
         self.nodes[parent].children += 1;
         start
     }

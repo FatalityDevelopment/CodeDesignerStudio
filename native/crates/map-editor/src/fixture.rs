@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 use crate::{
     bytes::{put, put_f32, put_u32},
     matrix::{Matrix, Vec3, compose},
-    zipper::{zdb::Archive, zed::Zed},
+    zipper::{
+        rdr::build::{T, build},
+        zdb::Archive,
+        zed::Zed,
+    },
 };
 
 fn nparams(at: Vec3) -> Vec<u8> {
@@ -35,17 +39,35 @@ fn visuals(z: &mut Zed) {
     z.push("vparams", vec![0; 16], 0);
 }
 
+/// A level square that is solid.
+fn face(z: &mut Zed, y: f32, half: f32) {
+    z.push("di", vec![], 2);
+    z.push(
+        "params",
+        vec![0, 0, 0, 0, 3, 0, 0, 0, 0x13, 0x64, 0, 0x44],
+        0,
+    );
+    let corners = [[-1., 1.], [1., 1.], [1., -1.], [-1., -1.]];
+    let points: Vec<f32> = corners
+        .into_iter()
+        .flat_map(|[x, z]| [x * half, y, z * half, 0.])
+        .collect();
+    z.push("points", floats(&points, 64), 0);
+}
+
 pub fn geo() -> Vec<u8> {
     let mut z = Zed::default();
     z.push("models", vec![], 3);
     node(&mut z, "crate", [0.; 3], 2);
     visuals(&mut z);
     z.push("di", vec![], 1);
-    z.push("region", vec![1; 24], 0);
+    face(&mut z, 2., 1.);
     node(&mut z, "tree", [0.; 3], 1);
     visuals(&mut z);
-    node(&mut z, "worldmodel", [0.; 3], 2);
+    node(&mut z, "worldmodel", [0.; 3], 3);
     visuals(&mut z);
+    z.push("di", vec![], 1);
+    face(&mut z, 0., 100.);
     z.push("children", vec![], 2);
     for (name, at) in [("crate_1", [10., 0., 20.]), ("crate_2", [-30., 0., 5.])] {
         node(&mut z, name, at, 1);
@@ -198,10 +220,67 @@ pub fn aimaps() -> Vec<u8> {
     d
 }
 
-pub fn files() -> [(&'static str, Vec<u8>); 6] {
+/// The mission: an action on a crate and one on what is not there, an objective and a guard.
+pub fn mission() -> Vec<u8> {
+    use T::{F, I, L, S};
+    let field = |name, values| L(vec![S(name), L(values)]);
+    let action = |node| {
+        L(vec![
+            S("node"),
+            L(vec![S(node)]),
+            S("range"),
+            L(vec![I(40)]),
+            S("one_shot"),
+            L(vec![]),
+        ])
+    };
+    let actions = field("actions", vec![action("crate_1"), action("door_9")]);
+    let objectives = field(
+        "HUD_OBJECTIVES",
+        vec![L(vec![
+            field("NAME", vec![S("_FIND_")]),
+            field("LOCATION", vec![F(10.), F(20.)]),
+        ])],
+    );
+    let guard = L(vec![
+        field("name", vec![S("guard1")]),
+        field("character", vec![S("guard")]),
+        L(vec![S("setup"), L(vec![L(vec![S("Alpha1"), I(1)])])]),
+        field("team", vec![I(2)]),
+        L(vec![S("ai_params"), L(vec![field("sight", vec![F(80.)])])]),
+    ]);
+    let mut z = Zed::default();
+    for (name, table) in [
+        ("actions.rdr", vec![actions]),
+        ("hudobjectives.rdr", vec![objectives]),
+        ("vehicles.rdr", vec![L(vec![guard])]),
+    ] {
+        z.push(name, build(table).to_bytes(), 0);
+        z.root_value += 1;
+    }
+    z.to_bytes()
+}
+
+pub fn texts() -> Vec<u8> {
+    use T::{L, S};
+    let text = L(vec![
+        S("MSG_ID"),
+        L(vec![S("_FIND_")]),
+        S("LOCALIZED"),
+        L(vec![S("Find the crate")]),
+    ]);
+    let mut z = Zed::default();
+    z.push("tst_loc.rdr", build(vec![text]).to_bytes(), 0);
+    z.root_value = 1;
+    z.to_bytes()
+}
+
+pub fn files() -> [(&'static str, Vec<u8>); 8] {
     [
         ("AIMAPS.MPS", aimaps()),
         ("CLUTTER.ZAR", clutter()),
+        ("READERM.ZAR", mission()),
+        ("TSTLOC.ZAR", texts()),
         ("TST_GEO.ZED", geo()),
         ("TST_MDL.ZED", models()),
         ("TST_PAL.ZED", palettes()),

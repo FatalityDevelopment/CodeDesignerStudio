@@ -5,11 +5,12 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{App, Entity};
 use map_editor::{
-    matrix::position_of,
+    matrix::{Vec3, position_of},
+    prefabs,
     render::{self, Camera, View},
     scene::{Layer, Scene, Target},
     session,
-    zipper::geo::At,
+    zipper::{collision, geo::At, mission},
 };
 use serde_json::{Value, json};
 
@@ -42,6 +43,20 @@ made from the placed prop nearest to it; answers newGeoIndex\n\
 newClutterIndex), {op: deleteClutter, clutterIndex}: trees, bushes, grass and rocks, which have one scale for all directions\n\
 - {op: movePoint, name, position}, {op: setPoint, name, newName?, team?, kind?, position?}, {op: addPoint, name, kind, \
 position, team?}, {op: removePoint, name}: starts and waypoints; kind is start, waypoint or other; their height is the floor's\n\
+- {op: setCollision, model, shape?: box | mesh | definition | none, boxes?: [{min, max}], like?, material?, bottom?}: what is \
+solid of a model, wherever it is placed; {op: clearCollision, geoIndices? | visuals? | area?: [minX, minZ, maxX, maxZ] | all?, \
+references?}: the world's own ground and walls, with the props' too for references: true\n\
+- {op: traversalFace, geoIndex, profile: climb | ladder, side: +X | -X | +Z | -Z, or face from assets_map_actions}: makes a side \
+climbable; {op: addLadder, position (its foot), top, yaw? (the way it faces, 0 is +Z), width?, name?}\n\
+- {op: fitGrid, map?, floor?: lowest | highest}: sets where the AI can walk by what is solid now\n\
+- {op: mapAction, row (-1 adds one), fields: {node: [name], range?: [n], elevation?, points?, team?, anim?: [..], valve?, bitmap?, \
+descriptor?, type?, one_shot?: [], tcm?: []}, renamePlacement? (a prop's geoIndex, to give it the node's name)}, without fields it \
+deletes the row; {op: clearActions, dangling?: true for only those on what is gone}\n\
+- {op: mapTable, table, path, values}: one field of a mission table (assets_map_tables), as many values as it has and of their types; \
+{op: mapText, key, text}\n\
+- {op: placePrefab, prefab, position, yaw?}\n\
+- {op: clearMap, props?, clutter?, world?, collision?, actions?: false to leave them, keepModels?, keepVisuals?}: a blank map; \
+{op: pruneAssets, models?, textures?: false to leave them, keep?: [names]}: takes out what nothing uses\n\
 - {op: batch, ops: [...]}: all of them as one step, or none when one fails; indices are those after the ones before it\n\
 dryRun: true in any of them only tells what it would do. label names the step for undo.";
 
@@ -237,9 +252,135 @@ fn tools() -> Vec<AiTool> {
             },
         ),
     ];
+    out.extend(mission_tools());
+    out.extend(prefab_tools());
     out.extend([texture(), view()]);
     out.extend(changes());
     out
+}
+
+fn mission_tools() -> Vec<AiTool> {
+    vec![
+        reads(
+            "assets_map_tables",
+            "The map's mission: objectives, actors (who is there, with what model, weapons and gear, where they start), AI settings, \
+             the world's light and fog, extents, cameras, valves, moving textures, and the texts they use. path is what mapTable takes. \
+             With table, all of one table (vehicles.rdr) as it is stored: [atom, type, value or count, items].",
+            json!({ "table": string("One table, whole.") }),
+            &[],
+            |m, args| {
+                let p = &m.session.package;
+                match arg(args, "table") {
+                    Some(name) => mission::raw_table(p, &name),
+                    None => mission::tables(p),
+                }
+            },
+        ),
+        reads(
+            "assets_map_actions",
+            "What can be acted on: doors, switches, places for a bomb. rows are the actions, targets the scene's nodes they can be on \
+             (with the faces traversalFace takes), then the valves, animations and icons an action can name.",
+            json!({ "query": string("Only targets with this in their path.") }),
+            &[],
+            |m, args| {
+                let mut v = mission::actions(&m.session.package)?;
+                let words = arg(args, "query").unwrap_or_default().to_lowercase();
+                if let Some(list) = v["targets"].as_array_mut() {
+                    list.retain(|t| {
+                        let path = t["path"].as_str().unwrap_or_default();
+                        path.to_lowercase().contains(&words)
+                    });
+                }
+                Ok(v)
+            },
+        ),
+        reads(
+            "assets_map_collision",
+            "What is solid: how many faces the world and the props have, the props with none, and the faces in an area. With model, that \
+             model's own faces in its own space.",
+            json!({
+                "model": string("A model, for its own faces."),
+                "area": array("[minX, minZ, maxX, maxZ]: only faces whose middle is in it.", json!({ "type": "number" })),
+                "maxFaces": number("How many faces to list (default 200; 0 for only the counts)."),
+            }),
+            &[],
+            |m, args| collision::describe(&m.session.package, args),
+        ),
+        reads(
+            "assets_character_gear",
+            "Which kinds of character are drawn with a model and what each carries and wears, and all the gear there is, with its bone and place.",
+            json!({ "model": string("A character's model (MESH_seal_A_woodland).") }),
+            &[],
+            |m, args| {
+                Ok(mission::character_gear(
+                    &m.session.package,
+                    arg(args, "model").as_deref(),
+                ))
+            },
+        ),
+        reads(
+            "assets_weapons",
+            "The game's weapons from the ZWEAPON.ZAR beside the map: name, model and every setting.",
+            json!({}),
+            &[],
+            |m, _| Ok(mission::weapons(&m.session.package)),
+        ),
+    ]
+}
+
+fn prefab_tools() -> Vec<AiTool> {
+    let folder =
+        || maps::prefab_folder().ok_or_else(|| "There is no folder for prefabs.".to_owned());
+    vec![
+        AiTool::sync(
+            "assets_list_prefabs",
+            Risk::Read,
+            "The prefabs: groups of props and clutter kept to be placed with the op placePrefab, in any map that has their models.",
+            object(json!({}), &[]),
+            move |_, _| Ok(text(prefabs::list(&folder()?))),
+        ),
+        AiTool::sync(
+            "assets_save_prefab",
+            Risk::Write,
+            "Keeps placed props and clutter as a prefab.",
+            object(
+                json!({
+                    "session": session_arg(),
+                    "name": string("Its name: letters, digits, spaces, _, . and -."),
+                    "geoIndices": array("The props.", json!({ "type": "integer" })),
+                    "clutterIndices": array("The clutter.", json!({ "type": "integer" })),
+                    "origin": array("[x, y, z] it is placed by; the middle on the ground unless given.", json!({ "type": "number" })),
+                    "replace": boolean("Write over a prefab of the same name."),
+                }),
+                &["name"],
+            ),
+            move |args, cx| {
+                let map = map(args, cx)?;
+                let list = |key: &str, at: fn(usize) -> At| -> Vec<At> {
+                    let all = args[key].as_array().into_iter().flatten();
+                    all.filter_map(|v| v.as_u64().map(|v| at(v as usize)))
+                        .collect()
+                };
+                let mut at = list("geoIndices", At::Geo);
+                at.extend(list("clutterIndices", At::Clutter));
+                let origin = place(args, "origin")?;
+                let replace = flag(args, "replace") == Some(true);
+                let p = &map.read(cx).session.package;
+                prefabs::save(&folder()?, p, &need(args, "name")?, &at, origin, replace).map(text)
+            },
+        ),
+        AiTool::sync(
+            "assets_delete_prefab",
+            Risk::Write,
+            "Deletes a prefab for good. Maps it was placed in keep what was placed.",
+            object(json!({ "name": string("Its name.") }), &["name"]),
+            move |args, _| {
+                let name = need(args, "name")?;
+                prefabs::delete(&folder()?, &name)?;
+                Ok(format!("Deleted {name}."))
+            },
+        ),
+    ]
 }
 
 fn changes() -> Vec<AiTool> {
@@ -393,22 +534,24 @@ fn texture() -> AiTool {
     )
 }
 
+/// An argument that is a place.
+fn place(args: &Value, key: &str) -> Result<Option<Vec3>, String> {
+    let Some(list) = args.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let v: Vec<f32> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_f64().map(|v| v as f32))
+        .collect();
+    v.try_into()
+        .map(Some)
+        .map_err(|_| format!("{key} is [x, y, z]."))
+}
+
 /// Where to look from, for `assets_view`.
 fn camera(args: &Value, scene: &Scene) -> Result<Camera, String> {
-    let place = |key: &str| -> Result<Option<[f32; 3]>, String> {
-        let Some(list) = args.get(key).filter(|v| !v.is_null()) else {
-            return Ok(None);
-        };
-        let v: Vec<f32> = list
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_f64().map(|v| v as f32))
-            .collect();
-        v.try_into()
-            .map(Some)
-            .map_err(|_| format!("{key} is [x, y, z]."))
-    };
     let mut camera = Camera::framing(scene.min, scene.max);
     if let Some(yaw) = args["yaw"].as_f64() {
         camera.yaw = yaw as f32;
@@ -423,7 +566,7 @@ fn camera(args: &Value, scene: &Scene) -> Result<Camera, String> {
         (_, Some(i), _) => Some(At::Clutter(i)),
         _ => None,
     };
-    let mut target = place("target")?;
+    let mut target = place(args, "target")?;
     if let Some(at) = at {
         let i = scene.instances.iter().position(|i| i.at == at);
         let matrix = i.and_then(|i| on(&Target::Instance(i)));
@@ -437,7 +580,7 @@ fn camera(args: &Value, scene: &Scene) -> Result<Camera, String> {
             &matrix.ok_or_else(|| format!("No point is named {name}."))?,
         ));
     }
-    if let Some(eye) = place("position")? {
+    if let Some(eye) = place(args, "position")? {
         camera.eye = eye;
         if let Some(t) = target {
             camera.look_at(t);

@@ -4,6 +4,8 @@
 pub mod bytes;
 pub mod gizmo;
 pub mod matrix;
+pub mod ops;
+pub mod prefabs;
 pub mod render;
 pub mod safe_file;
 pub mod scene;

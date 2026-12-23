@@ -77,8 +77,16 @@ struct Table {
 
 /// The first AI map, whose grid the points are in.
 pub fn grid(mps: &[u8]) -> Option<Grid> {
-    let end = mps.len().checked_sub(0x80)?;
-    (0x28..=end).step_by(4).find_map(|at| {
+    all_grids(mps).next()
+}
+
+pub fn grids(mps: &[u8]) -> Vec<Grid> {
+    all_grids(mps).collect()
+}
+
+fn all_grids(mps: &[u8]) -> impl Iterator<Item = Grid> {
+    let end = (mps.len() + 1).saturating_sub(0x80);
+    (0x28..end).step_by(4).filter_map(move |at| {
         if u32(mps, at).ok()? != 0x17 {
             return None;
         }
@@ -123,7 +131,13 @@ impl Grid {
 
     /// The floor in a cell. The grid keeps, a row, where its cells start and end and the index of the first, and
     /// 8 bytes a cell, with the height in 11 bits between the grid's lowest and highest.
-    pub fn floor(&self, mps: &[u8], [x, z]: [u32; 2]) -> Option<f32> {
+    pub fn floor(&self, mps: &[u8], cell: [u32; 2]) -> Option<f32> {
+        let level = u16(mps, self.cell_at(mps, cell)? + 1).ok()? & 0x7FF;
+        Some(self.min[1] + level as f32 / 2047. * (self.max[1] - self.min[1]))
+    }
+
+    /// Where a cell's bytes are, when the grid keeps it.
+    pub fn cell_at(&self, mps: &[u8], [x, z]: [u32; 2]) -> Option<usize> {
         if x >= self.width || z >= self.height {
             return None;
         }
@@ -136,11 +150,8 @@ impl Grid {
             return None;
         }
         let index = u32(mps, row + 4).ok()?.checked_add(x - first)?;
-        if index >= count {
-            return None;
-        }
-        let level = u16(mps, cells + index as usize * 8 + 1).ok()? & 0x7FF;
-        Some(self.min[1] + level as f32 / 2047. * (self.max[1] - self.min[1]))
+        let at = cells + index as usize * 8;
+        (index < count && at + 8 <= mps.len()).then_some(at)
     }
 
     /// The floor under a place.

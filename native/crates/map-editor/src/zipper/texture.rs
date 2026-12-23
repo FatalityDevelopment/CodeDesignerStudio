@@ -10,7 +10,7 @@ use crate::{
     bytes::{slice, u16, u32},
 };
 
-use super::model::alpha_blends;
+use super::{model::alpha_blends, zed::Zed};
 
 const HEADER: usize = 0x20;
 
@@ -75,6 +75,8 @@ pub struct Header {
     wide: bool,
     /// The palette it is drawn with, when it needs one.
     pub palette: Option<u32>,
+    /// Where the pixels end and the registers start.
+    pub tail: usize,
     /// Whether it stops at its edges instead of repeating, across and up.
     pub clamp: [bool; 2],
     /// Pixels fainter than this are not drawn.
@@ -169,7 +171,11 @@ pub fn parse_header(d: &[u8]) -> Res<Header> {
             .map(|b| HEADER + pixels * b / 8)
             .filter(|t| *t > HEADER && *t <= d.len()),
     );
-    let gs = tails.into_iter().find_map(|t| registers(&d[t..]));
+    let gs = tails
+        .into_iter()
+        .find_map(|t| Some((t, registers(&d[t..])?)));
+    let tail = gs.map_or(d.len().min(HEADER + declared), |(t, _)| t);
+    let gs = gs.map(|(_, gs)| gs);
 
     let form = match gs {
         Some(gs) => Form::of_psm(gs.psm).expect("registers() checked it"),
@@ -194,10 +200,74 @@ pub fn parse_header(d: &[u8]) -> Res<Header> {
         form,
         wide: form == Form::Rgb24 && sane && declared == pixels * 4,
         palette: matches!(form, Form::Index8 | Form::Index4).then_some(gs.palette),
+        tail,
         clamp: gs.clamp,
         alpha_test: gs.alpha_test,
         blend: gs.blend,
     })
+}
+
+/// A texture's registers: where each is, its number and its value.
+pub fn values(d: &[u8]) -> Res<Vec<(usize, u32, u64)>> {
+    let tail = parse_header(d)?.tail;
+    Ok((tail..(d.len() + 1).saturating_sub(16))
+        .step_by(16)
+        .filter_map(|at| {
+            let word = |k| u32(d, at + k).ok();
+            let number = word(8)?;
+            (word(12)? == 0 && number <= 0x7F).then_some((
+                at,
+                number,
+                word(0)? as u64 | (word(4)? as u64) << 32,
+            ))
+        })
+        .collect())
+}
+
+/// The `texdat` of a texture's record.
+pub fn data_of(z: &Zed, record: usize) -> Option<usize> {
+    z.child(record, "texdat")
+        .filter(|i| z.nodes[*i].data.len() >= HEADER)
+}
+
+/// The texture's number in its file, which its smaller copies are named by.
+pub fn number(d: &[u8]) -> u32 {
+    u32(d, 8).unwrap_or_default()
+}
+
+/// The records of a file's textures.
+pub fn records(z: &Zed) -> Vec<usize> {
+    (0..z.nodes.len())
+        .filter(|i| z.nodes[*i].name.to_lowercase().ends_with(".tif"))
+        .collect()
+}
+
+/// A texture's record with those of its smaller copies, the largest first.
+pub fn with_levels(z: &Zed, record: usize) -> Vec<usize> {
+    let mut out = vec![record];
+    let Some(own) = data_of(z, record).map(|i| &z.nodes[i].data) else {
+        return out;
+    };
+    let levels: Vec<u32> = values(own)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, r, _)| matches!(r, 0x34 | 0x35))
+        .flat_map(|(_, _, v)| [0, 20, 40].map(|s| (v >> s & 0x3FFF) as u32))
+        .filter(|n| *n != 0 && *n != number(own))
+        .collect();
+    if levels.is_empty() {
+        return out;
+    }
+    let numbered: HashMap<u32, usize> = records(z)
+        .into_iter()
+        .filter_map(|r| Some((number(&z.nodes[data_of(z, r)?].data), r)))
+        .collect();
+    for r in levels.iter().filter_map(|n| numbered.get(n)) {
+        if !out.contains(r) {
+            out.push(*r);
+        }
+    }
+    out
 }
 
 /// A palette's `buf`: 1024 bytes of 32-bit colours or 512 of 16-bit ones, in the order the GS keeps them.

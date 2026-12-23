@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 
 use crate::{
     Res,
-    matrix::{Matrix, compose, inverse, multiply, position_of, scale_of, yaw_of},
+    matrix::{position_of, scale_of, yaw_of},
+    ops, prefabs,
     zipper::{
-        edits::{self, Changed},
         geo::{At, Instance, Kind, Scene, is_sky},
-        package::{File, ModelKind, Package, Role},
+        package::{ModelKind, Package, Role},
         points, save,
         texture::parse_header,
     },
@@ -40,6 +40,8 @@ pub struct Session {
     modified: Option<SystemTime>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// The folder prefabs are kept in.
+    pub prefabs: Option<PathBuf>,
     /// Goes up with every change, so that what is made from the package knows when it is old.
     pub revision: u64,
 }
@@ -57,6 +59,7 @@ impl Session {
             package,
             undo: Vec::new(),
             redo: Vec::new(),
+            prefabs: None,
             revision: 0,
         })
     }
@@ -132,18 +135,11 @@ impl Session {
         let mut package = self.package.clone();
         let mut before: Vec<(String, Arc<[u8]>)> = Vec::new();
         let (mut labels, mut results) = (Vec::new(), Vec::new());
-        let batch = op["op"] == "batch";
-        let ops = if batch {
-            op["ops"]
-                .as_array()
-                .filter(|o| !o.is_empty())
-                .ok_or("A batch needs \"ops\", a list of edits.")?
-                .as_slice()
-        } else {
-            std::slice::from_ref(op)
-        };
+        let batch = op["op"] == "batch" || op["op"] == "placePrefab";
+        let mut ops = Vec::new();
+        self.flatten(op, 0, &mut ops)?;
         for (i, op) in ops.iter().enumerate() {
-            let (label, changed, answer) = make(&package, op).map_err(|e| {
+            let (label, changed, answer) = ops::make(&package, op).map_err(|e| {
                 if batch {
                     format!("Edit {} of the batch failed, so none was made. {e}", i + 1)
                 } else {
@@ -151,6 +147,9 @@ impl Session {
                 }
             })?;
             for (name, data) in changed {
+                if package.file(&name).is_ok_and(|f| *f.data == *data) {
+                    continue;
+                }
                 let old = package.replace(&name, data.into())?;
                 if !before.iter().any(|(n, _)| *n == name) {
                     before.push((name, old));
@@ -163,16 +162,19 @@ impl Session {
             .as_str()
             .map_or_else(|| labels.join("; "), str::to_owned);
         let changed: Vec<String> = before.iter().map(|(n, _)| n.clone()).collect();
-        self.package = package;
-        self.undo.push(Step {
-            label: label.clone(),
-            files: before,
-        });
-        if self.undo.len() > STEPS {
-            self.undo.remove(0);
+        // An edit that found nothing to change is not a step.
+        if !changed.is_empty() {
+            self.package = package;
+            self.undo.push(Step {
+                label: label.clone(),
+                files: before,
+            });
+            if self.undo.len() > STEPS {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+            self.revision += 1;
         }
-        self.redo.clear();
-        self.revision += 1;
         let mut out = json!({
             "result": { "revision": self.revision, "description": label, "changed": changed },
         });
@@ -182,6 +184,32 @@ impl Session {
             out.as_object_mut().expect("an object").extend(answer);
         }
         Ok(out)
+    }
+
+    /// The edits of a batch, those of the batches and prefabs in it too.
+    fn flatten(&self, op: &Value, depth: usize, out: &mut Vec<Value>) -> Res<()> {
+        let list = match op["op"].as_str() {
+            Some("batch") => op["ops"]
+                .as_array()
+                .filter(|o| !o.is_empty())
+                .ok_or("A batch needs \"ops\", a list of edits.")?
+                .clone(),
+            Some("placePrefab") => {
+                let dir = self.prefabs.as_ref().ok_or("There are no prefabs here.")?;
+                let name = ops::text(op, "prefab")?;
+                let yaw = op["yaw"].as_f64().unwrap_or(0.) as f32;
+                prefabs::edits(dir, name, ops::position(op)?, yaw)?
+            }
+            _ => {
+                out.push(op.clone());
+                return Ok(());
+            }
+        };
+        if depth > 8 {
+            return Err("The batches are too deep in one another.".into());
+        }
+        list.iter()
+            .try_for_each(|op| self.flatten(op, depth + 1, out))
     }
 
     // -- saving
@@ -569,270 +597,6 @@ fn indices(at: At) -> (Option<usize>, Option<usize>) {
     }
 }
 
-// -- the arguments of an edit
-
-fn text<'a>(op: &'a Value, key: &str) -> Res<&'a str> {
-    op[key]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| format!("This edit needs \"{key}\"."))
-}
-
-fn index(op: &Value, key: &str) -> Res<usize> {
-    op[key]
-        .as_u64()
-        .map(|v| v as usize)
-        .ok_or_else(|| format!("This edit needs \"{key}\", a number from the map's scene."))
-}
-
-fn numbers<const N: usize>(op: &Value, key: &str) -> Res<Option<[f32; N]>> {
-    if op[key].is_null() {
-        return Ok(None);
-    }
-    let read = || {
-        let list = op[key].as_array().filter(|l| l.len() == N)?;
-        let mut out = [0.; N];
-        for (o, v) in out.iter_mut().zip(list) {
-            *o = v.as_f64()? as f32;
-        }
-        out.iter().all(|v| v.is_finite()).then_some(out)
-    };
-    read()
-        .map(Some)
-        .ok_or_else(|| format!("\"{key}\" is a list of {N} numbers."))
-}
-
-fn position(op: &Value) -> Res<[f32; 3]> {
-    numbers(op, "position")?.ok_or_else(|| "This edit needs \"position\", [x, y, z].".to_owned())
-}
-
-fn team(op: &Value) -> Res<Option<u8>> {
-    match &op["team"] {
-        Value::Null => Ok(None),
-        v => v
-            .as_u64()
-            .and_then(|t| u8::try_from(t).ok())
-            .map(Some)
-            .ok_or_else(|| "A team is a number from 0 to 255.".to_owned()),
-    }
-}
-
-fn node_name(op: &Value) -> Res<Option<&str>> {
-    match &op["name"] {
-        Value::Null => Ok(None),
-        Value::String(s) if !s.trim().is_empty() && s.bytes().all(|b| b.is_ascii_graphic()) => {
-            Ok(Some(s))
-        }
-        _ => Err("\"name\" is plain characters without spaces.".into()),
-    }
-}
-
-/// `matrix`, or `position`, `yaw` and `scale`, of which what is left out stays as in `now`.
-fn placement(op: &Value, now: &Matrix, uniform: bool) -> Res<Matrix> {
-    if let Some(m) = numbers::<16>(op, "matrix")? {
-        inverse(&m).ok_or("\"matrix\" flattens what it places.")?;
-        return Ok(m);
-    }
-    let at = numbers(op, "position")?.unwrap_or(position_of(now));
-    if op["yaw"].is_null() && op["scale"].is_null() {
-        let mut m = *now;
-        m[12..15].copy_from_slice(&at);
-        return Ok(m);
-    }
-    let yaw = match &op["yaw"] {
-        Value::Null => yaw_of(now),
-        v => v.as_f64().ok_or("\"yaw\" is a number of degrees.")? as f32,
-    };
-    let scale: [f32; 3] = match &op["scale"] {
-        Value::Null => {
-            [0, 4, 8].map(|k| (now[k].powi(2) + now[k + 1].powi(2) + now[k + 2].powi(2)).sqrt())
-        }
-        Value::Number(n) => [n.as_f64().unwrap_or(0.) as f32; 3],
-        _ => numbers(op, "scale")?.unwrap_or([1.; 3]),
-    };
-    if scale.iter().any(|s| s.is_nan() || *s <= 0.) {
-        return Err("\"scale\" is more than 0.".into());
-    }
-    if uniform && scale.iter().any(|s| (s - scale[0]).abs() > scale[0] * 1e-3) {
-        return Err("Clutter has one scale for all directions: give one number.".into());
-    }
-    let mut m = compose(at, yaw, 1.);
-    for axis in 0..3 {
-        for k in 0..3 {
-            m[axis * 4 + k] *= scale[axis];
-        }
-    }
-    Ok(m)
-}
-
-fn new_placement(op: &Value, uniform: bool) -> Res<Matrix> {
-    if op["matrix"].is_null() {
-        position(op)?;
-    }
-    placement(op, &crate::matrix::IDENTITY, uniform)
-}
-
-fn clutter_matrix(p: &Package, index: usize) -> Res<(String, Matrix)> {
-    p.clutter()?
-        .into_iter()
-        .nth(index)
-        .map(|c| (c.model, c.matrix))
-        .ok_or_else(|| format!("There is no clutter {index}."))
-}
-
-/// The matrix that puts a node at `world` under its parent.
-fn local(s: &Scene, node: usize, world: &Matrix) -> Res<Matrix> {
-    let parent = inverse(&s.parent_matrix(node))
-        .ok_or("What it is under has no size, so it cannot be placed.")?;
-    Ok(multiply(&parent, world))
-}
-
-/// The placed prop nearest to a place, which a new one is made from.
-fn nearest(p: &Package, s: &Scene, at: [f32; 3]) -> Res<usize> {
-    let distance = |i: &Instance| -> f32 {
-        position_of(&i.matrix)
-            .iter()
-            .zip(at)
-            .map(|(a, b)| (a - b).powi(2))
-            .sum()
-    };
-    p.instances()?
-        .iter()
-        .filter(|i| i.kind == Kind::Reference && !is_sky(&i.model))
-        .filter_map(|i| match i.at {
-            At::Geo(n) if s.z.child(n, "model_name").is_some() => Some((n, distance(i))),
-            _ => None,
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(n, _)| n)
-        .ok_or_else(|| "The map places no props yet, so there is none to copy.".to_owned())
-}
-
-/// What one edit does: its label, the files it changes, and what it answers.
-fn make(p: &Package, op: &Value) -> Res<(String, Changed, Value)> {
-    let none = || json!({});
-    let scene = || -> Res<(&File, Scene)> {
-        let f = p.map_file()?;
-        Ok((f, Scene::new(f.zed()?)))
-    };
-    let node = |s: &Scene, i: usize| -> Res<usize> {
-        s.is_node(i)
-            .then_some(i)
-            .ok_or_else(|| format!("{i} is not a node of the map's scene."))
-    };
-    let aimaps = |f: &dyn Fn(&[u8]) -> Res<Vec<u8>>| -> Res<Changed> {
-        let file = p.aimaps()?;
-        Ok(vec![(file.name.clone(), f(&file.data)?)])
-    };
-    match text(op, "op")? {
-        "moveClutter" => {
-            let i = index(op, "clutterIndex")?;
-            let (model, now) = clutter_matrix(p, i)?;
-            let m = placement(op, &now, true)?;
-            Ok((
-                format!("Move {model}"),
-                edits::move_clutter(p, i, &m)?,
-                none(),
-            ))
-        }
-        "addClutter" => {
-            let model = text(op, "model")?;
-            let (changed, i) = edits::add_clutter(p, model, &new_placement(op, true)?)?;
-            Ok((
-                format!("Add {model}"),
-                changed,
-                json!({ "newClutterIndex": i }),
-            ))
-        }
-        "deleteClutter" => {
-            let i = index(op, "clutterIndex")?;
-            let (model, _) = clutter_matrix(p, i)?;
-            Ok((
-                format!("Delete {model}"),
-                edits::delete_clutter(p, i)?,
-                none(),
-            ))
-        }
-        kind @ ("moveInstance" | "duplicateInstance") => {
-            let (f, s) = scene()?;
-            let i = node(&s, index(op, "geoIndex")?)?;
-            let world = placement(op, &s.matrix(i), false)?;
-            let to = local(&s, i, &world)?;
-            let name = &s.node(i).name;
-            if kind == "moveInstance" {
-                let changed = edits::move_node(p, &f.name, i, &to)?;
-                return Ok((format!("Move {name}"), changed, none()));
-            }
-            let (changed, at) = edits::duplicate_node(p, &f.name, i, &to, node_name(op)?)?;
-            Ok((
-                format!("Duplicate {name}"),
-                changed,
-                json!({ "newGeoIndex": at }),
-            ))
-        }
-        "placeInstance" => {
-            let model = text(op, "model")?;
-            let world = new_placement(op, false)?;
-            let (f, s) = scene()?;
-            let template = match op["templateGeoIndex"].is_null() {
-                true => nearest(p, &s, position_of(&world))?,
-                false => node(&s, index(op, "templateGeoIndex")?)?,
-            };
-            let to = local(&s, template, &world)?;
-            let (changed, at) =
-                edits::place_model(p, &f.name, template, model, &to, node_name(op)?)?;
-            let from = json!({ "geoIndex": template, "name": s.node(template).name });
-            Ok((
-                format!("Place {model}"),
-                changed,
-                json!({ "newGeoIndex": at, "template": from }),
-            ))
-        }
-        "deleteInstance" => {
-            let (f, s) = scene()?;
-            let i = node(&s, index(op, "geoIndex")?)?;
-            let label = format!("Delete {}", s.node(i).name);
-            Ok((label, edits::delete_node(p, &f.name, i)?, none()))
-        }
-        "movePoint" => {
-            let name = text(op, "name")?;
-            let [x, _, z] = position(op)?;
-            let changed = aimaps(&|d| points::move_to(d, name, x, z))?;
-            Ok((format!("Move {name}"), changed, none()))
-        }
-        "setPoint" => {
-            let name = text(op, "name")?;
-            let new_name = op["newName"].as_str();
-            let (team, to) = (team(op)?, numbers::<3>(op, "position")?);
-            let kind = op["kind"].as_str().map(points::Kind::parse).transpose()?;
-            if new_name.is_none() && team.is_none() && kind.is_none() && to.is_none() {
-                return Err("Give what to change: newName, team, kind or position.".into());
-            }
-            let changed = aimaps(&|d| {
-                let d = points::update(d, name, new_name, team, kind)?;
-                match to {
-                    Some([x, _, z]) => points::move_to(&d, new_name.unwrap_or(name), x, z),
-                    None => Ok(d),
-                }
-            })?;
-            Ok((format!("Change {name}"), changed, none()))
-        }
-        "addPoint" => {
-            let name = text(op, "name")?;
-            let (kind, team) = (points::Kind::parse(text(op, "kind")?)?, team(op)?);
-            let [x, _, z] = position(op)?;
-            let changed = aimaps(&|d| points::add(d, name, kind, team, x, z))?;
-            Ok((format!("Add {name}"), changed, none()))
-        }
-        "removePoint" => {
-            let name = text(op, "name")?;
-            let changed = aimaps(&|d| points::remove(d, name))?;
-            Ok((format!("Delete {name}"), changed, none()))
-        }
-        other => Err(format!("There is no edit \"{other}\".")),
-    }
-}
-
 /// Every palette with the textures drawn with it.
 pub fn list_palettes(p: &Package) -> Value {
     let mut used: HashMap<(String, u32), Vec<&str>> = HashMap::new();
@@ -866,7 +630,10 @@ pub fn list_palettes(p: &Package) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{fixture::Folder, zipper::zdb::Archive};
+    use crate::{
+        fixture::Folder,
+        zipper::{collision, mission, zdb::Archive},
+    };
 
     fn open(dir: &Folder) -> Session {
         Session::open(&dir.zdb()).unwrap()
@@ -1061,5 +828,138 @@ mod tests {
             assert!(s.edit(&op).is_err(), "{op}");
         }
         assert!(s.dirty().is_empty());
+    }
+
+    #[test]
+    fn a_mission_is_read_and_changed() {
+        let dir = Folder::new("mission");
+        let mut s = open(&dir);
+        let actions = |s: &Session| mission::actions(&s.package).unwrap();
+        let tables = |s: &Session| mission::tables(&s.package).unwrap();
+        assert_eq!(actions(&s)["rows"][0]["range"], json!([40]));
+        let t = tables(&s);
+        assert_eq!(t["texts"]["_FIND_"], "Find the crate");
+        assert_eq!(t["objectives"][0]["location"], json!([10.0, 20.0]));
+        assert_eq!(t["actors"][0]["ai"][0]["value"], 80.0);
+        assert_eq!(t["actors"][0]["starts"][0]["point"], "Alpha1");
+
+        let crate_2 = geo(&at(&s, "/worldmodel/crate_2"));
+        let add = |node: &str| {
+            json!({
+                "op": "mapAction", "row": -1, "renamePlacement": crate_2,
+                "fields": { "node": [node], "range": [30], "tcm": [] },
+            })
+        };
+        assert!(s.edit(&add("crate_1")).is_err());
+        s.edit(&add("bomb_site")).unwrap();
+        assert_eq!(actions(&s)["rows"][2]["node"], json!(["bomb_site"]));
+        at(&s, "/worldmodel/bomb_site");
+        let change = json!({
+            "op": "mapAction", "row": 1, "fields": { "node": ["door_9"], "range": [5] },
+        });
+        s.edit(&change).unwrap();
+        s.edit(&json!({ "op": "clearActions", "dangling": true }))
+            .unwrap();
+        let rows = actions(&s)["rows"].as_array().unwrap().len();
+        assert_eq!(rows, 2);
+
+        let path = ["HUD_OBJECTIVES", "LOCATION"];
+        let set = |path: Value| json!({ "op": "mapTable", "table": "hudobjectives.rdr", "path": path, "values": [1, 2.5] });
+        assert!(s.edit(&set(json!(["OBJECTIVES", 0]))).is_err());
+        s.edit(&set(json!([path[0], 0, path[1]]))).unwrap();
+        s.edit(&json!({ "op": "mapText", "key": "_FIND_", "text": "Go home" }))
+            .unwrap();
+        let t = tables(&s);
+        assert_eq!(t["objectives"][0]["location"], json!([1.0, 2.5]));
+        assert_eq!(t["texts"]["_FIND_"], "Go home");
+    }
+
+    #[test]
+    fn what_is_solid_follows_its_model() {
+        let dir = Folder::new("solid");
+        let mut s = open(&dir);
+        let faces = |s: &Session| {
+            let f = s.package.map_file().unwrap();
+            collision::world_faces(&Scene::new(f.zed().unwrap())).len()
+        };
+        assert_eq!(faces(&s), 1);
+        let set = |shape: &str| json!({ "op": "setCollision", "model": "crate", "shape": shape });
+        let answer = s.edit(&set("box")).unwrap();
+        assert_eq!(
+            (&answer["faces"], &answer["references"]),
+            (&json!(5), &json!(2))
+        );
+        assert_eq!(faces(&s), 11);
+        s.edit(&set("mesh")).unwrap();
+        assert_eq!(faces(&s), 25);
+        s.edit(&json!({ "op": "clearCollision", "area": [5, 15, 15, 25], "references": true }))
+            .unwrap();
+        assert_eq!(faces(&s), 13);
+        let ladder = json!({ "op": "addLadder", "position": [0, 0, 0], "top": 20 });
+        assert_eq!(s.edit(&ladder).unwrap()["name"], "ladderdown_1");
+        assert_eq!(faces(&s), 15);
+        let crate_2 = geo(&at(&s, "/worldmodel/crate_2"));
+        let climb =
+            json!({ "op": "traversalFace", "geoIndex": crate_2, "side": "+Z", "profile": "climb" });
+        s.edit(&climb).unwrap();
+        assert_eq!(faces(&s), 16);
+        s.edit(&json!({ "op": "clearCollision", "all": true }))
+            .unwrap();
+        assert_eq!(faces(&s), 13);
+    }
+
+    #[test]
+    fn a_map_is_emptied_and_pruned() {
+        let dir = Folder::new("clear");
+        let mut s = open(&dir);
+        let before = s.package.file("TST_GEO.ZED").unwrap().data.clone();
+        let answer = s.edit(&json!({ "op": "clearMap" })).unwrap();
+        assert_eq!(
+            (&answer["props"], &answer["clutter"]),
+            (&json!(2), &json!(2))
+        );
+        assert_eq!(answer["hiddenVisuals"], json!([]));
+        assert_eq!(s.package.instances().unwrap().len(), 1);
+        let answer = s.edit(&json!({ "op": "pruneAssets" })).unwrap();
+        // The crate stays: a text has its name.
+        assert_eq!(answer["models"][0]["name"], "tree");
+        assert_eq!(answer["models"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["textures"], json!([]));
+        assert!(s.package.resolve("tree").is_none());
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert_eq!(s.package.file("TST_GEO.ZED").unwrap().data, before);
+    }
+
+    #[test]
+    fn a_prefab_is_placed_turned() {
+        let dir = Folder::new("prefab");
+        let mut s = open(&dir);
+        let folder = dir.0.join("prefabs");
+        let pick = [At::Geo(geo(&at(&s, "/worldmodel/crate_1"))), At::Clutter(0)];
+        let save = |name: &str| {
+            prefabs::save(
+                &folder,
+                &s.package,
+                name,
+                &pick,
+                Some([10., 0., 20.]),
+                false,
+            )
+        };
+        save("yard").unwrap();
+        assert!(save("yard").is_err() && save("../yard").is_err());
+        assert_eq!(prefabs::list(&folder)[0]["items"], 2);
+        s.prefabs = Some(folder.clone());
+        let place =
+            json!({ "op": "placePrefab", "prefab": "yard", "position": [100, 0, 0], "yaw": 180 });
+        s.edit(&place).unwrap();
+        let all = s.package.instances().unwrap();
+        let last = position_of(&all.last().unwrap().matrix);
+        assert!((last[0] - 109.).abs() < 1e-3 && (last[2] - 18.).abs() < 1e-3);
+        assert_eq!(all.len(), 7);
+        s.undo().unwrap();
+        prefabs::delete(&folder, "yard").unwrap();
+        assert!(s.edit(&place).is_err());
     }
 }
