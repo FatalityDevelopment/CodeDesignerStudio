@@ -166,9 +166,9 @@ The same split as `web/src`:
   `console.screenshotFolder`, else `Pictures\Code Designer Studio`.
 - Recent games (Run > Start Recent Game…) and folders (File > Open Recent…), newest first; the Welcome page shows them
   with the games' covers. A game starts the way it did last; one whose file is gone is shown as missing.
-- Game sound (`media.audio`; the DS emulator streams it): played through Windows' default output (`waveOut`) while the
+- Game sound (`media.audio`; the DS and PS2 emulators stream it): played through Windows' default output (`waveOut`) while the
   game runs, with Mute and the volume in the Game view's bar. Muted until you unmute it, which is remembered.
-- Code Coverage (View > Emulator; needs `trace.execution`, which the DS and Xbox emulators have): Record lists every
+- Code Coverage (View > Emulator; needs `trace.execution`, which the DS, Xbox and PS2 emulators have): Record lists every
   function that ran, by your labels, or a range where there is none, with how often; Mark a moment and New Since Mark is
   what had not run before it ("what runs when I press jump"). Sorts by any column; a click opens Disassembly; Copy gives
   tab-separated text. `console.markCoverage` can be given a key, for marking while playing.
