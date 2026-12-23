@@ -28,11 +28,14 @@ mod compatibility;
 mod conflicts;
 mod consoles;
 mod controller;
+mod coverage;
 mod data_formats;
 mod debug_toolbar;
 pub mod devices;
 mod disasm_search;
 mod disassembly;
+#[cfg(test)]
+mod fake;
 mod game;
 mod game_art;
 mod hardware_map;
@@ -45,6 +48,7 @@ mod label_manager;
 mod label_sets;
 mod labels;
 mod launch;
+mod load_game;
 mod map_views;
 mod memory;
 mod memory_diff;
@@ -64,6 +68,7 @@ mod signature_view;
 mod signatures;
 mod snapshot_views;
 mod snapshots;
+mod sound;
 mod state_slots;
 mod struct_finder;
 mod structs;
@@ -981,6 +986,7 @@ pub fn activate(cx: &mut App) {
         ("2_debug", 3., "console.openMemoryDump", "Open Memory Dump…"),
         ("2_debug", 4., "console.openLabelManager", "Label Manager"),
         ("2_debug", 5., "console.accessTrace", "Access Trace"),
+        ("2_debug", 5.5, "console.codeCoverage", "Code Coverage"),
         ("2_debug", 6., "console.memoryDiff", "Memory Diff"),
         ("2_debug", 7., "console.snapshotManager", "Snapshot Manager"),
         ("2_debug", 8., "console.structFinder", "Struct Finder"),
@@ -1042,6 +1048,8 @@ pub fn activate(cx: &mut App) {
     ai_studio::register(cx);
     data_formats::register(cx);
     bridge::register(cx);
+    sound::register(cx);
+    load_game::register(cx);
     contributions::register_editor_type(cx, disassembly::DISASSEMBLY, |_, window, cx| {
         let view = cx.new(|cx| disassembly::Disassembly::new(window, cx));
         let mut instance = contributions::EditorInstance::new(view.clone());
@@ -1159,6 +1167,10 @@ pub fn activate(cx: &mut App) {
     });
     contributions::register_editor_type(cx, access_trace::ACCESS_TRACE, |_, _, cx| {
         let view = cx.new(access_trace::AccessTrace::new);
+        contributions::EditorInstance::new(view)
+    });
+    contributions::register_editor_type(cx, coverage::COVERAGE, |_, window, cx| {
+        let view = cx.new(|cx| coverage::CoveragePage::new(window, cx));
         contributions::EditorInstance::new(view)
     });
     contributions::register_editor_type(cx, scanner::SCANNER, |_, window, cx| {
@@ -1575,6 +1587,32 @@ pub fn activate(cx: &mut App) {
                 )
             })
             .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("console.codeCoverage", "Code Coverage", |window, cx| {
+                open_editor(
+                    coverage::COVERAGE,
+                    "Code Coverage",
+                    icons::COVERAGE,
+                    window,
+                    cx,
+                )
+            })
+            .category("Run"),
+            &[],
+            None,
+        ),
+        (
+            // For a key of one's own: the game has the focus when the moment comes.
+            Command::new(
+                "console.markCoverage",
+                "Code Coverage: Mark This Moment",
+                |_, cx| coverage::mark(cx),
+            )
+            .category("Run")
+            .enabled(coverage::is_recording),
             &[],
             None,
         ),

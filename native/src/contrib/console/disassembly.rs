@@ -486,6 +486,8 @@ pub struct Disassembly {
     scrolling: Option<isize>,
     wheel: crate::workbench::parts::Wheel,
     seen_pauses: u64,
+    /// The game the lines were read from (serial, hash, path): another one, or none, is read again.
+    seen_game: Option<Option<[String; 3]>>,
     hints: Hints,
     show_strip: bool,
     show_regs: bool,
@@ -576,6 +578,7 @@ impl Disassembly {
             scrolling: None,
             wheel: Default::default(),
             seen_pauses: u64::MAX,
+            seen_game: None,
             hints,
             show_strip: stored("strip", "on") == "on",
             show_regs: stored("regs", "off") == "on",
@@ -1561,6 +1564,16 @@ impl Render for Disassembly {
                     (_, Some(top)) => self.load(top, 0, cx),
                     _ => false,
                 };
+            }
+        }
+        let game = d
+            .game
+            .as_ref()
+            .map(|g| [g.serial.clone(), g.sha1.clone(), g.path.clone()]);
+        if self.seen_game.as_ref() != Some(&game) {
+            let changed = self.seen_game.replace(game).is_some();
+            if changed && let Some(top) = self.top {
+                self.load(top, 0, cx);
             }
         }
         let pauses = target::console(cx).map(|c| c.pauses).unwrap_or(0);

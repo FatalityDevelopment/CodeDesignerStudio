@@ -22,8 +22,8 @@ pub struct CapturedFrame {
 
 const MAGIC_US: u32 = 0xa1b2_c3d4;
 const MAGIC_NS: u32 = 0xa1b2_3c4d;
-const LINKTYPE_ETHERNET: u32 = 1;
-const LINKTYPE_SLL: u32 = 113;
+pub(super) const LINKTYPE_ETHERNET: u32 = 1;
+pub(super) const LINKTYPE_SLL: u32 = 113;
 /// SLL packet types: received by this host, and sent by it.
 const SLL_HOST: u16 = 0;
 const SLL_OUTGOING: u16 = 4;
@@ -37,10 +37,7 @@ pub fn read_pcap(file: &[u8], server_ports: &[u16]) -> Result<Vec<CapturedFrame>
     let be = u32::from_be_bytes([file[0], file[1], file[2], file[3]]);
     let little = le == MAGIC_US || le == MAGIC_NS;
     if !little && be != MAGIC_US && be != MAGIC_NS {
-        return Err(
-            "This is not a .pcap file (pcapng files need saving as .pcap from Wireshark first)."
-                .into(),
-        );
+        return Err("This is not a .pcap or .pcapng file.".into());
     }
     let nanos = (if little { le } else { be }) == MAGIC_NS;
     let u32_at = |o: usize| {
@@ -134,7 +131,7 @@ fn to_sll(frame: &[u8], direction: Direction) -> Vec<u8> {
 }
 
 /// An SLL record back as an Ethernet frame, with a zero destination MAC.
-fn from_sll(record: &[u8], timestamp_us: u64) -> CapturedFrame {
+pub(super) fn from_sll(record: &[u8], timestamp_us: u64) -> CapturedFrame {
     if record.len() < 16 {
         return CapturedFrame {
             direction: Direction::Tx,
@@ -159,7 +156,7 @@ fn from_sll(record: &[u8], timestamp_us: u64) -> CapturedFrame {
 }
 
 /// From a server port: received by the console. To one (or anything else): sent by it.
-fn direction_from_ports(frame: &[u8], server_ports: &[u16]) -> Direction {
+pub(super) fn direction_from_ports(frame: &[u8], server_ports: &[u16]) -> Direction {
     if frame.len() < 34 || frame[12] != 0x08 || frame[13] != 0x00 {
         return Direction::Tx;
     }

@@ -562,6 +562,7 @@ impl Render for GameView {
                 )
             })
             .child(div().flex_1())
+            .children(super::sound::controls(cx))
             .when(connected, |d| {
                 d.child(
                     parts::action_button("game-states", icons::HISTORY)
