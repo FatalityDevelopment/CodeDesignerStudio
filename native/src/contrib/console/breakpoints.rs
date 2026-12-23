@@ -196,6 +196,24 @@ fn change_message(b: &mut pb::Breakpoint, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a condition looks like, with registers that CPU has.
+fn condition_hint(cpu: &str) -> &'static str {
+    match cpu {
+        "ee" | "iop" => "Stop only when this is true (a0 == 1, u32[0x100000] > 5); empty: always",
+        _ => "Stop only when this is true (r0 == 1, u32[main:0x2000000] > 5); empty: always",
+    }
+}
+
+/// What a log message looks like.
+fn message_hint(cpu: &str) -> &'static str {
+    match cpu {
+        "ee" | "iop" => {
+            "Write this to Output instead of stopping ({a0} shows a value); empty: stop"
+        }
+        _ => "Write this to Output instead of stopping ({r0} shows a value); empty: stop",
+    }
+}
+
 /// Adds what can be changed about `b` to a menu: only what this emulator can do.
 pub fn edit_items(menu: PopupMenu, b: &pb::Breakpoint, cx: &App) -> PopupMenu {
     let expressions = target::has_capability(cx, "breakpoints.condition");
@@ -207,7 +225,7 @@ pub fn edit_items(menu: PopupMenu, b: &pb::Breakpoint, cx: &App) -> PopupMenu {
             PopupMenuItem::new("Edit Condition…").on_click(move |_, window, cx| {
                 ask(
                     &b,
-                    "Stop only when this is true (r0 == 1, u32[main:0x2000000] > 5); empty: always",
+                    condition_hint(&b.cpu),
                     b.condition.clone(),
                     change_condition,
                     window,
@@ -216,7 +234,7 @@ pub fn edit_items(menu: PopupMenu, b: &pb::Breakpoint, cx: &App) -> PopupMenu {
             }),
         );
     }
-    // The PS2 emulator counts a watchpoint's hits without waiting for a number of them.
+    // An emulator without conditions may count a watchpoint's hits without waiting for a number of them.
     if is_execute(b) || expressions {
         let b = b.clone();
         menu = menu.item(
@@ -239,18 +257,18 @@ pub fn edit_items(menu: PopupMenu, b: &pb::Breakpoint, cx: &App) -> PopupMenu {
     if logs {
         let old = b.clone();
         if expressions {
-            menu = menu.item(
-                PopupMenuItem::new("Edit Log Message…").on_click(move |_, window, cx| {
+            menu = menu.item(PopupMenuItem::new("Edit Log Message…").on_click(
+                move |_, window, cx| {
                     ask(
                         &old,
-                        "Write this to Output instead of stopping ({r0} shows a value); empty: stop",
+                        message_hint(&old.cpu),
                         old.log_format.clone(),
                         change_message,
                         window,
                         cx,
                     )
-                }),
-            );
+                },
+            ));
         } else {
             menu = menu.item(
                 PopupMenuItem::new("Log Instead of Stopping")
