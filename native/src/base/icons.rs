@@ -155,6 +155,10 @@ codicons! {
     LIST_TREE = "list-tree",
     CHECK_ALL = "check-all",
     TARGET = "target",
+    MUTE = "mute",
+    UNMUTE = "unmute",
+    BOOKMARK = "bookmark",
+    COVERAGE = "coverage",
 }
 
 /// One codicon at `size` px in the icon foreground colour (`--vscode-icon-foreground`).
