@@ -22,6 +22,8 @@
       ],
       "args": [
         "${game}",
+        "-console",
+        "gbc",
         "-cdp",
         "0",
         "-cdp-port-file",

@@ -186,7 +186,8 @@ impl Compare {
     }
 }
 
-/// A typed value as the bytes the search compares: integers in decimal, or hex with 0x (or when `hex` is set),
+/// A typed value as bytes in the given order (a search's `Value` is always little-endian; memory has the space's
+/// own order): integers in decimal, or hex with 0x (or when `hex` is set),
 /// negative ones as two's complement; floats in decimal; text as Latin-1; byte patterns as hex pairs.
 pub fn encode_value(
     text: &str,
@@ -521,10 +522,9 @@ impl Scanner {
     fn values(&self, cx: &App) -> Result<(Option<pb::Value>, Option<pb::Value>), String> {
         let t = self.session.as_ref().map(|s| s.t).unwrap_or(self.t);
         let need = self.compare.info().3;
-        let be = self.big_endian(cx);
         let value = |input: &Entity<InputState>| -> Result<pb::Value, String> {
             Ok(pb::Value {
-                bytes: encode_value(&input.read(cx).value(), t, self.hex, be)?,
+                bytes: encode_value(&input.read(cx).value(), t, self.hex, false)?,
                 u64: None,
             })
         };
@@ -551,7 +551,7 @@ impl Scanner {
         let Some(space) = spaces
             .iter()
             .find(|s| s.id == self.space)
-            .or(spaces.iter().find(|s| s.id == "ee-ram"))
+            .or(spaces.iter().find(|s| s.id == target::main_memory_id(cx)))
             .or(spaces.first())
             .cloned()
         else {
@@ -1121,7 +1121,7 @@ impl Render for Scanner {
         } else {
             spaces
                 .iter()
-                .find(|s| s.id == "ee-ram")
+                .find(|s| s.id == target::main_memory_id(cx))
                 .or(spaces.first())
                 .map(|s| s.id.clone())
                 .unwrap_or_default()
@@ -1300,7 +1300,6 @@ impl Render for Scanner {
             );
 
         // ── Results ──
-        let be = self.big_endian(cx);
         let console = super::cheats::console_id(cx);
         let hex = self.session.as_ref().map(|s| s.hex).unwrap_or(self.hex);
         let head = result_row()
@@ -1323,12 +1322,12 @@ impl Render for Scanner {
             let now = r
                 .value
                 .as_ref()
-                .map(|v| format_value(&v.bytes, t, hex, be))
+                .map(|v| format_value(&v.bytes, t, hex, false))
                 .unwrap_or_else(|| "?".into());
             let before = r
                 .previous
                 .as_ref()
-                .map(|v| format_value(&v.bytes, t, hex, be))
+                .map(|v| format_value(&v.bytes, t, hex, false))
                 .unwrap_or_default();
             let bytes = r
                 .value

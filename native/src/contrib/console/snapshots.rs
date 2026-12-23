@@ -249,10 +249,12 @@ pub fn snapshot_spaces(d: &pb::TargetDescription) -> Vec<pb::MemorySpace> {
 /// The spaces snapshotted unless chosen otherwise: the CPUs' RAM and scratchpad.
 pub fn default_spaces(d: &pb::TargetDescription) -> Vec<String> {
     let ids: Vec<String> = snapshot_spaces(d).into_iter().map(|s| s.id).collect();
-    let preferred: Vec<String> = ["ee-ram", "scratchpad", "iop-ram"]
-        .iter()
-        .filter(|id| ids.iter().any(|i| i == *id))
-        .map(|s| s.to_string())
+    let main = super::target::main_memory(d).map(|s| s.id.as_str());
+    let preferred: Vec<String> = main
+        .into_iter()
+        .chain(["scratchpad", "iop-ram"])
+        .filter(|id| ids.iter().any(|i| i == id))
+        .map(str::to_owned)
         .collect();
     if preferred.is_empty() {
         ids.into_iter().take(1).collect()

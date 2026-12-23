@@ -10,7 +10,8 @@
     "games": [
       "cue",
       "bin",
-      "iso"
+      "iso",
+      "chd"
     ],
     "firmware": []
   },
@@ -24,6 +25,8 @@
       ],
       "args": [
         "${game}",
+        "-console",
+        "ps1",
         "-cdp",
         "0",
         "-cdp-port-file",

@@ -81,7 +81,7 @@ impl SnapshotManager {
             message: None,
             pictures: HashMap::new(),
             compare_from: None,
-            history_space: "ee-ram".into(),
+            history_space: target::main_memory_id(cx),
             history: None,
         }
     }
@@ -461,7 +461,7 @@ impl Render for SnapshotManager {
             .chosen
             .first()
             .cloned()
-            .unwrap_or_else(|| "ee-ram".into());
+            .unwrap_or_else(|| target::main_memory_id(cx));
         for (i, s) in list.iter().enumerate() {
             let picture = self.picture(s);
             let size_mb: u64 = s.regions.iter().map(|r| r.length).sum::<u64>() / (1 << 20);
@@ -600,7 +600,9 @@ impl Render for SnapshotManager {
                                                             .regions
                                                             .first()
                                                             .map(|r| r.space.clone())
-                                                            .unwrap_or_else(|| "ee-ram".into());
+                                                            .unwrap_or_else(|| {
+                                                                target::main_memory_id(cx)
+                                                            });
                                                         Self::compare(
                                                             Side::Snapshot(
                                                                 from.dir.clone(),
@@ -705,7 +707,6 @@ impl Render for SnapshotManager {
 
         // ── Address History ──
         let weak = cx.entity().downgrade();
-        let history_space = self.history_space.clone();
         let space_ids: Vec<String> = {
             let mut ids: Vec<String> = list
                 .iter()
@@ -714,10 +715,16 @@ impl Render for SnapshotManager {
             ids.sort();
             ids.dedup();
             if ids.is_empty() {
-                ids.push("ee-ram".into());
+                ids.push(target::main_memory_id(cx));
             }
             ids
         };
+        // The console changed: its snapshots do not keep the space chosen before.
+        if !space_ids.contains(&self.history_space) {
+            self.history_space = space_ids[0].clone();
+            self.history = None;
+        }
+        let history_space = self.history_space.clone();
         let picker = page::picker("snap-history-space", history_space.clone()).dropdown_menu(
             move |mut menu, _, _| {
                 for id in &space_ids {

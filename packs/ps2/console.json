@@ -80,6 +80,8 @@
       ],
       "args": [
         "${game}",
+        "-console",
+        "ps2",
         "-cdp",
         "0",
         "-cdp-port-file",
