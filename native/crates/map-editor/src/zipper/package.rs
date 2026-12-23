@@ -484,26 +484,27 @@ impl Package {
             .find(|(.., f)| Some(f.namespace.as_str()) == prefer)
             .or(named.first())
             .ok_or_else(|| format!("The package has no texture {name}."))?;
-        let palette = texture::parse_header(data)?.palette.and_then(|id| {
-            self.palette(&file.namespace, id).or_else(|| {
-                self.files
-                    .iter()
-                    .filter(|f| f.role == Role::Palettes)
-                    .find_map(|f| self.palette(&f.namespace, id))
-            })
-        });
+        let palette = texture::parse_header(data)?
+            .palette
+            .and_then(|id| Some(self.palette(&file.namespace, id)?.0));
         Ok((texture::decode(data, palette.as_ref())?, &file.namespace))
     }
 
-    fn palette(&self, namespace: &str, id: u32) -> Option<texture::Palette> {
-        let z = self.find(namespace, Role::Palettes)?.zed().ok()?;
+    /// A palette's colours and whether they are of 32 bits; a namespace's own first, then any.
+    pub fn palette(&self, namespace: &str, id: u32) -> Option<(texture::Palette, bool)> {
         let name = format!("texpal_{id}");
-        let at = z.nodes.iter().position(|n| n.name == name)?;
-        z.nodes[at + 1..]
-            .iter()
-            .take(3)
-            .find(|n| n.name == "buf")
-            .and_then(|n| texture::parse_palette(&n.data).ok())
+        let of = |f: &File| {
+            let z = f.zed().ok()?;
+            let at = z.nodes.iter().position(|n| n.name == name)?;
+            let buf = z.nodes[at + 1..].iter().take(3).find(|n| n.name == "buf")?;
+            Some((
+                texture::parse_palette(&buf.data).ok()?,
+                buf.data.len() >= 1024,
+            ))
+        };
+        let own = self.find(namespace, Role::Palettes).and_then(of);
+        let mut all = self.files.iter().filter(|f| f.role == Role::Palettes);
+        own.or_else(|| all.find_map(|f| of(f)))
     }
 }
 
