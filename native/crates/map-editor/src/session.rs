@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::{
     Res,
     disc::Patched,
+    guest::Outline,
     matrix::{position_of, scale_of, yaw_of},
     ops, people, prefabs, store,
     zipper::{
@@ -52,6 +53,21 @@ pub struct Session {
 
 fn modified(path: &Path) -> Option<SystemTime> {
     store::modified(path)
+}
+
+/// The paths and regions of a map without their lines.
+fn outlines(all: Vec<Outline>) -> Vec<Value> {
+    let of = |o: Outline| {
+        let points = || o.lines.iter().flatten();
+        let middle = std::array::from_fn::<f32, 3, _>(|k| {
+            points().map(|p| p[k]).sum::<f32>() / points().count().max(1) as f32
+        });
+        json!({
+            "name": o.name, "about": o.about, "middle": middle,
+            "kind": if o.is_region { "region" } else { "path" },
+        })
+    };
+    all.into_iter().map(of).collect()
 }
 
 impl Session {
@@ -426,6 +442,7 @@ impl Session {
             "offset": offset,
             "returned": page.len(),
             "nextOffset": (next < found.len()).then_some(next),
+            "outlines": self.package.guest.as_ref().map(|g| outlines(g.outlines())),
             "instances": page,
         }))
     }

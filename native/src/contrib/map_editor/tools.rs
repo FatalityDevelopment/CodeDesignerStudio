@@ -34,8 +34,9 @@ use crate::{
 };
 
 const INSTRUCTIONS: &str = "The Map Editor of Code Designer Studio: SOCOM II maps (a .ZDB, or a folder with its files), and those of other \
-games: SOCOM (a folder of the disc's), SOCOM 3 and Combined Assault (RUN/<hash>.ZAR, or RUN/<LOCATION>), Fireteam Bravo 1 and 2 (a map's folder). \
-Those hold several missions, which assets_choose_map goes between, and take fewer edits: moveInstance {placedIndex, position?, yaw?, scale?, \
+games: SOCOM (a folder of the disc's), SOCOM 3 and Combined Assault (RUN/<hash>.ZAR, or RUN/<LOCATION>), Fireteam Bravo 1 and 2 (a map's folder), \
+Fireteam Bravo 3 (the disc, or a level's .SSG), Star Wars: Battlefront (the disc, or a .LVL). \
+Those hold several missions or maps, which assets_choose_map goes between, and take fewer edits: moveInstance {placedIndex, position?, yaw?, scale?, \
 matrix?}, movePoint, setPoint {name, newName?, position?} and mapTable. \
 Start with assets_sessions for what the user has open, or assets_open a path. assets_map_scene lists what the map places \
 with the geoIndex or clutterIndex (placedIndex in maps of other games) edits take; deleting, copying or placing shifts the indices after it, so read them again \
@@ -178,10 +179,10 @@ fn tools() -> Vec<AiTool> {
         AiTool::new(
             "assets_open",
             Risk::Write,
-            "Opens a SOCOM II map in the Map Editor, for the user to see too: a .ZDB or .CDB, a folder with the map's files, or one of \
-             those files. Answers its session id and what it holds. A map that is open already keeps its session and edits.",
+            "Opens a map in the Map Editor, for the user to see too: SOCOM II's .ZDB or .CDB, a folder with the map's files, one of \
+             those files, or a map or disc of another game. Answers its session id and what it holds. A map that is open already keeps its session and edits.",
             object(
-                json!({ "path": string("The .ZDB, or the folder.") }),
+                json!({ "path": string("The file, or the folder.") }),
                 &["path"],
             ),
             |args, cx, done| {

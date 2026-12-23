@@ -10,9 +10,11 @@ use std::{
 use crate::{
     Res,
     ca::Ca,
+    ftb3::Ftb3,
     guest::{Guest, Listed},
     matrix::IDENTITY,
     store,
+    swbf::Swbf,
 };
 
 use super::{
@@ -178,10 +180,11 @@ impl Package {
     pub fn open(path: &Path) -> Res<Self> {
         let fail = |e: std::io::Error| format!("{} cannot be read: {e}", path.display());
         if let Some(guest) = guest(path)? {
-            let mut p = Self::new(path.to_owned(), store::is_file(path), std::iter::empty());
-            if let Some(source) = guest.source() {
-                p = Self::new(source.to_owned(), true, std::iter::empty());
-            }
+            let source = guest.source().unwrap_or(path);
+            // A disc image has the files, but is not a package of them.
+            let is_image = store::split(source).is_some_and(|(_, inside)| inside.is_empty());
+            let alone = store::is_file(source) && !is_image;
+            let mut p = Self::new(source.to_owned(), alone, std::iter::empty());
             p.guest = Some(guest);
             return Ok(p);
         }
@@ -529,7 +532,10 @@ impl Package {
     // -- textures
 
     /// The files a model's textures are looked for in first.
-    pub fn texture_namespace(&self, namespace: &str) -> Option<&str> {
+    pub fn texture_namespace<'a>(&'a self, namespace: &'a str) -> Option<&'a str> {
+        if let Some(g) = &self.guest {
+            return g.by_namespace().then_some(namespace);
+        }
         if namespace == "worl" {
             self.namespace.as_deref()
         } else {
@@ -647,7 +653,13 @@ impl Package {
 
 /// The reader of another game's files that knows `path`.
 fn guest(path: &Path) -> Res<Option<Arc<dyn Guest>>> {
-    Ok(Ca::open(path)?.map(|g| Arc::new(g) as Arc<dyn Guest>))
+    if let Some(g) = Ca::open(path)? {
+        return Ok(Some(Arc::new(g)));
+    }
+    if let Some(g) = Ftb3::open(path)? {
+        return Ok(Some(Arc::new(g)));
+    }
+    Ok(Swbf::open(path)?.map(|g| Arc::new(g) as Arc<dyn Guest>))
 }
 
 fn find_node(f: &File, name: &str) -> Option<usize> {

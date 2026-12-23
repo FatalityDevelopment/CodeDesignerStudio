@@ -3,7 +3,7 @@
   "name": "Map Editor",
   "version": "0.1.0",
   "publisher": "Code Designer",
-  "description": "Opens the maps of the SOCOM games: see one in 3D, move, copy, place and delete its props, clutter and points, and save it or make a memory card pack. Its MCP server gives Claude the same.",
+  "description": "Opens the maps of the SOCOM games and Star Wars: Battlefront: see one in 3D, move, copy, place and delete its props, clutter and points, and save it or make a memory card pack. Its MCP server gives Claude the same.",
   "feature": "map-editor",
   "contributes": {
     "configuration": {
@@ -41,7 +41,9 @@
     "fileEditors": [
       { "pattern": "*.ZDB", "editor": "mapEditor.map" },
       { "pattern": "*.CDB", "editor": "mapEditor.map" },
-      { "pattern": "*.ZAR", "editor": "mapEditor.map" }
+      { "pattern": "*.ZAR", "editor": "mapEditor.map" },
+      { "pattern": "*.SSG", "editor": "mapEditor.map" },
+      { "pattern": "*.LVL", "editor": "mapEditor.map" }
     ]
   }
 }

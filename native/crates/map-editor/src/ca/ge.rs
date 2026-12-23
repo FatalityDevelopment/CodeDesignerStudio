@@ -110,7 +110,7 @@ fn of_4444(c: u16) -> [u8; 4] {
 }
 
 /// Rows from blocks of 16 bytes by 8 rows.
-fn straight(d: &[u8], stride: usize, height: usize) -> Vec<u8> {
+pub fn straight(d: &[u8], stride: usize, height: usize) -> Vec<u8> {
     let mut out = vec![0; stride * height];
     let blocks = stride / 16;
     for (i, piece) in d.as_chunks::<16>().0.iter().enumerate() {
@@ -272,19 +272,19 @@ fn batches(l: &Library, object: usize) -> Vec<Batch> {
 
 /// How a vertex is laid out: weights, texture place, colour, normal, position, each at a multiple of its size.
 #[derive(Clone, Copy)]
-struct Layout {
+pub struct Layout {
     uv: Option<(usize, usize)>,
     color: Option<(usize, u32)>,
     normal: Option<(usize, usize)>,
     position: (usize, usize),
     /// Their size and how many.
-    weights: (usize, usize),
+    pub weights: (usize, usize),
     index: usize,
-    stride: usize,
+    pub stride: usize,
 }
 
 impl Layout {
-    fn new(kind: u32) -> Option<Self> {
+    pub fn new(kind: u32) -> Option<Self> {
         let size = |shift: u32| [0, 1, 2, 4][(kind >> shift & 3) as usize];
         let (mut at, mut most) = (0usize, 1);
         let mut put = |size: usize, count: usize| {
@@ -329,7 +329,7 @@ fn signed(d: &[u8], at: usize, size: usize) -> f32 {
     }
 }
 
-fn unsigned(d: &[u8], at: usize, size: usize) -> f32 {
+pub fn unsigned(d: &[u8], at: usize, size: usize) -> f32 {
     match size {
         1 => d[at] as f32 / 128.,
         2 => u16(d, at).unwrap_or(0) as f32 / 32768.,
@@ -338,16 +338,37 @@ fn unsigned(d: &[u8], at: usize, size: usize) -> f32 {
 }
 
 /// A batch as it is read, with where each vertex was.
-struct Reader<'a> {
+pub struct Reader<'a> {
     d: &'a [u8],
     world: &'a Matrix,
-    out: Chunk,
+    pub out: Chunk,
     colors: Vec<[u8; 4]>,
     colored: bool,
-    from: Vec<(usize, Layout)>,
+    pub from: Vec<(usize, Layout)>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    pub fn new(d: &'a [u8], world: &'a Matrix) -> Self {
+        Self {
+            d,
+            world,
+            out: Chunk {
+                matrix: *world,
+                ..Chunk::default()
+            },
+            colors: Vec::new(),
+            colored: false,
+            from: Vec::new(),
+        }
+    }
+
+    /// What was drawn; none when it was nothing.
+    pub fn finish(self) -> Option<Chunk> {
+        let mut out = self.out;
+        out.colors = self.colored.then_some(self.colors);
+        (!out.triangles.is_empty()).then_some(out)
+    }
+
     fn vertex(&mut self, v: usize, l: Layout) {
         let d = self.d;
         let three =
@@ -381,7 +402,7 @@ impl Reader<'_> {
     }
 
     /// Draws a shape from the next `count` vertices, or of the indices at `indices`; none when they are not there.
-    fn shape(
+    pub fn shape(
         &mut self,
         (kind, shape, count): (u32, u32, usize),
         vertices: usize,
@@ -434,20 +455,10 @@ fn one_sided(d: &[u8], b: &Batch) -> bool {
 }
 
 fn read<'a>(d: &'a [u8], b: &Batch, world: &'a Matrix, visual: &str) -> Option<Reader<'a>> {
-    let mut r = Reader {
-        d,
-        world,
-        out: Chunk {
-            visual: visual.to_owned(),
-            offset: b.at,
-            matrix: *world,
-            texture: Some(texture_name(b.texture)),
-            ..Chunk::default()
-        },
-        colors: Vec::new(),
-        colored: false,
-        from: Vec::new(),
-    };
+    let mut r = Reader::new(d, world);
+    visual.clone_into(&mut r.out.visual);
+    r.out.offset = b.at;
+    r.out.texture = Some(texture_name(b.texture));
     match b.list {
         None => {
             r.shape(b.shape, b.vertices, None)?;
