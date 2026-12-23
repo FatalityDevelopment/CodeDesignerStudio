@@ -18,7 +18,7 @@ use crate::{
     zipper::{
         edits::Changed,
         geo::{At, Instance, Kind, Scene, is_sky},
-        package::{ModelKind, Package, Role},
+        package::{ModelKind, Package, Role, is_movable},
         points, save,
         texture::parse_header,
     },
@@ -89,6 +89,20 @@ impl Session {
 
     /// The files with unsaved edits.
     pub fn dirty(&self) -> Vec<String> {
+        if self.package.guest.is_some() {
+            // Only the files that were edited are kept.
+            let edited = |(name, data): &(&String, &Arc<[u8]>)| {
+                self.package.bytes(name).is_none_or(|now| now != **data)
+            };
+            let mut out: Vec<String> = self
+                .saved
+                .iter()
+                .filter(edited)
+                .map(|(name, _)| name.clone())
+                .collect();
+            out.sort();
+            return out;
+        }
         self.package
             .files()
             .iter()
@@ -135,6 +149,14 @@ impl Session {
         Ok(step.label)
     }
 
+    /// Goes to another of the maps the package holds; edits stay, and can be taken back from any of them.
+    pub fn go(&mut self, id: &str) -> Res<()> {
+        let g = self.package.guest.as_ref();
+        self.package.guest = Some(g.ok_or("This package is of one map only.")?.go(id)?);
+        self.revision += 1;
+        Ok(())
+    }
+
     pub fn redo(&mut self) -> Res<String> {
         let step = self.redo.pop().ok_or("There is nothing to redo.")?;
         self.undo.push(Self::swap(&mut self.package, &step)?);
@@ -168,7 +190,7 @@ impl Session {
                 }
             })?;
             for (name, data) in changed {
-                if package.file(&name).is_ok_and(|f| *f.data == *data) {
+                if package.bytes(&name).is_some_and(|now| *now == *data) {
                     continue;
                 }
                 let old = package.replace(&name, data.into())?;
@@ -215,6 +237,11 @@ impl Session {
     }
 
     fn keep(&mut self, step: Step) {
+        for (name, data) in &step.files {
+            self.saved
+                .entry(name.clone())
+                .or_insert_with(|| data.clone());
+        }
         self.undo.push(step);
         if self.undo.len() > STEPS {
             self.undo.remove(0);
@@ -269,7 +296,15 @@ impl Session {
         }
         let written = save::write(&self.package, &dirty, to)?;
         if over {
-            self.saved = files_of(&self.package);
+            self.saved = match self.package.guest {
+                None => files_of(&self.package),
+                // The next edits start from these.
+                Some(_) => HashMap::new(),
+            };
+            for (name, data) in self.undo.iter().chain(&self.redo).flat_map(|s| &s.files) {
+                let now = self.package.bytes(name).unwrap_or_else(|| data.clone());
+                self.saved.entry(name.clone()).or_insert(now);
+            }
             self.modified = modified(self.path());
         }
         Ok(written)
@@ -300,8 +335,17 @@ impl Session {
         for m in self.package.models() {
             *kinds.entry(m.kind.name()).or_default() += 1;
         }
+        let guest = self.package.guest.as_ref();
+        let maps: Vec<Value> = guest
+            .map(|g| g.places())
+            .unwrap_or_default()
+            .iter()
+            .map(|m| json!({ "map": m.id, "about": m.about }))
+            .collect();
         json!({
             "session": id,
+            "map": guest.and_then(|g| g.place()),
+            "maps": maps,
             "path": self.path(),
             "isZdb": self.package.is_zdb,
             "mapNamespace": self.package.namespace,
@@ -309,7 +353,7 @@ impl Session {
             "dirty": self.dirty(),
             "canUndo": self.undo_label(),
             "canRedo": self.redo_label(),
-            "entries": self.package.files().len(),
+            "entries": self.package.count(),
             "game": self.package.game(),
             "missingLibraries": self.package.missing,
             "models": kinds,
@@ -358,8 +402,10 @@ impl Session {
             .skip(offset)
             .take(limit)
             .map(|i| {
-                let (geo, clutter) = indices(i.at);
+                let (key, at) = i.at.key();
                 json!({
+                    key: at,
+                    "movable": is_movable(i),
                     "kind": i.kind.name(),
                     "model": i.model,
                     "instance": i.name,
@@ -368,15 +414,13 @@ impl Session {
                     "yaw": yaw_of(&i.matrix),
                     "scale": scale_of(&i.matrix),
                     "matrix": i.matrix,
-                    "geoIndex": geo,
-                    "clutterIndex": clutter,
                     "resolved": i.resolved,
                 })
             })
             .collect();
         let next = offset + page.len();
         Ok(json!({
-            "sceneNamespace": self.package.map_file()?.namespace,
+            "sceneNamespace": self.package.map_file().ok().map(|f| &f.namespace),
             "counts": counts,
             "matched": found.len(),
             "offset": offset,
@@ -387,9 +431,16 @@ impl Session {
     }
 
     pub fn map_points(&self) -> Res<Value> {
-        let file = self.package.aimaps()?;
-        let grid = points::grid(&file.data).ok_or("AIMAPS.MPS has no AI map.")?;
-        let points: Vec<Value> = points::points(&file.data)
+        let grid = match self.package.guest {
+            Some(_) => None,
+            None => {
+                let grid = points::grid(&self.package.aimaps()?.data);
+                Some(grid.ok_or("AIMAPS.MPS has no AI map.")?)
+            }
+        };
+        let points: Vec<Value> = self
+            .package
+            .points()
             .into_iter()
             .map(|p| {
                 json!({
@@ -399,10 +450,10 @@ impl Session {
             })
             .collect();
         Ok(json!({
-            "grid": {
+            "grid": grid.map(|grid| json!({
                 "name": grid.name, "width": grid.width, "height": grid.height,
                 "min": grid.min, "max": grid.max, "cellSize": [grid.scale_x, grid.scale_z],
-            },
+            })),
             "points": points,
         }))
     }
@@ -459,13 +510,14 @@ impl Session {
 
     pub fn list_textures(&self) -> Value {
         self.package
-            .textures()
-            .map(|(name, data, f)| match parse_header(data) {
+            .texture_list()
+            .into_iter()
+            .map(|t| match t.header {
                 Ok(h) => json!({
-                    "name": name, "namespace": f.namespace, "archive": f.name,
+                    "name": t.name, "namespace": t.namespace, "archive": t.archive,
                     "width": h.width, "height": h.height, "bpp": h.bits(), "palette": h.palette,
                 }),
-                Err(e) => json!({ "name": name, "archive": f.name, "problem": e }),
+                Err(e) => json!({ "name": t.name, "archive": t.archive, "problem": e }),
             })
             .collect()
     }
@@ -480,8 +532,8 @@ impl Session {
         });
         let scene = p.map_file().ok().and_then(|f| f.zed().ok()).map(Scene::new);
         for i in &instances {
-            let (geo, clutter) = indices(i.at);
-            let at = json!({ "geoIndex": geo, "clutterIndex": clutter });
+            let (key, index) = i.at.key();
+            let at = json!({ key: index });
             let placed = matches!(i.kind, Kind::Reference | Kind::Clutter);
             if placed && !i.resolved {
                 let text = format!(
@@ -526,18 +578,15 @@ impl Session {
     }
 
     fn validate_points(&self, instances: &[Instance], v: &mut Problems) {
+        let points = self.package.points();
+        self.check_points(&points, v);
+        if self.package.guest.is_some() {
+            return;
+        }
         let Ok(file) = self.package.aimaps() else {
             let text = "The package has no AIMAPS.MPS, so nobody can start.";
             return v.add("warning", "no-aimaps", text.into(), json!({}));
         };
-        let points = points::points(&file.data);
-        for (i, p) in points.iter().enumerate() {
-            let same = |q: &points::Point| q.name.eq_ignore_ascii_case(&p.name);
-            if !points[..i].iter().any(same) && points[i + 1..].iter().any(same) {
-                let text = format!("More than one point is named {}.", p.name);
-                v.add("error", "duplicate-point", text, json!({ "point": p.name }));
-            }
-        }
         if !points.iter().any(|p| p.kind == points::Kind::Start) {
             let text = "The map has no starts.";
             v.add("warning", "no-start", text.into(), json!({}));
@@ -550,10 +599,20 @@ impl Session {
                 && !is_sky(&i.model)
                 && !grid.contains(i.matrix[12], i.matrix[14])
         }) {
-            let (geo, clutter) = indices(i.at);
+            let (key, index) = i.at.key();
             let text = format!("{} is outside the AI map.", i.name);
-            let at = json!({ "geoIndex": geo, "clutterIndex": clutter });
+            let at = json!({ key: index });
             v.add("info", "outside-ai-map", text, at);
+        }
+    }
+
+    fn check_points(&self, points: &[points::Point], v: &mut Problems) {
+        for (i, p) in points.iter().enumerate() {
+            let same = |q: &points::Point| q.name.eq_ignore_ascii_case(&p.name);
+            if !points[..i].iter().any(same) && points[i + 1..].iter().any(same) {
+                let text = format!("More than one point is named {}.", p.name);
+                v.add("error", "duplicate-point", text, json!({ "point": p.name }));
+            }
         }
     }
 
@@ -642,13 +701,6 @@ fn files_of(p: &Package) -> HashMap<String, Arc<[u8]>> {
         .collect()
 }
 
-fn indices(at: At) -> (Option<usize>, Option<usize>) {
-    match at {
-        At::Geo(i) => (Some(i), None),
-        At::Clutter(i) => (None, Some(i)),
-    }
-}
-
 /// Every palette with the textures drawn with it.
 pub fn list_palettes(p: &Package) -> Value {
     let mut used: HashMap<(String, u32), Vec<&str>> = HashMap::new();
@@ -697,7 +749,10 @@ mod tests {
     }
 
     fn geo(i: &Instance) -> usize {
-        indices(i.at).0.unwrap()
+        match i.at {
+            At::Geo(n) => n,
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

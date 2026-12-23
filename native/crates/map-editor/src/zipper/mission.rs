@@ -151,6 +151,18 @@ pub struct Shared {
 
 impl Shared {
     pub fn of(p: &Package) -> Self {
+        if let Some(g) = &p.guest {
+            let all = g.weapons().into_iter();
+            let weapons = all.map(|(name, model)| Weapon {
+                name,
+                model,
+                ..Weapon::default()
+            });
+            return Self {
+                weapons: weapons.collect(),
+                ..Self::default()
+            };
+        }
         let read = |record| shared(p, "READERC.ZAR", record);
         let characters = read("character.rdr");
         Self {
@@ -679,6 +691,9 @@ fn rows(r: &Rdr, field: &str) -> Vec<usize> {
 
 /// The mission as one answer. Each `path` is what [`set_values`] takes to reach its row.
 pub fn tables(p: &Package) -> Res<Json> {
+    if let Some(g) = &p.guest {
+        return Ok(g.tables());
+    }
     let shared = Shared::of(p);
     let all = texts(p);
     let mut used = Map::new();

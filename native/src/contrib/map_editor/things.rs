@@ -59,8 +59,10 @@ impl Pick {
 
     fn kind(&self) -> Kind {
         match self {
-            Self::Placed { at: At::Geo(_), .. } => Kind::Free,
-            Self::Placed { .. } => Kind::Even,
+            Self::Placed {
+                at: At::Clutter(_), ..
+            } => Kind::Even,
+            Self::Placed { .. } => Kind::Free,
             Self::Point(_) => Kind::Flat,
         }
     }
@@ -72,12 +74,14 @@ pub fn move_op(pick: &Pick, m: &Matrix) -> Value {
         Pick::Point(name) => {
             json!({ "op": "movePoint", "name": name, "position": position_of(m) })
         }
-        Pick::Placed { at: At::Geo(i), .. } => {
-            json!({ "op": "moveInstance", "geoIndex": i, "matrix": m })
+        Pick::Placed { at, .. } => {
+            let op = match at {
+                At::Clutter(_) => "moveClutter",
+                _ => "moveInstance",
+            };
+            let (key, index) = at.key();
+            json!({ "op": op, key: index, "matrix": m })
         }
-        Pick::Placed {
-            at: At::Clutter(i), ..
-        } => json!({ "op": "moveClutter", "clutterIndex": i, "matrix": m }),
     }
 }
 
@@ -458,21 +462,23 @@ impl Viewport {
         // From the last, so that the others' places stay true.
         let mut picks = self.selected.clone();
         picks.sort_by_key(|p| match p {
-            Pick::Placed { at: At::Geo(i), .. } => (0, std::cmp::Reverse(*i)),
-            Pick::Placed {
-                at: At::Clutter(i), ..
-            } => (1, std::cmp::Reverse(*i)),
+            Pick::Placed { at, .. } => {
+                let group = matches!(at, At::Clutter(_)) as u8;
+                (group, std::cmp::Reverse(at.key().1))
+            }
             Pick::Point(_) => (2, std::cmp::Reverse(0)),
         });
         let ops: Vec<Value> = picks
             .iter()
             .map(|p| match p {
-                Pick::Placed { at: At::Geo(i), .. } => {
-                    json!({ "op": "deleteInstance", "geoIndex": i })
+                Pick::Placed { at, .. } => {
+                    let op = match at {
+                        At::Clutter(_) => "deleteClutter",
+                        _ => "deleteInstance",
+                    };
+                    let (key, index) = at.key();
+                    json!({ "op": op, key: index })
                 }
-                Pick::Placed {
-                    at: At::Clutter(i), ..
-                } => json!({ "op": "deleteClutter", "clutterIndex": i }),
                 Pick::Point(name) => json!({ "op": "removePoint", "name": name }),
             })
             .collect();
@@ -496,7 +502,10 @@ impl Viewport {
         let mut things = self.chosen(&scene);
         // From the last, as each copy moves what is after it along.
         things.sort_by_key(|(p, ..)| match p {
-            Pick::Placed { at: At::Geo(i), .. } => std::cmp::Reverse(*i),
+            Pick::Placed {
+                at: At::Geo(i) | At::Placed(i),
+                ..
+            } => std::cmp::Reverse(*i),
             _ => std::cmp::Reverse(0),
         });
         let (mut ops, mut wanted) = (Vec::new(), Vec::new());
@@ -506,10 +515,11 @@ impl Viewport {
             to[12] += 2.;
             match pick {
                 Pick::Placed {
-                    at: At::Geo(i),
+                    at: at @ (At::Geo(_) | At::Placed(_)),
                     model,
                 } => {
-                    ops.push(json!({ "op": "duplicateInstance", "geoIndex": i, "matrix": to }));
+                    let (key, index) = at.key();
+                    ops.push(json!({ "op": "duplicateInstance", key: index, "matrix": to }));
                     wanted.push((model.clone(), position_of(&to)));
                 }
                 Pick::Placed { model, .. } => {
@@ -571,7 +581,7 @@ impl Viewport {
             .iter()
             .filter_map(|(p, _, m)| match p {
                 Pick::Placed { at, model } => Some(json!({
-                    "op": if matches!(at, At::Geo(_)) { "placeInstance" } else { "addClutter" },
+                    "op": if matches!(at, At::Clutter(_)) { "addClutter" } else { "placeInstance" },
                     "model": model, "matrix": m,
                 })),
                 Pick::Point(_) => None,

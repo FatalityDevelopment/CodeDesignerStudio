@@ -103,6 +103,11 @@ fn at(count: usize, frame: f32) -> (usize, usize, f32) {
 }
 
 impl Track {
+    /// Its places, whose fourth number means nothing here, and its turns.
+    pub fn keys(&self) -> (&[[i16; 4]], &[[i16; 4]]) {
+        (&self.places, &self.turns)
+    }
+
     pub fn name(&self) -> &str {
         self.stored.trim_start_matches('-')
     }
@@ -123,10 +128,14 @@ impl Track {
     /// Its place and turn under its parent, at a frame or between two.
     pub fn sample(&self, frame: f32) -> (Vec3, [f32; 4]) {
         let (a, b, much) = at(self.places.len(), frame);
-        let (from, to) = (units(&self.places[a]), units(&self.places[b]));
+        let still = |i: usize| self.places.get(i).map_or([0.; 3], units);
+        let (from, to) = (still(a), still(b));
         let place = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * much);
         let (a, b, much) = at(self.turns.len(), frame);
-        let turned = |i: usize| even(self.turns[i].map(|v| v as f32 / ONE));
+        let turned = |i: usize| {
+            let turn = self.turns.get(i).map(|t| even(t.map(|v| v as f32 / ONE)));
+            turn.unwrap_or([0., 0., 0., 1.])
+        };
         (place, between(turned(a), turned(b), much))
     }
 
@@ -219,7 +228,72 @@ pub fn turn_of(m: &Matrix) -> [f32; 4] {
     })
 }
 
+/// What a bone does in a clip of another game; none of either where it stays as it is at rest.
+pub struct Keys {
+    pub bone: String,
+    pub places: Vec<[i16; 3]>,
+    pub turns: Vec<[i16; 4]>,
+}
+
 impl Clip {
+    /// A clip of tracks that each have some keys, spread evenly over its time.
+    pub fn of_keys(seconds: f32, intervals: usize, all: Vec<Keys>) -> Res<Self> {
+        if !(1..=10_000).contains(&intervals) {
+            return Err("A clip has 1 to 10,000 frames.".into());
+        }
+        let mut tracks = Vec::new();
+        for k in all {
+            let mut t = Track {
+                stored: k.bone,
+                record: [0; 16],
+                places: k.places.iter().map(|p| [p[0], p[1], p[2], STILL]).collect(),
+                turns: k.turns,
+                gap: Vec::new(),
+            };
+            let spread = |count: usize| {
+                let last = count.saturating_sub(1) as f32;
+                (0..=intervals).map(move |i| i as f32 / intervals as f32 * last)
+            };
+            if t.places.len() > 1 && t.places.len() != intervals + 1 {
+                let all = spread(t.places.len()).map(|f| place(t.sample(f).0));
+                t.places = all.collect::<Res<_>>()?;
+            }
+            if t.turns.len() > 1 && t.turns.len() != intervals + 1 {
+                t.turns = spread(t.turns.len()).map(|f| turn(t.sample(f).1)).collect();
+            }
+            tracks.push(t);
+        }
+        Ok(Self {
+            seconds,
+            intervals,
+            range: [-1., 1.],
+            tracks,
+            pad: Vec::new(),
+            tail: Vec::new(),
+        })
+    }
+
+    /// Other keys for the bones of this one: for each the places, none to stay where it is, and the turns.
+    pub fn with_keys(
+        &self,
+        seconds: f32,
+        intervals: usize,
+        keys: Vec<(Vec<Vec3>, Vec<[f32; 4]>)>,
+    ) -> Res<Self> {
+        let mut out = self.clone();
+        (out.seconds, out.intervals) = (seconds, intervals);
+        out.tail = Vec::new();
+        for (t, (places, turns)) in out.tracks.iter_mut().zip(keys) {
+            t.places.truncate(1);
+            if !places.is_empty() {
+                t.places = places.into_iter().map(place).collect::<Res<_>>()?;
+            }
+            t.turns = turns.into_iter().map(turn).collect();
+            t.gap = Vec::new();
+        }
+        Ok(out)
+    }
+
     pub fn parse(d: &[u8]) -> Res<Self> {
         if !is_clip(d) {
             return Err("It is not a clip the editor knows.".into());
@@ -443,7 +517,16 @@ pub fn pose(skeleton: &Skeleton, clip: Option<&Clip>, time: f32) -> Vec<Posed> {
             .iter()
             .position(|b| b.name.eq_ignore_ascii_case(t.name()));
         match own.or_else(|| bone_of(&out, t.name())) {
-            Some(b) => (out[b].track, out[b].local) = (Some(i), local),
+            Some(b) => {
+                let mut local = local;
+                if t.turns.is_empty() {
+                    local[..12].copy_from_slice(&out[b].local[..12]);
+                }
+                if t.places.is_empty() {
+                    local[12..].copy_from_slice(&out[b].local[12..]);
+                }
+                (out[b].track, out[b].local) = (Some(i), local);
+            }
             None => {
                 let from = HUNG.iter().find(|h| h.0.eq_ignore_ascii_case(t.name()));
                 let parent = bone_of(&out, from.map_or("hips", |h| h.1));
@@ -496,15 +579,23 @@ pub fn worn(place: Vec3, degrees: Vec3) -> Matrix {
 pub struct Library {
     pub path: Option<PathBuf>,
     clips: Vec<(String, Vec<u8>)>,
+    /// Those of another game.
+    guests: Vec<(String, Clip)>,
 }
 
 impl Library {
     pub fn of(p: &Package) -> Self {
+        if let Some(g) = &p.guest {
+            return Self {
+                guests: g.clips(),
+                ..Self::default()
+            };
+        }
         let own = p.file(SHARED).ok().and_then(|f| f.zed().ok());
         if let Some(z) = own {
             return Self {
-                path: None,
                 clips: clips_in(z),
+                ..Self::default()
             };
         }
         let path = beside(p, SHARED);
@@ -512,6 +603,7 @@ impl Library {
         Self {
             clips: read().map(|z| clips_in(&z)).unwrap_or_default(),
             path,
+            guests: Vec::new(),
         }
     }
 }
@@ -542,7 +634,8 @@ pub fn names(p: &Package, library: &Library) -> Vec<Named> {
         .collect();
     let mine: std::collections::HashSet<String> =
         out.iter().map(|c| c.name.to_lowercase()).collect();
-    let others = library.clips.iter().map(|(n, _)| n);
+    let guests = library.guests.iter().map(|(n, _)| n);
+    let others = library.clips.iter().map(|(n, _)| n).chain(guests);
     out.extend(
         others
             .filter(|n| !mine.contains(&n.to_lowercase()))
@@ -563,6 +656,10 @@ pub fn find(p: &Package, library: &Library, name: &str, own: Option<bool>) -> Re
     });
     if let Some(n) = mine.filter(|_| own != Some(false)) {
         return Ok((Clip::parse(&n.data)?, true));
+    }
+    let guest = library.guests.iter().find(|(n, _)| is(n));
+    if let Some((_, clip)) = guest.filter(|_| own != Some(true)) {
+        return Ok((clip.clone(), false));
     }
     let shared = library.clips.iter().find(|(n, _)| is(n));
     match shared.filter(|_| own != Some(true)) {

@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::{
     matrix::{Matrix, compose},
     scene::{Mesh, Scene},
-    stage::{Piece, standing},
+    stage::{Piece, standing, standing_as},
     zipper::{
         effects,
         mission::{self, Shared},
@@ -86,8 +86,15 @@ impl Crowd {
         if starts.iter().any(|s| !out.kinds.contains_key(&s.kind)) {
             let (shared, library) = (Shared::of(p), Library::of(p));
             let all = effects::of(p).unwrap_or_default();
+            let actors = tables["actors"].as_array();
             for s in &starts {
                 out.kinds.entry(s.kind.clone()).or_insert_with(|| {
+                    if p.guest.is_some() {
+                        // Their tables say the models themselves.
+                        let mut all = actors?.iter().map(|a| &a["character"]);
+                        let c = all.find(|c| c["character"] == s.kind.as_str())?;
+                        return standing_as(p, &library, scene, c).map(Arc::new);
+                    }
                     standing(p, &shared, &library, &all, scene, &s.kind).map(Arc::new)
                 });
             }
@@ -108,6 +115,13 @@ impl Crowd {
 
 /// Whether people play the map against each other: `mp` and a number.
 fn is_multiplayer(p: &Package) -> bool {
+    if let Some(g) = &p.guest {
+        let place = g.place().unwrap_or_default();
+        return g
+            .places()
+            .iter()
+            .any(|m| m.id == place && m.about == "Online");
+    }
     let name = p.map_file().map(|f| f.namespace.clone());
     let rest = name
         .ok()

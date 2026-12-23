@@ -156,6 +156,30 @@ impl Archive {
         Self::new(Kind::Type2, head)
     }
 
+    /// An empty archive of type 1 (SOCOM 3 and later).
+    pub fn new_type1(version: u32) -> Self {
+        let mut head = vec![0; 0xC4];
+        for (at, v) in [(0, 0xC8), (4, 0x58), (8, version)] {
+            put_u32(&mut head, at, v);
+        }
+        Self::new(Kind::Type1, head)
+    }
+
+    /// Adds a resource at the end of an archive of type 1.
+    pub fn add_resource(&mut self, name: &str, data: Vec<u8>, tag: u32, version: u32) {
+        self.entries.push(Entry {
+            path: name.to_owned(),
+            checksum: checksum(&data),
+            data: data.into(),
+            tag,
+            version,
+            dependency_size: None,
+            raw_name: None,
+            trailing: 0,
+            slot: None,
+        });
+    }
+
     /// Version 7 has a word more at 0x0C, before the sizes.
     fn shift(&self) -> usize {
         if u32(&self.head, 8).is_ok_and(|v| v >= 7) {

@@ -45,6 +45,11 @@ pub fn latin1(d: &[u8]) -> String {
         .collect()
 }
 
+/// All the bytes as characters, the zeros too.
+pub fn latin1_all(d: &[u8]) -> String {
+    d.iter().map(|b| *b as char).collect()
+}
+
 /// `text` as bytes, one a character; what does not fit in a byte becomes `?`.
 pub fn to_latin1(text: &str) -> Vec<u8> {
     text.chars()

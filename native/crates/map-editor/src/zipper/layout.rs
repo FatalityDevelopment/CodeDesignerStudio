@@ -254,6 +254,32 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// With nothing in it, and vertices in steps of `scale / 32768`, or of a sixteenth where the scale is 1.
+    pub fn new(scale: f32) -> Self {
+        let head = [
+            0x0100_0101u32,
+            0x6C04_8000,
+            0x8000,
+            0x303E_C000,
+            0x412,
+            0,
+            0x8000,
+            0x303D_C000,
+            0x412,
+            0,
+        ];
+        Self {
+            head: head.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            index_word: 0,
+            origin: [0.; 3],
+            scale,
+            vertices: Vec::new(),
+            triangles: Vec::new(),
+            flags: Vec::new(),
+            normals: Vec::new(),
+        }
+    }
+
     pub fn read(d: &[u8]) -> Res<Self> {
         let (count, triangles) = (u32(d, 0x30)? as usize, u32(d, 0x34)? as usize);
         let at = 0x50 + count * 16 + 8;

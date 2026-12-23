@@ -70,6 +70,22 @@ pub struct Point {
     at: usize,
 }
 
+impl Point {
+    /// One of another game, which this file does not have.
+    pub fn at(name: &str, team: u8, kind: Kind, cell: [u32; 2], [x, y, z]: [f32; 3]) -> Self {
+        Self {
+            name: name.to_owned(),
+            team,
+            kind,
+            cell,
+            x,
+            y: Some(y),
+            z,
+            at: 0,
+        }
+    }
+}
+
 struct Table {
     at: usize,
     points: Vec<Point>,

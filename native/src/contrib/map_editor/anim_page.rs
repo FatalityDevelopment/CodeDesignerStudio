@@ -496,8 +496,21 @@ impl AnimPage {
             d.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
         }));
         let saved = map.clone();
-        let more = page::more("anim-more")
-            .dropdown_menu(move |menu, _, _| super::package_items(menu, &saved));
+        let label = super::export::label(map, cx);
+        let chosen = view.downgrade();
+        let more = page::more("anim-more").dropdown_menu(move |menu, _, _| {
+            let (of, map) = (chosen.clone(), saved.clone());
+            let item = PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                // The character with the clip that is shown.
+                let Some(v) = of.upgrade() else { return };
+                let v = v.read(cx);
+                let clips = v.playing.iter().map(|c| c.name.clone()).collect();
+                if let Some(model) = v.person.clone() {
+                    super::export::ask(&map, model, clips, window, cx);
+                }
+            });
+            super::package_items(menu.item(item).separator(), &saved)
+        });
         let bar = bar.child(more);
         Some(bar.into_any_element())
     }

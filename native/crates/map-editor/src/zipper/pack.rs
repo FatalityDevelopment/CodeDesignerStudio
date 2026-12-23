@@ -97,7 +97,7 @@ fn renumber(d: &[u8], number: u32, palette: Option<u32>) -> Res<Vec<u8>> {
     Ok(out)
 }
 
-fn group(name: &str, children: Vec<Tree>) -> Tree {
+pub fn group(name: &str, children: Vec<Tree>) -> Tree {
     Tree {
         name: name.into(),
         data: Vec::new(),
@@ -105,7 +105,7 @@ fn group(name: &str, children: Vec<Tree>) -> Tree {
     }
 }
 
-fn leaf(name: &str, data: Vec<u8>) -> Tree {
+pub fn leaf(name: &str, data: Vec<u8>) -> Tree {
     Tree {
         name: name.into(),
         data,
@@ -114,8 +114,9 @@ fn leaf(name: &str, data: Vec<u8>) -> Tree {
 }
 
 /// A library's four files, with the headers and the order of drawing of one the package has.
-struct Library<'a> {
-    files: [&'a Zed; 4],
+pub struct Library {
+    /// With nothing in them.
+    files: [Zed; 4],
     phase: Tree,
 }
 
@@ -126,8 +127,8 @@ const KINDS: [(&str, Role); 4] = [
     ("MDL", Role::Models),
 ];
 
-impl<'a> Library<'a> {
-    fn of(p: &'a Package, namespace: &str) -> Res<Self> {
+impl Library {
+    pub fn of(p: &Package, namespace: &str) -> Res<Self> {
         let file = |k: usize| {
             let (ending, role) = KINDS[k];
             let f = p.find(namespace, role);
@@ -144,11 +145,11 @@ impl<'a> Library<'a> {
         let phase = phase.ok_or("The package's textures do not say when they are drawn.")?;
         Ok(Self {
             phase: files[0].copy(phase),
-            files,
+            files: files.map(Zed::empty),
         })
     }
 
-    fn write(
+    pub fn write(
         &self,
         name: &str,
         textures: Vec<Tree>,
@@ -164,7 +165,7 @@ impl<'a> Library<'a> {
             model,
         ];
         for (k, trees) in all.into_iter().enumerate() {
-            let mut z = self.files[k].empty();
+            let mut z = self.files[k].clone();
             for t in &trees {
                 z.add(t);
             }
@@ -651,7 +652,12 @@ fn add_icon(
     // The memory the game keeps for its display.
     let phase = leaf("renderphase", 0x0Cu32.to_le_bytes().to_vec());
     let made = Library {
-        files: [&textures, &palettes, like.files[2], like.files[3]],
+        files: [
+            textures.empty(),
+            palettes.empty(),
+            like.files[2].clone(),
+            like.files[3].clone(),
+        ],
         phase,
     };
     let texture = group(name, vec![leaf("texdat", data)]);

@@ -306,6 +306,13 @@ impl Viewport {
         }
         let scene = self.scene(cx)?;
         let mut things = self.chosen(&scene);
+        let is_fixed = |i: usize| match scene.items[i].target {
+            Target::Instance(i) => scene.instances[i].fixed,
+            _ => false,
+        };
+        if things.iter().any(|(_, i, _)| is_fixed(*i)) {
+            return None;
+        }
         if let Some(Press {
             drag: Drag::Handle { now, .. },
             ..
