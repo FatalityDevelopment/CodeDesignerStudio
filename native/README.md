@@ -161,6 +161,17 @@ The same split as `web/src`:
   `console.screenshotFolder`, else `Pictures\Code Designer Studio`.
 - Recent games (Run > Start Recent Game…) and folders (File > Open Recent…), newest first; the Welcome page shows them
   with the games' covers. A game starts the way it did last; one whose file is gone is shown as missing.
+- Game sound (`media.audio`; the DS emulator streams it): played through Windows' default output (`waveOut`) while the
+  game runs, with Mute and the volume in the Game view's bar.
+- Code Coverage (View > Emulator; needs `trace.execution`, which the DS and Xbox emulators have): Record lists every
+  function that ran, by your labels, or a range where there is none, with how often; Mark a moment and New Since Mark is
+  what had not run before it ("what runs when I press jump"). Sorts by any column; a click opens Disassembly; Copy gives
+  tab-separated text. `console.markCoverage` can be given a key, for marking while playing.
+- Change Game (Run menu): another game file in the running emulator, whose breakpoints, labels, saved addresses and
+  cheats follow; Take the Game Out empties it. The DS emulator can; the PS2's and the Xbox's take their game when they
+  start, and Studio says so.
+- The Packet Viewer opens and saves `.pcapng` (each packet's direction kept in its flags, the whole Ethernet frame) as
+  well as `.pcap`.
 - The debug toolbar (`debug.toolBarLocation`): docked in a row of its own above the editors while an emulator runs,
   floating over them, or hidden.
 - Notifications: errors, and what can be undone (a deleted cheat), show for a moment in the bottom right corner, and

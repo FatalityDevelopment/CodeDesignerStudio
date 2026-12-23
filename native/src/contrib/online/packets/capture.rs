@@ -1,10 +1,10 @@
-//! The Packet Viewer's packets (`web/src/contrib/network/capture.ts`): a live capture, or a .pcap file. A live
+//! The Packet Viewer's packets (`web/src/contrib/network/capture.ts`): a live capture, or a .pcap(ng) file. A live
 //! capture comes from the connected emulator's network adapter (`ps2debug.v1.Network`: every frame the console sends
 //! and receives), or from a game's online server Studio runs (the same service on its control port: the server's
 //! own traffic with every console, real ones included). Kept here rather than in the view, so a capture goes on
 //! while its tab is hidden.
 
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use gpui_kit::{App, AsyncApp, Global};
 use serde_json::{Value, json};
@@ -13,6 +13,7 @@ use super::{
     dissect::{self, Dissection},
     knowledge::{self, Knowledge},
     pcap::{CapturedFrame, Direction},
+    pcapng,
 };
 use crate::{
     base::storage,
@@ -62,7 +63,7 @@ pub struct Capture {
     pub status: Option<ps2pb::NetworkStatus>,
     /// Why there is no capture, or "".
     pub problem: String,
-    /// The .pcap file shown, when the packets came from one.
+    /// The .pcap or .pcapng file shown, when the packets came from one.
     pub source_file: Option<String>,
     pub keys: Vec<SessionKey>,
     next: u64,
@@ -219,16 +220,29 @@ fn add(frames: Vec<CapturedFrame>, cx: &mut App) {
         return;
     }
     let k: Arc<Knowledge> = knowledge::knowledge(cx);
+    let keys = key_bytes(&capture(cx).keys);
+    let dissected = dissect_all(frames, &k, &keys);
+    push(dissected, cx);
+}
+
+fn dissect_all(
+    frames: Vec<CapturedFrame>,
+    knowledge: &Knowledge,
+    keys: &[Vec<u8>],
+) -> Vec<(CapturedFrame, Dissection)> {
+    let context = dissect::Context { knowledge, keys };
+    frames
+        .into_iter()
+        .map(|frame| {
+            let dissection = dissect::dissect(&frame.data, &context);
+            (frame, dissection)
+        })
+        .collect()
+}
+
+fn push(dissected: Vec<(CapturedFrame, Dissection)>, cx: &mut App) {
     let c = capture(cx);
-    let keys = key_bytes(&c.keys);
-    for frame in frames {
-        let dissection = dissect::dissect(
-            &frame.data,
-            &dissect::Context {
-                knowledge: &k,
-                keys: &keys,
-            },
-        );
+    for (frame, dissection) in dissected {
         c.packets.push(Packet {
             no: c.next,
             frame,
@@ -455,26 +469,55 @@ pub fn clear(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Shows a .pcap file's packets (in place of what is shown).
-pub fn open_pcap(path: &std::path::Path, cx: &mut App) -> Result<usize, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let ports = knowledge::knowledge(cx).all_ports();
-    let frames = super::pcap::read_pcap(&bytes, &ports)?;
-    if state(cx).is_some_and(|s| s.capturing.is_some()) {
-        stop(cx);
+/// Shows a capture file's packets (in place of what is shown); answers how many. The file is read and its packets
+/// taken apart away from the UI, as captures may be large.
+pub fn open_file(
+    path: std::path::PathBuf,
+    cx: &mut App,
+) -> impl Future<Output = Result<usize, String>> + use<> {
+    let k: Arc<Knowledge> = knowledge::knowledge(cx);
+    let keys = key_bytes(&capture(cx).keys);
+    let ports = k.all_ports();
+    let file = path.clone();
+    let read = cx.background_executor().spawn(async move {
+        let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+        let mut frames = if pcapng::is_pcapng(&bytes) {
+            pcapng::read_pcapng(&bytes, &ports)?
+        } else {
+            super::pcap::read_pcap(&bytes, &ports)?
+        };
+        // No more than are kept: the newest.
+        frames.drain(..frames.len().saturating_sub(MAX_PACKETS));
+        Ok::<_, String>(dissect_all(frames, &k, &keys))
+    });
+    let cx = cx.to_async();
+    async move {
+        let dissected = read.await?;
+        let n = dissected.len();
+        cx.update(|cx| {
+            if state(cx).is_some_and(|s| s.capturing.is_some()) {
+                stop(cx);
+            }
+            clear(cx);
+            push(dissected, cx);
+            capture(cx).source_file = Some(path.display().to_string());
+            cx.refresh_windows();
+        });
+        Ok(n)
     }
-    clear(cx);
-    let n = frames.len();
-    add(frames, cx);
-    capture(cx).source_file = Some(path.display().to_string());
-    cx.refresh_windows();
-    Ok(n)
 }
 
-/// Saves these packets as a .pcap file.
-pub fn save_pcap(path: &std::path::Path, which: &[Packet]) -> Result<(), String> {
-    let frames: Vec<CapturedFrame> = which.iter().map(|p| p.frame.clone()).collect();
-    std::fs::write(path, super::pcap::write_pcap(&frames)).map_err(|e| e.to_string())
+/// Saves these packets: as .pcapng, or as .pcap when the file is named so.
+pub fn save_file(path: &std::path::Path, frames: &[CapturedFrame]) -> Result<(), String> {
+    let old = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pcap"));
+    let bytes = if old {
+        super::pcap::write_pcap(frames)
+    } else {
+        pcapng::write_pcapng(frames)
+    };
+    crate::base::safe_file::write(path, &bytes).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
