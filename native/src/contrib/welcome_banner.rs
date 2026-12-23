@@ -13,8 +13,9 @@ use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{App, Context, RenderImage};
 use image::{AnimationDecoder, Frame, RgbaImage, codecs::gif::GifDecoder, imageops};
 
-pub const WIDTH: f32 = 720.;
-pub const HEIGHT: f32 = 405.;
+/// How large the page draws it at most, in points (the pictures are 720 by 405).
+pub const WIDTH: f32 = 224.;
+pub const HEIGHT: f32 = 126.;
 
 static INTRO: &[u8] = include_bytes!("../../assets/fatality-banner-intro.gif");
 static LOOP: &[u8] = include_bytes!("../../assets/fatality-banner-loop.gif");
