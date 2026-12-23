@@ -310,6 +310,8 @@ impl Session {
             "canUndo": self.undo_label(),
             "canRedo": self.redo_label(),
             "entries": self.package.files().len(),
+            "game": self.package.game(),
+            "missingLibraries": self.package.missing,
             "models": kinds,
         })
     }

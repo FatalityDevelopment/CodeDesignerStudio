@@ -97,13 +97,20 @@ deletes the row; {op: clearActions, dangling?: true for only those on what is go
 - {op: clearMap, props?, clutter?, world?, collision?, actions?: false to leave them, keepModels?, keepVisuals?}: a blank map; \
 {op: pruneAssets, models?, textures?: false to leave them, keep?: [names]}: takes out what nothing uses\n\
 - {op: batch, ops: [...]}: all of them as one step, or none when one fails; indices are those after the ones before it\n\
+- {op: editRecord, file, inner?, edit}: one thing in a file, or in the record inner leads to, as assets_browse gives them in \
+\"record\". edit is {kind: tableSet, atom, value} | {kind: tableDuplicate | tableRemove, atom} (atoms as assets_preview shows \
+them) | {kind: aiMap, map, name?, min?, max?, scale?} | {kind: text, text} | {kind: bytes, offset, hex} | {kind: picture, \
+imagePath | pngBase64} (a loading screen or a save's icon) | {kind: saveTitle, lines?, icons?} | {kind: node, record, matrix?, min?, \
+max?, kindWord?, flags?} | {kind: modelName, record, name}\n\
+- {op: replaceRecord, file, inner?, path}, {op: addRecord, file, inner?, path, name?}, {op: removeRecord, file, inner}: whole \
+records, from files\n\
 dryRun: true in any of them only tells what it would do. label names the step for undo.";
 
-fn text(v: Value) -> String {
+pub fn text(v: Value) -> String {
     v.to_string()
 }
 
-fn map(args: &Value, cx: &App) -> Result<Entity<Map>, String> {
+pub fn map(args: &Value, cx: &App) -> Result<Entity<Map>, String> {
     maps::find(arg(args, "session").as_deref(), cx)
 }
 
@@ -123,7 +130,7 @@ fn reads(
     })
 }
 
-fn session_arg() -> Value {
+pub fn session_arg() -> Value {
     string("The map: its session id or path. Not needed while one is open.")
 }
 
@@ -139,7 +146,7 @@ pub fn activate(cx: &mut App) {
         },
     );
     ai_tools::register_context(cx, context);
-    for tool in tools() {
+    for tool in tools().into_iter().chain(super::asset_tools::tools()) {
         ai_tools::register(cx, tool.on(FEATURE));
     }
 }
@@ -728,6 +735,56 @@ fn prefab_tools() -> Vec<AiTool> {
     ]
 }
 
+/// Writes a map over its own file, to another, or as a memory card pack.
+fn save(args: &Value, cx: &mut App) -> Result<String, String> {
+    let map = map(args, cx)?;
+    let to = arg(args, "outputPath").map(PathBuf::from);
+    let written = if arg(args, "mode").as_deref() == Some("pack") {
+        let dir = to.ok_or("Pass outputPath, the folder the pack goes in.")?;
+        let card = arg(args, "folderCard").map(PathBuf::from);
+        let name = need(args, "packName")?;
+        let session = &map.read(cx).session;
+        session.save_pack(&name, &dir, card.as_deref())?
+    } else {
+        map.update(cx, |m, cx| m.save(to.as_deref(), cx))?
+    };
+    if written.is_empty() {
+        return Ok("There were no edits to save.".into());
+    }
+    let names: Vec<_> = written.iter().map(|p| p.display().to_string()).collect();
+    Ok(format!("Wrote {}.", names.join(", ")))
+}
+
+/// Writes a new disc image with a map's edits, off the UI thread: a whole disc is copied.
+fn save_disc(args: &Value, cx: &mut App, done: ai_tools::Answered) {
+    let ready = || {
+        let map = map(args, cx)?;
+        let to = PathBuf::from(need(args, "outputPath")?);
+        Ok((map.read(cx).session.clone(), to))
+    };
+    let (session, to) = match ready() {
+        Ok(r) => r,
+        Err(e) => return done(Err(e), cx),
+    };
+    let from = arg(args, "sourceIso").map(PathBuf::from);
+    let work = cx
+        .background_executor()
+        .spawn(async move { session.save_disc(from.as_deref(), &to) });
+    cx.spawn(async move |cx| {
+        let answer = work.await.map(|p| {
+            let files: Vec<_> = p
+                .files
+                .iter()
+                .map(|(name, moved)| json!({ "name": name, "moved": moved }))
+                .collect();
+            let answer = json!({ "path": p.path, "files": files, "warnings": p.warnings });
+            Answer::from(text(answer))
+        });
+        cx.update(|cx| done(answer, cx))
+    })
+    .detach();
+}
+
 fn changes() -> Vec<AiTool> {
     let session = || json!({ "session": session_arg() });
     vec![
@@ -768,40 +825,33 @@ fn changes() -> Vec<AiTool> {
                 Ok(format!("Made again: {label}."))
             },
         ),
-        AiTool::sync(
+        AiTool::pictured(
             "assets_save",
             Risk::Write,
             "Writes a map's edits, only when the user asks. mode zdb (the default) writes the map: to outputPath, or over its own file, \
-             which keeps the original once as .bak. mode pack writes a memory card pack <PACKNAME>.CDB with the changed files into the \
+             which keeps the original once as .bak. mode iso writes a new disc image to outputPath: the one the map was opened from, or \
+sourceIso, with the changed files put in. mode pack writes a memory card pack <PACKNAME>.CDB with the changed files into the \
              folder outputPath, which the game loads instead of its own; folderCard is a folder memory card to put it on as well.",
             object(
                 json!({
                     "session": session_arg(),
-                    "mode": { "type": "string", "enum": ["zdb", "pack"], "description": "What to write." },
-                    "outputPath": string("zdb: the file to write. pack: the folder."),
+                    "mode": { "type": "string", "enum": ["zdb", "iso", "pack"], "description": "What to write." },
+                    "outputPath": string("zdb: the file to write. iso: the new disc image. pack: the folder."),
+                    "sourceIso": string("iso: the disc image to copy, when the map was not opened from one."),
                     "packName": string("pack: its name, m and up to 6 letters and digits (mfrst)."),
                     "folderCard": string("pack: a folder memory card to put it on."),
                 }),
                 &[],
             ),
-            |args, cx| {
-                let map = map(args, cx)?;
-                let to = arg(args, "outputPath").map(PathBuf::from);
-                let written = if arg(args, "mode").as_deref() == Some("pack") {
-                    let dir = to.ok_or("Pass outputPath, the folder the pack goes in.")?;
-                    let card = arg(args, "folderCard").map(PathBuf::from);
-                    let name = need(args, "packName")?;
-                    map.read(cx)
-                        .session
-                        .save_pack(&name, &dir, card.as_deref())?
-                } else {
-                    map.update(cx, |m, cx| m.save(to.as_deref(), cx))?
-                };
-                if written.is_empty() {
-                    return Ok("There were no edits to save.".into());
+            |args, cx, done| {
+                let iso = arg(&args, "mode").as_deref() == Some("iso");
+                match iso {
+                    true => save_disc(&args, cx, done),
+                    false => {
+                        let said = save(&args, cx).map(Answer::from);
+                        done(said, cx)
+                    }
                 }
-                let names: Vec<_> = written.iter().map(|p| p.display().to_string()).collect();
-                Ok(format!("Wrote {}.", names.join(", ")))
             },
         ),
         AiTool::sync(
@@ -833,7 +883,7 @@ fn changes() -> Vec<AiTool> {
 }
 
 /// A picture as MCP takes it.
-fn png(width: usize, height: usize, rgba: Vec<u8>) -> Option<String> {
+pub fn png(width: usize, height: usize, rgba: Vec<u8>) -> Option<String> {
     let image = image::RgbaImage::from_raw(width as u32, height as u32, rgba)?;
     let mut out = Vec::new();
     image
@@ -1033,7 +1083,7 @@ fn ready_view(args: &Value, m: &Map) -> Result<(Arc<Scene>, View), String> {
     Ok((scene, view))
 }
 
-fn picture(scene: &Scene, view: &View) -> Result<Answer, String> {
+pub fn picture(scene: &Scene, view: &View) -> Result<Answer, String> {
     let frame = render::draw(scene, view);
     let [width, height] = frame.size;
     let mut rgba = frame.bgra;

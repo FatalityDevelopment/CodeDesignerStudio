@@ -495,6 +495,10 @@ impl AnimPage {
         let bar = bar.child(tip(save, text).when(dirty, |d| {
             d.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
         }));
+        let saved = map.clone();
+        let more = page::more("anim-more")
+            .dropdown_menu(move |menu, _, _| super::package_items(menu, &saved));
+        let bar = bar.child(more);
         Some(bar.into_any_element())
     }
 

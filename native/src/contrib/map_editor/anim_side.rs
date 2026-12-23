@@ -1,24 +1,20 @@
 //! The panels on the right of a playing character: its bones, the clip and what the game does with it, what it wears,
 //! its weapon with the scripts of what a shot starts, and the edits made.
 
+use std::rc::Rc;
+
 use gpui_kit::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use map_editor::{
-    matrix::position_of,
-    stage::Worn,
-    zipper::{
-        effects::{Argument, Instruction},
-        motion,
-    },
-};
-use serde_json::{Value, json};
+use map_editor::{matrix::position_of, stage::Worn, zipper::motion};
+use serde_json::json;
 
 use super::{
     anim_page::{AnimPage, Beside, what_it_does},
     anim_view::AnimView,
     fields::{choice, labeled, number, panel, row, section, tabs, tick, tip},
+    fx,
     side::{clickable, history},
 };
 use crate::{
@@ -443,106 +439,27 @@ impl AnimPage {
             out.push(line(format!("Not shown here: {}.", all.join(", "))));
         }
         let effects: Vec<_> = list.into_iter().map(|e| v.effects[e].clone()).collect();
+        // A change is fired at once, to be seen.
+        let view = view.clone();
+        let edit: fx::Edit = Rc::new(move |op, cx| {
+            view.update(cx, |v, cx| {
+                if v.do_edit(&op, cx).is_some() {
+                    v.fire(cx);
+                }
+            })
+        });
         for e in effects {
             let mut s = section(e.name.clone());
             for t in &e.tracks {
                 s = s.child(line(format!("On {}", t.target)));
                 for i in &t.instructions {
-                    s = s.child(self.instruction(&e.name, i, view, window, cx));
+                    let fields = &mut self.fields;
+                    s = s.child(fx::instruction(fields, &e.name, i, &edit, window, cx));
                 }
             }
             out.push(s.into_any_element());
         }
         out
-    }
-
-    fn instruction(
-        &mut self,
-        effect: &str,
-        i: &Instruction,
-        view: &Entity<AnimView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut d = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.))
-            .pl(px(8. * i.depth.min(8) as f32));
-        let texts = i.fields.iter().filter_map(|(f, a)| match a {
-            Argument::Text(t) => Some(format!("{} {t}", f.name)),
-            _ if f.fixed || f.name == "flags" => None,
-            _ => None,
-        });
-        let about = texts.collect::<Vec<_>>().join(", ");
-        d = d.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .text_size(px(12.))
-                .child(div().text_color(rgb(0x9CDCFE)).child(i.name()))
-                .child(line(about)),
-        );
-        // A change is fired at once, to be seen.
-        let set = |field: &'static str| {
-            let (view, effect, at) = (view.clone(), effect.to_owned(), i.at);
-            move |value: Value, cx: &mut gpui_kit::App| {
-                let op = json!({
-                    "op": "setEffectField", "effect": effect, "offset": at, "field": field, "value": value,
-                });
-                view.update(cx, |v, cx| {
-                    if v.do_edit(&op, cx).is_some() {
-                        v.fire(cx);
-                    }
-                })
-            }
-        };
-        for (f, a) in &i.fields {
-            if f.fixed || f.name == "flags" {
-                continue;
-            }
-            let id = format!("fx/{effect}/{}/{}", i.at, f.name);
-            let set = set(f.name);
-            let field = match a {
-                Argument::Text(_) => continue,
-                Argument::Flag(on) => tick(SharedString::from(id), "", *on, move |on, _, cx| {
-                    set(on.into(), cx)
-                }),
-                Argument::Vector(values) => {
-                    let set = std::rc::Rc::new(set);
-                    let each = (0..3).map(|k| {
-                        let (set, values) = (set.clone(), *values);
-                        let id = format!("{id}/{k}");
-                        self.fields
-                            .number(id, values[k], window, cx, move |to, _, cx| {
-                                let mut values = values;
-                                values[k] = to;
-                                set(json!(values), cx)
-                            })
-                    });
-                    row(each.collect::<Vec<_>>()).into_any_element()
-                }
-                Argument::Int(v) => {
-                    let of = *v as f32;
-                    let set = move |to: f32, _: &mut Window, cx: &mut gpui_kit::App| {
-                        set(json!(to.round() as i64), cx)
-                    };
-                    self.fields
-                        .number(id, of, window, cx, set)
-                        .into_any_element()
-                }
-                Argument::Float(v) => {
-                    let set =
-                        move |to: f32, _: &mut Window, cx: &mut gpui_kit::App| set(json!(to), cx);
-                    self.fields
-                        .number(id, *v, window, cx, set)
-                        .into_any_element()
-                }
-            };
-            d = d.child(labeled(f.name, field));
-        }
-        d.into_any_element()
     }
 }
 

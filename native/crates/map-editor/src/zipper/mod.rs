@@ -20,6 +20,7 @@ pub mod points;
 pub mod prune;
 pub mod rdr;
 pub mod save;
+pub mod socom1;
 pub mod texture;
 pub mod topology;
 pub mod vertices;

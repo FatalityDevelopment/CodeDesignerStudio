@@ -1,7 +1,7 @@
 //! The Map Editor's page: the tools across the top, what the map places, its models and its problems on the left, the
 //! map in 3D, and what is selected on the right.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
@@ -210,20 +210,10 @@ impl MapPage {
 
     /// Writes the edits over the map's own file.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        self.save_to(None, cx);
-    }
-
-    fn save_to(&mut self, to: Option<&Path>, cx: &mut Context<Self>) {
-        let Some((map, _)) = self.open.clone() else {
-            return;
-        };
-        match map.update(cx, |m, cx| m.save(to, cx)) {
-            Ok(_) => {
-                if let Some(to) = to {
-                    notifications::info(cx, format!("Saved a copy to {}.", to.display()));
-                }
-            }
-            Err(e) => notifications::error(cx, e, CHANNEL),
+        if let Some((map, _)) = self.open.clone()
+            && let Err(e) = map.update(cx, |m, cx| m.save(None, cx))
+        {
+            notifications::error(cx, e, CHANNEL);
         }
         cx.notify();
     }
@@ -265,20 +255,6 @@ impl MapPage {
             _ => return,
         }
         cx.stop_propagation();
-    }
-
-    fn save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = self.path.parent().unwrap_or(Path::new("")).to_owned();
-        let stem = self.path.file_stem().unwrap_or_default();
-        let name = format!("{}.ZDB", stem.to_string_lossy());
-        let types = super::package_types();
-        let picked = dialogs::save_file(window, cx, "Save Map To", &dir, &name, &types);
-        cx.spawn(async move |this, cx| {
-            if let Some(to) = picked.await {
-                let _ = this.update(cx, |this, cx| this.save_to(Some(&to), cx));
-            }
-        })
-        .detach();
     }
 
     fn save_pack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -670,7 +646,7 @@ impl MapPage {
         } else {
             "No unsaved edits".into()
         };
-        let weak = cx.entity().downgrade();
+        let (weak, saved) = (cx.entity().downgrade(), map.clone());
         bar = bar
             .child(self.shows(view, cx))
             .child(tip(save, text).when(dirty, |d| {
@@ -697,17 +673,14 @@ impl MapPage {
                 })),
             )
             .child(page::more("map-more").dropdown_menu(move |menu, _, _| {
-                let (copy, pack) = (weak.clone(), weak.clone());
-                menu.item(
-                    PopupMenuItem::new("Save to a Copy…").on_click(move |_, window, cx| {
-                        let _ = copy.update(cx, |this, cx| this.save_copy(window, cx));
-                    }),
+                let pack = weak.clone();
+                super::package_items(menu, &saved).item(
+                    PopupMenuItem::new("Save as Memory Card Pack…").on_click(
+                        move |_, window, cx| {
+                            let _ = pack.update(cx, |this, cx| this.save_pack(window, cx));
+                        },
+                    ),
                 )
-                .item(PopupMenuItem::new("Save as Memory Card Pack…").on_click(
-                    move |_, window, cx| {
-                        let _ = pack.update(cx, |this, cx| this.save_pack(window, cx));
-                    },
-                ))
             }));
         Some(bar.into_any_element())
     }

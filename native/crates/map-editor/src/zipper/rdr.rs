@@ -34,7 +34,7 @@ impl Type {
         }
     }
 
-    fn name(self) -> String {
+    pub fn name(self) -> String {
         match self {
             Type::Int => "int".into(),
             Type::Float => "float".into(),

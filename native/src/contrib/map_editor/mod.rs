@@ -10,7 +10,12 @@
 mod anim_page;
 mod anim_side;
 mod anim_view;
+mod asset_look;
+mod asset_page;
+mod asset_side;
+mod asset_tools;
 mod fields;
+mod fx;
 mod maps;
 mod minimap;
 mod model_page;
@@ -19,20 +24,25 @@ mod model_view;
 mod page;
 mod screen;
 mod side;
+mod solid_view;
 mod things;
 mod tools;
 mod uv_view;
 mod viewport;
+mod voice;
 
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
 
+use futures::FutureExt;
 use gpui_kit::{
-    App, AppContext, Focusable, Global, IntoElement, StatefulInteractiveElement, Window,
+    App, AppContext, Entity, Focusable, Global, IntoElement, StatefulInteractiveElement, Window,
+    component::menu::{PopupMenu, PopupMenuItem},
 };
 
+use maps::Map;
 use model_view::Named;
 
 use crate::{
@@ -43,6 +53,7 @@ use crate::{
         contributions::{self, EditorInput, EditorInstance},
         dialogs::{self, FileType},
         menus::{self, MenuEntry},
+        notifications,
     },
     workbench::{editors, page as page_parts, quick_input},
 };
@@ -51,6 +62,9 @@ const FEATURE: &str = "map-editor";
 const EDITOR: &str = "mapEditor.map";
 const MODEL_EDITOR: &str = "mapEditor.model";
 const ANIM_EDITOR: &str = "mapEditor.animation";
+const ASSET_VIEWER: &str = "mapEditor.assets";
+const OPEN_ASSETS: &str = "mapEditor.openAssets";
+const OPEN_ASSET_FOLDER: &str = "mapEditor.openAssetFolder";
 const OPEN_CLIPS: &str = "mapEditor.openAnimations";
 const OPEN_MODELS: &str = "mapEditor.openModels";
 const CHOSEN: &str = "mapEditor.chosen";
@@ -116,6 +130,137 @@ fn show_clips(path: &Path, person: Option<Named>, window: &mut Window, cx: &mut 
         anim_page::want(path, person, cx);
     }
     editors::open_editor(anim_input(path), true, window, cx);
+}
+
+fn asset_input(path: &Path) -> EditorInput {
+    let of = input(path);
+    EditorInput {
+        type_id: ASSET_VIEWER,
+        title: format!("Assets: {}", of.title).into(),
+        icon: icons::LIBRARY,
+        ..of
+    }
+}
+
+/// Shows what is in a disc image, a folder or a file.
+fn show_assets(path: &Path, window: &mut Window, cx: &mut App) {
+    editors::open_editor(asset_input(path), true, window, cx);
+}
+
+fn disc_types() -> [FileType; 1] {
+    [FileType::new("PlayStation 2 disc image", &["iso"])]
+}
+
+/// The ways to save a package elsewhere than over its own files.
+fn save_items(menu: PopupMenu, map: &Entity<Map>) -> PopupMenu {
+    let (copy, disc) = (map.clone(), map.clone());
+    menu.item(
+        PopupMenuItem::new("Save to a Copy…").on_click(move |_, window, cx| {
+            save_copy(&copy, window, cx);
+        }),
+    )
+    .item(
+        PopupMenuItem::new("Save to a New Disc Image…").on_click(move |_, window, cx| {
+            save_disc(&disc, window, cx);
+        }),
+    )
+}
+
+/// What the pages of a package have in their menus: a look at its files, and the ways to save it.
+fn package_items(menu: PopupMenu, map: &Entity<Map>) -> PopupMenu {
+    let of = map.clone();
+    let files = PopupMenuItem::new("Browse Its Files").on_click(move |_, window, cx| {
+        let path = of.read(cx).session.path().to_owned();
+        show_assets(&path, window, cx);
+    });
+    save_items(menu.item(files).separator(), map)
+}
+
+/// Asks for a file, or a folder for loose files, and writes the package's edits there.
+fn save_copy(map: &Entity<Map>, window: &mut Window, cx: &mut App) {
+    let (path, is_zdb) = {
+        let p = &map.read(cx).session.package;
+        (p.source.clone(), p.is_zdb)
+    };
+    let map = map.clone();
+    let picked = if is_zdb {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let dir = asset_page::near(&path);
+        let types = package_types();
+        dialogs::save_file(window, cx, "Save To", &dir, &name, &types).boxed_local()
+    } else {
+        pick_folder("Save the Changed Files To", cx).boxed_local()
+    };
+    cx.spawn(async move |cx| {
+        let Some(to) = picked.await else { return };
+        cx.update(|cx| match map.update(cx, |m, cx| m.save(Some(&to), cx)) {
+            Ok(_) => notifications::info(cx, format!("Saved a copy to {}.", to.display())),
+            Err(e) => notifications::error(cx, e, viewport::CHANNEL),
+        });
+    })
+    .detach();
+}
+
+/// Asks for a new disc image, and first for the one it is a copy of when the package is not in one, and writes it.
+fn save_disc(map: &Entity<Map>, window: &mut Window, cx: &mut App) {
+    let map = map.clone();
+    let own = map_editor::store::split(map.read(cx).session.path()).map(|s| s.0);
+    window
+        .spawn(cx, async move |cx| {
+            let from = match own {
+                Some(own) => own,
+                None => {
+                    let ask = cx.update(|window, cx| {
+                        let title = "The Disc Image the Package Is From";
+                        dialogs::open_file(window, cx, title, &disc_types())
+                    });
+                    let Ok(ask) = ask else { return };
+                    let Some(from) = ask.await else { return };
+                    from
+                }
+            };
+            let ask = cx.update(|window, cx| {
+                let stem = from.file_stem().unwrap_or_default().to_string_lossy();
+                let name = format!("{stem} (edited).iso");
+                let dir = from.parent().unwrap_or(Path::new(""));
+                dialogs::save_file(
+                    window,
+                    cx,
+                    "Save the New Disc Image To",
+                    dir,
+                    &name,
+                    &disc_types(),
+                )
+            });
+            let Ok(ask) = ask else { return };
+            let Some(to) = ask.await else { return };
+            let work = cx.update(|_, cx| {
+                let text = format!(
+                    "Writing {}: a whole disc is copied, which takes a while.",
+                    to.display()
+                );
+                notifications::info(cx, text);
+                let session = map.read(cx).session.clone();
+                cx.background_executor()
+                    .spawn(async move { session.save_disc(Some(&from), &to) })
+            });
+            let Ok(work) = work else { return };
+            let done = work.await;
+            let _ = cx.update(|_, cx| match done {
+                Ok(done) => {
+                    let names: Vec<_> = done.files.iter().map(|f| f.0.as_str()).collect();
+                    let mut text =
+                        format!("Wrote {} with {}.", done.path.display(), names.join(", "));
+                    for w in &done.warnings {
+                        text += " ";
+                        text += w;
+                    }
+                    notifications::info(cx, text);
+                }
+                Err(e) => notifications::error(cx, e, viewport::CHANNEL),
+            });
+        })
+        .detach();
 }
 
 /// What a page shows while the pack is disabled.
@@ -230,6 +375,62 @@ pub fn activate(cx: &mut App) {
         instance
     });
     contributions::register_named_editor(cx, ANIM_EDITOR, anim_input);
+    contributions::register_editor_type(cx, ASSET_VIEWER, |input, window, cx| {
+        let path = input.resource.to_string();
+        let view = cx.new(|cx| asset_page::AssetPage::new(path.into(), window, cx));
+        let mut instance = EditorInstance::new(view.clone());
+        let (dirty, save) = (view.clone(), view.clone());
+        instance.is_dirty = Some(Rc::new(move |cx| dirty.read(cx).is_dirty(cx)));
+        instance.save = Some(Rc::new(move |_, cx| {
+            save.update(cx, |p, cx| p.save(cx));
+        }));
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
+    contributions::register_named_editor(cx, ASSET_VIEWER, asset_input);
+    commands::register(
+        cx,
+        Command::with_arg(
+            OPEN_ASSETS,
+            "Open Disc or Asset File…",
+            |path, window, cx| {
+                if let Some(path) = path {
+                    return show_assets(Path::new(path.as_ref()), window, cx);
+                }
+                let types = [
+                    FileType::new("Discs and packages", &["iso", "zdb", "cdb", "zar", "zed"]),
+                    FileType::new("Every file", &["*"]),
+                ];
+                let picked = dialogs::open_file(window, cx, "Open Disc or Asset File", &types);
+                window
+                    .spawn(cx, async move |cx| {
+                        if let Some(path) = picked.await {
+                            let _ = cx.update(|window, cx| show_assets(&path, window, cx));
+                        }
+                    })
+                    .detach();
+            },
+        )
+        .category("Map Editor")
+        .enabled(is_on),
+    );
+    commands::register(
+        cx,
+        Command::new(OPEN_ASSET_FOLDER, "Open Asset Folder…", |window, cx| {
+            let picked = pick_folder("Open Asset Folder", cx);
+            window
+                .spawn(cx, async move |cx| {
+                    if let Some(path) = picked.await {
+                        let _ = cx.update(|window, cx| show_assets(&path, window, cx));
+                    }
+                })
+                .detach();
+        })
+        .category("Map Editor")
+        .enabled(is_on),
+    );
     commands::register(
         cx,
         Command::with_arg(OPEN, "Open Map…", |path, window, cx| {
@@ -310,6 +511,7 @@ pub fn activate(cx: &mut App) {
         .hidden(),
     );
     menus::register(cx, MenuEntry::new("file", "2_open", 5., OPEN));
+    menus::register(cx, MenuEntry::new("file", "2_open", 6., OPEN_ASSETS));
     tools::activate(cx);
 }
 
@@ -891,5 +1093,190 @@ mod tests {
             let label = m.session.undo_label().unwrap_or("nothing");
             assert!(label.starts_with("Weigh"), "{label}");
         });
+    }
+
+    /// A disc image with a map and one of each other thing.
+    fn disc(folder: &Folder) -> PathBuf {
+        use map_editor::media::{card, movie, program, sound};
+        let zdb = std::fs::read(folder.people()).unwrap();
+        folder.tables();
+        let tables = |name: &str| std::fs::read(folder.0.join(name)).unwrap();
+        let made = map_editor::disc::sample::disc(&[
+            ("SCUS_972.75", program::sample::module()),
+            ("SYSTEM.CNF", b"BOOT2 = cdrom0:\\SCUS_972.75;1\r\n".to_vec()),
+            ("RUN/TST.ZDB", zdb),
+            ("RUN/READERC.ZAR", tables("READERC.ZAR")),
+            ("RUN/ZWEAPON.ZAR", tables("ZWEAPON.ZAR")),
+            ("RUN/A.VAG", sound::sample::vag()),
+            ("RUN/B.PSS", movie::sample::film()),
+            ("RUN/icon.sys", card::sample::title()),
+            ("RUN/C.ICO", card::sample::icon(true)),
+        ]);
+        let iso = folder.0.join("game.iso");
+        std::fs::write(&iso, made).unwrap();
+        iso
+    }
+
+    #[gpui_kit::test]
+    fn a_disc_is_gone_through_and_edited(cx: &mut TestAppContext) {
+        use asset_look::Show;
+        use map_editor::places::Kind;
+        start(cx);
+        let folder = Folder::new("studio-assets");
+        let iso = disc(&folder);
+        let (page, cx) =
+            cx.add_window_view(|window, cx| asset_page::AssetPage::new(iso.clone(), window, cx));
+        cx.simulate_resize(size(px(1300.), px(800.)));
+        let rest = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        };
+        rest(cx);
+        // What is listed, opened by its name, or looked at.
+        let entry = |cx: &mut VisualTestContext, name: &str| {
+            page.read_with(cx, |p, _| {
+                let found = p.entries.iter().find(|e| e.name == name).cloned();
+                found.unwrap_or_else(|| panic!("{name} is in {:?}", p.entries))
+            })
+        };
+        let go = |cx: &mut VisualTestContext, name: &str| {
+            let e = entry(cx, name);
+            page.update(cx, |p, cx| p.go(e.place, cx));
+            rest(cx);
+        };
+        let choose = |cx: &mut VisualTestContext, name: &str| {
+            let e = entry(cx, name);
+            page.update(cx, |p, cx| p.choose(Some((e.place, e.thing)), cx));
+            rest(cx);
+            page.read_with(cx, |p, _| {
+                assert_eq!(p.look_problem, None);
+                p.shown.as_ref().expect("it is shown").look.kind
+            })
+        };
+        assert_eq!(choose(cx, "SCUS_972.75"), Kind::Program);
+        assert_eq!(choose(cx, "SYSTEM.CNF"), Kind::Text);
+        page.read_with(cx, |p, _| assert!(p.shown.as_ref().unwrap().text.is_some()));
+        go(cx, "RUN");
+        for (name, kind) in [
+            ("A.VAG", Kind::Sound),
+            ("B.PSS", Kind::Movie),
+            ("C.ICO", Kind::Icon),
+            ("ICON.SYS", Kind::SaveTitle),
+            ("ZWEAPON.ZAR", Kind::Archive),
+        ] {
+            assert_eq!(choose(cx, name), kind);
+        }
+        // Into a table, whose value is changed; the disc image itself is not written to.
+        go(cx, "ZWEAPON.ZAR");
+        assert_eq!(choose(cx, "zweapon.rdr"), Kind::Table);
+        page.update(cx, |p, cx| {
+            let place = p.chosen.clone().unwrap().0;
+            let Some(shown) = &p.shown else { panic!() };
+            let map_editor::places::View::Table(r) = &shown.look.view else {
+                panic!("a table is shown")
+            };
+            let word = (0..r.len()).find(|a| r.text(*a).is_some()).unwrap();
+            p.at = Some(word);
+            let edit = json!({ "kind": "tableSet", "atom": word, "value": "changed" });
+            p.edit_record(place, "editRecord", json!({ "edit": edit }), cx);
+        });
+        rest(cx);
+        page.update(cx, |p, cx| {
+            assert!(p.is_dirty(cx));
+            let map_editor::places::View::Table(r) = &p.shown.as_ref().unwrap().look.view else {
+                panic!("a table is shown")
+            };
+            assert_eq!(r.text(p.at.unwrap()).as_deref(), Some("changed"));
+        });
+        cx.update(|window, cx| page.read(cx).focus_handle(cx).focus(window, cx));
+        cx.simulate_keystrokes("ctrl-z");
+        rest(cx);
+        assert!(!page.read_with(cx, |p, cx| p.is_dirty(cx)));
+        // Back out, and into the map, whose models, textures and clips are its own.
+        cx.simulate_keystrokes("backspace");
+        rest(cx);
+        go(cx, "TST.ZDB");
+        let all: Vec<_> = page.read_with(cx, |p, _| p.entries.as_ref().clone());
+        for e in &all {
+            assert_eq!(choose(cx, &e.name), e.kind, "{}", e.name);
+        }
+        for (within, kind) in [
+            (Kind::Models, Kind::Model),
+            (Kind::Textures, Kind::Texture),
+            (Kind::Palettes, Kind::Palette),
+            (Kind::Clips, Kind::Clip),
+        ] {
+            let e = all.iter().find(|e| e.kind == within).unwrap();
+            go(cx, &e.name);
+            let of = page.read_with(cx, |p, _| p.entries[0].name.clone());
+            assert_eq!(choose(cx, &of), kind);
+            page.read_with(cx, |p, _| {
+                let shown = p.shown.as_ref().unwrap();
+                assert!(match kind {
+                    Kind::Model => matches!(shown.show, Show::Solid(_)),
+                    Kind::Texture => matches!(shown.show, Show::Picture { .. }),
+                    Kind::Palette => matches!(shown.show, Show::Palette { .. }),
+                    _ => matches!(shown.show, Show::Clip(_)),
+                });
+            });
+            cx.simulate_keystrokes("alt-left");
+            rest(cx);
+        }
+        // Where the page goes, the packages it opened are closed.
+        cx.simulate_keystrokes("backspace backspace");
+        rest(cx);
+        cx.update(|_, cx| assert_eq!(maps::list(cx).len(), 0));
+    }
+
+    #[gpui_kit::test]
+    fn claude_goes_through_a_disc(cx: &mut TestAppContext) {
+        start(cx);
+        let folder = Folder::new("studio-asset-tools");
+        let iso = disc(&folder);
+        let inside = |name: &str| iso.join("RUN").join(name);
+        let top = json(call(cx, "assets_browse", json!({ "path": iso })));
+        assert_eq!(top["entries"][0]["name"], "RUN");
+        let found = call(
+            cx,
+            "assets_browse",
+            json!({ "path": inside("ZWEAPON.ZAR") }),
+        );
+        let table = json(found)["entries"][0].clone();
+        assert_eq!(
+            (&table["kind"], &table["inner"]),
+            (&json!("table"), &json!([0]))
+        );
+        let at = json!({ "path": table["path"], "inner": table["inner"] });
+        let seen = json(call(cx, "assets_preview", at));
+        assert_eq!(
+            seen["record"],
+            json!({ "file": "ZWEAPON.ZAR", "inner": [0] })
+        );
+        assert_eq!(seen["tree"][1], "list");
+        for name in ["C.ICO", "A.VAG", "icon.sys"] {
+            let a = call(cx, "assets_preview", json!({ "path": inside(name) })).unwrap();
+            assert_eq!(a.png.is_some(), name == "C.ICO");
+        }
+        let wav = folder.0.join("a.wav");
+        let ask = json!({ "path": inside("A.VAG"), "outputPath": wav, "format": "wav" });
+        call(cx, "assets_extract", ask).unwrap();
+        assert!(std::fs::read(&wav).unwrap().starts_with(b"RIFF"));
+        // An edit is made in a session, and goes to a new disc image.
+        let session = json(call(
+            cx,
+            "assets_open",
+            json!({ "path": inside("TST.ZDB") }),
+        ));
+        let moved = json!({ "op": "moveClutter", "clutterIndex": 0, "yaw": 90 });
+        let id = &session["session"];
+        call(cx, "assets_edit", json!({ "session": id, "op": moved })).unwrap();
+        let none = call(cx, "assets_save", json!({ "session": id }));
+        assert!(none.unwrap_err().contains("disc image"));
+        let to = folder.0.join("new.iso");
+        let ask = json!({ "session": id, "mode": "iso", "outputPath": to });
+        let wrote = json(call(cx, "assets_save", ask));
+        assert_eq!(wrote["files"].as_array().unwrap().len(), 1, "{wrote}");
+        assert!(to.is_file());
     }
 }

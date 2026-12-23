@@ -282,9 +282,9 @@ impl Frames {
         let width = m.width.min(most.max(16)) & !1;
         let size = [width, (m.height * width / m.width).max(2) & !1];
         let mut child = quiet(ffmpeg)
-            .arg("-i")
+            .args(["-ss", &from.max(0.).to_string(), "-i"])
             .arg(source(path)?)
-            .args(["-ss", &from.max(0.).to_string(), "-an", "-sn"])
+            .args(["-an", "-sn"])
             .args(["-vf", &format!("scale={}:{}", size[0], size[1])])
             .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
             .stdin(Stdio::null())
@@ -410,5 +410,43 @@ mod tests {
         assert!(sound(b"nothing").is_none());
         std::fs::write(&path, b"nothing at all in it").unwrap();
         assert!(read(&path).is_err());
+    }
+
+    /// Only where there is an ffmpeg.
+    #[test]
+    fn a_films_pictures_are_decoded_from_a_disc() {
+        let Some(tool) = ffmpeg() else { return };
+        let dir = Folder::new("frames");
+        let made = dir.0.join("made.mpg");
+        let done = quiet(&tool)
+            .args(["-f", "lavfi", "-i", "color=c=red:s=64x32:r=25:d=1"])
+            .args(["-c:v", "mpeg2video", "-f", "vob"])
+            .arg(&made)
+            .status();
+        // Not every build has what is needed to make one.
+        if !done.is_ok_and(|d| d.success()) {
+            return;
+        }
+        let iso = dir.0.join("game.iso");
+        let image = crate::disc::sample::disc(&[
+            ("A.TXT", vec![1]),
+            ("B.PSS", std::fs::read(&made).unwrap()),
+        ]);
+        std::fs::write(&iso, image).unwrap();
+        let path = iso.join("B.PSS");
+        let m = read(&path).unwrap();
+        assert_eq!((m.width, m.height, m.rate), (64, 32, 25.));
+        let mut frames = Frames::open(&tool, &path, &m, 0., 32).unwrap();
+        assert_eq!(frames.size, [32, 16]);
+        let all: Vec<_> = std::iter::from_fn(|| frames.next_frame()).collect();
+        assert_eq!(all.len(), 25);
+        let [b, g, r, _] = all[0][..4] else {
+            panic!("a point")
+        };
+        assert!(r > 230 && g < 25 && b < 25, "{r} {g} {b}");
+        let to = dir.0.join("out.mp4");
+        if to_mp4(&tool, &path, &to).is_ok() {
+            assert!(std::fs::metadata(&to).unwrap().len() > 500);
+        }
     }
 }

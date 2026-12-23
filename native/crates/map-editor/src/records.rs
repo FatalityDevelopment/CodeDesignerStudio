@@ -306,6 +306,7 @@ mod tests {
     use super::*;
     use crate::{
         fixture::Folder,
+        matrix::position_of,
         media,
         places::{self, Place, View},
         session::Session,
@@ -451,7 +452,7 @@ mod tests {
         }
         let new = look(&s).swap_remove(i);
         assert_eq!(
-            (new.place, new.max, new.flags),
+            (position_of(&new.matrix), new.max, new.flags),
             ([5., 0., 0.], [1., 2., 3.], 7)
         );
         assert_eq!(

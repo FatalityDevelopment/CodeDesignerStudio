@@ -95,6 +95,8 @@ pub struct AnimView {
     pub effects: Vec<Effect>,
     pub clips: Vec<motion::Named>,
     pub person: Option<Named>,
+    /// The clip to start with, and whether it is the package's own.
+    pub wanted: Option<(String, bool)>,
     pub body: Option<Arc<Body>>,
     pub playing: Option<Playing>,
     pub time: f32,
@@ -172,6 +174,7 @@ impl AnimView {
             effects: Vec::new(),
             clips: Vec::new(),
             person: None,
+            wanted: None,
             body: None,
             playing: None,
             time: 0.,
@@ -232,6 +235,10 @@ impl AnimView {
         let m4 = weapons().find(|w| w.model.to_lowercase().starts_with("m4"));
         let weapon = m4.or_else(|| weapons().next()).map(|w| w.name.clone());
         self.show_weapon(weapon.as_deref(), cx);
+        if let Some((name, own)) = self.wanted.take() {
+            self.show_clip(&name, own, cx);
+            self.play(true, cx);
+        }
         let stand = self.clips.iter().find(|c| c.name == "seal_stand");
         if self.playing.is_none()
             && let Some(c) = stand.or(self.clips.first()).cloned()

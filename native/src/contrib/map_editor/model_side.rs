@@ -1,23 +1,24 @@
 //! The panels on the right of a model: what is selected of it, its textures and their colours, the brushes, the model
 //! as a whole, and the edits made.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    RenderImage, SharedString, StatefulInteractiveElement, Styled, Window, div, img, px, rgb,
+    RenderImage, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
+    prelude::FluentBuilder, px, rgb,
 };
 use map_editor::{
     matrix::{IDENTITY, Matrix, about},
     models, picture,
     sculpt::{Level, Paint},
     weights::Way,
-    zipper::texture::{Texture, parse_header},
+    zipper::texture::{Palette, Texture, parse_header},
 };
 use serde_json::{Value, json};
 
 use super::{
-    fields::{choice, labeled, number, panel, row, section, tabs, tick, tip},
+    fields::{Fields, choice, labeled, number, panel, row, section, tabs, tick, tip},
     maps::Map,
     model_page::{Beside, ModelPage, obj_types, picture_types},
     model_view::{Does, ModelView},
@@ -97,8 +98,58 @@ fn swatch([r, g, b]: [u8; 3], side: f32) -> Div {
     div().size(px(side)).flex_none().bg(rgb(c))
 }
 
+/// A palette's colours, of which `on` can be changed: `pick` gets the place of another, `edit` the edit to make.
+#[allow(clippy::too_many_arguments)]
+pub fn palette(
+    fields: &mut Fields,
+    (archive, id): (&str, u32),
+    colors: &Palette,
+    on: usize,
+    pick: impl Fn(usize, &mut App) + 'static,
+    edit: impl Fn(Value, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let pick = Rc::new(pick);
+    let cells = colors.iter().enumerate().map(|(i, [r, g, b, _])| {
+        let pick = pick.clone();
+        swatch([*r, *g, *b], 14.)
+            .id(("palette-color", i))
+            .when(i == on, |d| d.border_1().border_color(rgb(0xffffff)))
+            .on_click(move |_, _, cx| pick(i, cx))
+    });
+    let grid = div().flex().flex_wrap().w(px(16. * 14.)).children(cells);
+    let [r, g, b, a] = colors[on];
+    let (archive, colors) = (archive.to_owned(), *colors);
+    let set = Rc::new(move |to: [u8; 4], cx: &mut App| {
+        let mut colors = colors.map(|c| c.to_vec());
+        colors[on] = to.to_vec();
+        let op = json!({
+            "op": "setPalette", "archive": archive, "id": id, "colors": colors.to_vec(),
+        });
+        edit(op, cx);
+    });
+    let (set_color, set_alpha) = (set.clone(), set);
+    let key = format!("palette/{id}/{on}");
+    let field = fields.text(key.clone(), &hex([r, g, b]), window, cx, move |t, _, cx| {
+        if let Some([r, g, b]) = color(t) {
+            set_color([r, g, b, a], cx);
+        }
+    });
+    let alpha = fields.number(key + "/a", f32::from(a), window, cx, move |v, _, cx| {
+        set_alpha([r, g, b, v.clamp(0., 255.) as u8], cx)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(grid)
+        .child(labeled(format!("Colour {on}"), field))
+        .child(labeled("Opacity", alpha))
+}
+
 /// Buttons that go to the next line when they do not fit.
-fn buttons(all: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+pub fn buttons(all: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     let d = div().flex().flex_wrap().gap(px(4.));
     d.children(all).into_any_element()
 }
@@ -634,49 +685,20 @@ impl ModelPage {
     fn palette_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (archive, id, colors) = self.thumb.palette.clone()?;
         let on = self.thumb.color;
-        let cells = colors.iter().enumerate().map(|(i, [r, g, b, _])| {
-            let cell = swatch([*r, *g, *b], 14.).id(("model-color", i));
-            let cell = if i == on {
-                cell.border_1().border_color(rgb(0xffffff))
-            } else {
-                cell
-            };
-            cell.on_click(cx.listener(move |this, _, _, cx| {
+        let (pick, set) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let pick = move |i, cx: &mut App| {
+            let _ = pick.update(cx, |this, cx| {
                 this.thumb.color = i;
                 cx.notify();
-            }))
-        });
-        let grid = div()
-            .flex()
-            .flex_wrap()
-            .w(px(16. * 14.))
-            .children(cells.collect::<Vec<_>>());
-        let [r, g, b, a] = colors[on];
-        let weak = cx.entity().downgrade();
-        let set = move |to: [u8; 4], cx: &mut App| {
-            let mut colors = colors.map(|c| c.to_vec());
-            colors[on] = to.to_vec();
-            let op = json!({
-                "op": "setPalette", "archive": archive, "id": id, "colors": colors.to_vec(),
             });
-            let _ = weak.update(cx, |this, cx| {
+        };
+        let edit = move |op: Value, cx: &mut App| {
+            let _ = set.update(cx, |this, cx| {
                 this.with_view(cx, |v, cx| v.do_edit(&op, cx));
             });
         };
-        let (set_color, set_alpha) = (set.clone(), set);
-        let key = format!("palette/{id}/{on}");
-        let field = self
-            .fields
-            .text(key.clone(), &hex([r, g, b]), window, cx, move |t, _, cx| {
-                if let Some([r, g, b]) = color(t) {
-                    set_color([r, g, b, a], cx);
-                }
-            });
-        let alpha = self
-            .fields
-            .number(key + "/a", f32::from(a), window, cx, move |v, _, cx| {
-                set_alpha([r, g, b, v.clamp(0., 255.) as u8], cx)
-            });
+        let of = (archive.as_str(), id);
+        let grid = palette(&mut self.fields, of, &colors, on, pick, edit, window, cx);
         let from = self.button(
             "From a Picture…",
             icons::PREVIEW,
@@ -690,8 +712,6 @@ impl ModelPage {
                     "Every texture drawn with it changes with its colours.",
                 ))
                 .child(grid)
-                .child(labeled(format!("Colour {on}"), field))
-                .child(labeled("Opacity", alpha))
                 .child(buttons([from]))
                 .into_any_element(),
         )

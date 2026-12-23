@@ -48,7 +48,16 @@ pub fn write(p: &Package, names: &[String], to: Option<&Path>) -> Res<Vec<PathBu
         .iter()
         .map(|name| {
             let f = p.file(name)?;
-            let path = to.join(&f.name);
+            // A file of a map's folder can be in another folder, and have another name there.
+            let own = Path::new(&f.path);
+            let path = match &p.root {
+                _ if to == p.source => own.to_owned(),
+                Some(root) => to.join(own.strip_prefix(root).unwrap_or(own)),
+                None => to.join(&f.name),
+            };
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
             safe_file::write(&path, &f.data, true)?;
             Ok(path)
         })
@@ -62,33 +71,25 @@ pub fn write_disc(p: &Package, names: &[String], disc: Option<&Path>, to: &Path)
     let from = disc.or(own.as_ref().map(|o| o.0.as_path()));
     let from =
         from.ok_or("Choose the disc image the package is from, which the copy is made of.")?;
-    let files: Vec<(String, Arc<[u8]>)> = match p.is_zdb {
-        true => {
-            let name = p.source.file_name().unwrap_or_default();
-            let name = name.to_string_lossy().into_owned();
-            vec![(name, archive(p, names)?.into())]
-        }
-        false => {
-            let all = names.iter().map(|n| p.file(n));
-            all.map(|f| f.map(|f| (f.name.clone(), f.data.clone())))
-                .collect::<Res<_>>()?
-        }
-    };
     let on = store::disc(from).map_err(|e| e.to_string())?;
-    let folder = match p.is_zdb {
-        true => p.source.parent().unwrap_or(&p.source),
-        false => &p.source,
-    };
-    let files = files
-        .into_iter()
-        .map(|(name, d)| Ok((place_on(&on, folder, &name)?, d)))
-        .collect::<Res<Vec<_>>>()?;
+    let mut files: Vec<(String, Arc<[u8]>)> = Vec::new();
+    if p.is_zdb {
+        let place = place_on(&on, &p.source)?;
+        files.push((place, archive(p, names)?.into()));
+    } else {
+        for name in names {
+            let f = p.file(name)?;
+            files.push((place_on(&on, Path::new(&f.path))?, f.data.clone()));
+        }
+    }
     disc::patch(from, to, &files)
 }
 
-/// Where a file of `folder` is on a disc: where its name is once, or where the folder ends in the disc's.
-fn place_on(disc: &Disc, folder: &Path, name: &str) -> Res<String> {
-    let name = name.to_uppercase();
+/// Where a file is on a disc: where its name is once, or where its folder ends in the disc's.
+fn place_on(disc: &Disc, path: &Path) -> Res<String> {
+    let folder = path.parent().unwrap_or(path);
+    let name = path.file_name().unwrap_or_default();
+    let name = name.to_string_lossy().to_uppercase();
     let in_disc = |f: &&str| f.rsplit('/').next() == Some(&name);
     let all: Vec<&str> = disc.files.iter().map(|f| f.path.as_str()).collect();
     let all: Vec<&str> = all.into_iter().filter(in_disc).collect();
@@ -137,6 +138,9 @@ pub fn write_pack(
     dir: &Path,
     card: Option<&Path>,
 ) -> Res<Vec<PathBuf>> {
+    if p.root.is_some() {
+        return Err("Memory card packs are SOCOM II's; the first SOCOM does not load them.".into());
+    }
     check_pack_name(name)?;
     let files = names
         .iter()
