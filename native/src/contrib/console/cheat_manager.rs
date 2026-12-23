@@ -26,7 +26,7 @@ use crate::{
         icons::{self, Glyph, icon},
         storage,
     },
-    platform::dialogs,
+    platform::{dialogs, notifications},
     theme,
     workbench::quick_input,
 };
@@ -382,14 +382,44 @@ impl CheatManager {
 
     fn remove_cheat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.selected;
+        let Some((file, cheat)) =
+            Self::entry(cx).and_then(|e| Some((e.file, e.list.cheats.get(index)?.clone())))
+        else {
+            return;
+        };
         self.update_list(cx, |list| {
-            if index < list.cheats.len() {
-                list.cheats.remove(index);
-            }
+            list.cheats.remove(index);
         });
         self.loaded = None;
         let count = Self::entry(cx).map(|e| e.list.cheats.len()).unwrap_or(0);
         self.select(index.min(count.saturating_sub(1)), window, cx);
+        let name = if cheat.name.is_empty() {
+            "Untitled"
+        } else {
+            &cheat.name
+        };
+        let text = format!("Deleted the cheat \"{name}\".");
+        let game = cheats::loaded_game(cx);
+        let weak = cx.entity().downgrade();
+        notifications::with_action(cx, text, "Undo", move |window, cx| {
+            if !cheats::restore_cheat(cx, &game, &file, index, cheat.clone()) {
+                notifications::error(
+                    cx,
+                    format!(
+                        "\"{}\" could not be put back: its list is not open.",
+                        cheat.name
+                    ),
+                    target::OUTPUT_CHANNEL,
+                );
+                return;
+            }
+            let _ = weak.update(cx, |this, cx| {
+                if Self::entry(cx).is_some_and(|e| e.file == file) {
+                    this.loaded = None;
+                    this.select(index, window, cx);
+                }
+            });
+        });
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {

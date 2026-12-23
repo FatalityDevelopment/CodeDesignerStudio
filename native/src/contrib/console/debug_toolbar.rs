@@ -1,7 +1,7 @@
-//! The floating debug toolbar, as VS Code's (`debug.toolBarLocation`: floating): while an emulator is running
-//! it sits over the top of the editor area with Continue/Pause, Step Over, Step Into, Step Out, Reset and Stop,
-//! so stepping is at hand whatever view is open. Its gripper drags it sideways, off the tabs it covers; where it
-//! was left is kept.
+//! The debug toolbar, as VS Code's (`debug.toolBarLocation`): while an emulator is running, Continue/Pause, Step
+//! Over, Step Into, Step Out, Reset and Stop are at hand whatever view is open. Docked, it has a row of its own
+//! above the editors; floating, it sits over the top of them, where its gripper drags it sideways, off the tabs it
+//! covers, and where it was left is kept.
 
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Empty, Global, InteractiveElement, IntoElement,
@@ -109,10 +109,8 @@ fn button(
         .into_any_element()
 }
 
-pub fn render(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    if configuration::get_string(cx, LOCATION) != "floating" {
-        return None;
-    }
+/// The toolbar's buttons, while there is an emulator to control.
+fn buttons(cx: &App) -> Option<Vec<AnyElement>> {
     let c = target::console(cx)?;
     if !matches!(c.state, State::Connected | State::Launching) {
         return None;
@@ -120,6 +118,116 @@ pub fn render(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let paused = c.paused.is_some();
     let launched = c.launched;
     let ready = c.state == State::Connected && c.description.is_some();
+    Some(vec![
+        if paused {
+            button(
+                "debug-continue",
+                icons::DEBUG_CONTINUE,
+                BLUE,
+                "Continue",
+                "console.resume",
+                true,
+            )
+        } else {
+            button(
+                "debug-pause",
+                icons::DEBUG_PAUSE,
+                BLUE,
+                "Pause",
+                "console.pause",
+                ready,
+            )
+        },
+        button(
+            "debug-step-over",
+            icons::DEBUG_STEP_OVER,
+            BLUE,
+            "Step Over: one instruction, running over calls",
+            "console.stepOver",
+            paused,
+        ),
+        button(
+            "debug-step-into",
+            icons::DEBUG_STEP_INTO,
+            BLUE,
+            "Step: run one instruction",
+            "console.stepInto",
+            paused,
+        ),
+        button(
+            "debug-step-out",
+            icons::DEBUG_STEP_OUT,
+            BLUE,
+            "Step Out",
+            "console.stepOut",
+            paused,
+        ),
+        button(
+            "debug-reset",
+            icons::DEBUG_RESTART,
+            GREEN,
+            "Reset the Console",
+            "console.reset",
+            ready,
+        ),
+        button(
+            "debug-controller",
+            icons::GAME,
+            BLUE,
+            "Controller",
+            "console.controller",
+            ready,
+        ),
+        if launched {
+            button(
+                "debug-stop",
+                icons::DEBUG_STOP,
+                RED,
+                "Stop",
+                "console.stop",
+                true,
+            )
+        } else {
+            button(
+                "debug-disconnect",
+                icons::DEBUG_DISCONNECT,
+                RED,
+                "Disconnect",
+                "console.stop",
+                true,
+            )
+        },
+    ])
+}
+
+/// Docked: a row of its own above the editors.
+pub fn render_docked(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    if configuration::get_string(cx, LOCATION) != "docked" {
+        return None;
+    }
+    let buttons = buttons(cx)?;
+    Some(
+        div()
+            .id("debug-toolbar")
+            .flex_none()
+            .h(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .bg(theme::title_bar_bg())
+            .border_b_1()
+            .border_color(theme::widget_border())
+            .children(buttons)
+            .into_any_element(),
+    )
+}
+
+pub fn render_floating(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    if configuration::get_string(cx, LOCATION) != "floating" {
+        return None;
+    }
+    let buttons = buttons(cx)?;
     // A drag that has ended: keep where it was left.
     let dragging = cx.has_active_drag();
     let p = position(cx);
@@ -160,84 +268,7 @@ pub fn render(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .border_color(theme::widget_border())
             .shadow_lg()
             .child(gripper())
-            .child(if paused {
-                button(
-                    "debug-continue",
-                    icons::DEBUG_CONTINUE,
-                    BLUE,
-                    "Continue",
-                    "console.resume",
-                    true,
-                )
-            } else {
-                button(
-                    "debug-pause",
-                    icons::DEBUG_PAUSE,
-                    BLUE,
-                    "Pause",
-                    "console.pause",
-                    ready,
-                )
-            })
-            .child(button(
-                "debug-step-over",
-                icons::DEBUG_STEP_OVER,
-                BLUE,
-                "Step Over: one instruction, running over calls",
-                "console.stepOver",
-                paused,
-            ))
-            .child(button(
-                "debug-step-into",
-                icons::DEBUG_STEP_INTO,
-                BLUE,
-                "Step: run one instruction",
-                "console.stepInto",
-                paused,
-            ))
-            .child(button(
-                "debug-step-out",
-                icons::DEBUG_STEP_OUT,
-                BLUE,
-                "Step Out",
-                "console.stepOut",
-                paused,
-            ))
-            .child(button(
-                "debug-reset",
-                icons::DEBUG_RESTART,
-                GREEN,
-                "Reset the Console",
-                "console.reset",
-                ready,
-            ))
-            .child(button(
-                "debug-controller",
-                icons::GAME,
-                BLUE,
-                "Controller",
-                "console.controller",
-                ready,
-            ))
-            .child(if launched {
-                button(
-                    "debug-stop",
-                    icons::DEBUG_STOP,
-                    RED,
-                    "Stop",
-                    "console.stop",
-                    true,
-                )
-            } else {
-                button(
-                    "debug-disconnect",
-                    icons::DEBUG_DISCONNECT,
-                    RED,
-                    "Disconnect",
-                    "console.stop",
-                    true,
-                )
-            })
+            .children(buttons)
             .into_any_element(),
     )
 }

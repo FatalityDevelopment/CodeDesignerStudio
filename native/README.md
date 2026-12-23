@@ -127,8 +127,8 @@ The same split as `web/src`:
   Terminal: Ask Claude About Terminal Output.
 - Accounts (the account button, or the chat's title bar): Claude Code's install and each account's sign-in, Sign In
   (Claude Code's sign-in in its own window) and Sign Out, added Claude accounts (each in a configuration folder of
-  its own), which one the chat uses (chat.claude.account), an Anthropic API key and a GitHub token, shown masked.
-  Kept in the same files as the web build's.
+  its own), which one the chat uses (chat.claude.account), and an Anthropic API key, shown masked.
+  Kept in the same files as the web build's (a GitHub token saved there is shown to be removed: Studio does not use it).
 - MCP Servers: Code Designer's own servers (studio, and the emulator's debugger once its path is set), then Claude
   Code's (User, and the open folder's), each checked by connecting to it, with its tools, an In chat switch, and a
   form to add a local command or a URL (through `claude mcp add-json`) or remove one.
@@ -142,6 +142,14 @@ The same split as `web/src`:
   keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
   bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
   frame.
+
+- The debug toolbar (`debug.toolBarLocation`): docked in a row of its own above the editors while an emulator runs,
+  floating over them, or hidden.
+- Notifications: errors, and what can be undone (a deleted cheat), show for a moment in the bottom right corner, and
+  the status bar's bell opens the list. A line logged as `[error] ...` becomes one by itself; features add others
+  through `platform/notifications.rs`.
+- Files Studio cannot read (a console's compatibility list, the Debug Commands, accounts.json) are left as they are:
+  it says so, and changes nothing until they are repaired.
 
 - Every console with a CDS dialect (the PS2's MIPS, the DS's ARM/Thumb, the Xbox's x86) is handled alike
   (`console/consoles.rs`): a script's dialect comes from its own lines (`thumb`, `cpu arm7`; `eax`, `ptr`; `$v0`),

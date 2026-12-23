@@ -141,7 +141,11 @@ impl OnlineServersView {
                                 .status(ps2pb::Empty {})
                                 .await
                                 .map(|r| r.into_inner())
-                                .map_err(|s| cdp::describe(&s))
+                                .map_err(|s| match s.code() {
+                                    // An emulator without online servers: as with none running.
+                                    tonic::Code::Unimplemented => String::new(),
+                                    _ => cdp::describe(&s),
+                                })
                         })
                         .await;
                         let alive = this.update(cx, |this, cx| {
@@ -486,6 +490,7 @@ impl Render for OnlineServersView {
             (None, _) => empty(
                 "No console pack declares online servers. A pack adds them with contributes.onlineServices.",
             ),
+            (Some(s), None) if running => empty(format!("{} is starting…", s.name)),
             (Some(s), None) if self.problem.is_empty() => empty(format!(
                 "{} is not running. Start Server runs it here (real consoles and emulators then connect to this machine), or start a game in an emulator that runs its own online servers.",
                 s.name

@@ -920,17 +920,12 @@ pub fn status_bar(cx: &mut gpui_kit::App) -> impl IntoElement {
         .border_color(theme::status_bar_border())
         .child(div().flex().h_full().children(left))
         .child(
-            div().flex().h_full().pr(px(7.)).children(right).child(
-                div()
-                    .id("notifications")
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .px(px(5.))
-                    .mx(px(2.))
-                    .hover(|s| s.bg(theme::status_item_hover()))
-                    .child(icon(icons::BELL, px(14.))),
-            ),
+            div()
+                .flex()
+                .h_full()
+                .pr(px(7.))
+                .children(right)
+                .child(super::notifications::bell(cx)),
         )
 }
 

@@ -3,6 +3,7 @@
 //! [`read`] (the web build's `layout()` / `editorService`).
 
 pub mod editors;
+pub mod notifications;
 pub mod parts;
 pub mod quick_input;
 pub mod title_bar;
@@ -275,6 +276,9 @@ impl Render for Workbench {
         let dragging = self.dragging;
         let mut main = div().flex_1().flex().flex_col().min_w_0().min_h_0();
         if !(self.panel_visible && self.panel_maximized) {
+            for bar in contributions::editor_bars(cx) {
+                main = main.children(bar(window, cx));
+            }
             main = main.child(parts::editor_area(self, window, cx));
         }
         if self.panel_visible {
@@ -344,6 +348,7 @@ impl Render for Workbench {
                 ))
             })
             .children(floating(window, cx))
+            .children(notifications::render(self.status_bar_visible, cx))
             .when_some(self.quick_input.as_ref(), |d, q| {
                 d.child(q.render(self.command_center.get(), window, cx))
             })
