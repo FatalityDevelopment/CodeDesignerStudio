@@ -1,11 +1,15 @@
 //! The Map Editor: SOCOM II's maps in 3D, with everything they place in a list, moved, copied, placed and deleted
 //! with the mouse or by numbers, undone, and saved over the map, to a copy or as a memory card pack. The formats, the
 //! edits and the drawing are the `map-editor` crate's; this is their page, and the MCP server that gives Claude the
-//! same (tools.rs). Their models and textures have a page of their own (model_page.rs), on the same open package.
+//! same (tools.rs). Their models and textures (model_page.rs) and their characters' clips (anim_page.rs) have pages of
+//! their own, on the same open package.
 //!
 //! It is the feature of the Map Editor extension pack (`packs/map-editor/extension.json`): while that is disabled,
 //! its commands, its editor and its server are not there.
 
+mod anim_page;
+mod anim_side;
+mod anim_view;
 mod fields;
 mod maps;
 mod minimap;
@@ -46,6 +50,8 @@ use crate::{
 const FEATURE: &str = "map-editor";
 const EDITOR: &str = "mapEditor.map";
 const MODEL_EDITOR: &str = "mapEditor.model";
+const ANIM_EDITOR: &str = "mapEditor.animation";
+const OPEN_CLIPS: &str = "mapEditor.openAnimations";
 const OPEN_MODELS: &str = "mapEditor.openModels";
 const CHOSEN: &str = "mapEditor.chosen";
 const OPEN: &str = "mapEditor.openMap";
@@ -92,6 +98,24 @@ fn show_models(path: &Path, model: Option<Named>, window: &mut Window, cx: &mut 
         model_page::want(path, model, cx);
     }
     editors::open_editor(model_input(path), true, window, cx);
+}
+
+fn anim_input(path: &Path) -> EditorInput {
+    let of = input(path);
+    EditorInput {
+        type_id: ANIM_EDITOR,
+        title: format!("Animations: {}", of.title).into(),
+        icon: icons::PLAY_CIRCLE,
+        ..of
+    }
+}
+
+/// Shows a package's clips, on one of its characters when it is named.
+fn show_clips(path: &Path, person: Option<Named>, window: &mut Window, cx: &mut App) {
+    if let Some(person) = person {
+        anim_page::want(path, person, cx);
+    }
+    editors::open_editor(anim_input(path), true, window, cx);
 }
 
 /// What a page shows while the pack is disabled.
@@ -191,6 +215,21 @@ pub fn activate(cx: &mut App) {
         instance
     });
     contributions::register_named_editor(cx, MODEL_EDITOR, model_input);
+    contributions::register_editor_type(cx, ANIM_EDITOR, |input, window, cx| {
+        let path = input.resource.to_string();
+        let view = cx.new(|cx| anim_page::AnimPage::new(path.into(), window, cx));
+        let mut instance = EditorInstance::new(view.clone());
+        let (dirty, save) = (view.clone(), view.clone());
+        instance.is_dirty = Some(Rc::new(move |cx| dirty.read(cx).is_dirty(cx)));
+        instance.save = Some(Rc::new(move |_, cx| {
+            save.update(cx, |p, cx| p.save(cx));
+        }));
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
+    contributions::register_named_editor(cx, ANIM_EDITOR, anim_input);
     commands::register(
         cx,
         Command::with_arg(OPEN, "Open Map…", |path, window, cx| {
@@ -235,6 +274,24 @@ pub fn activate(cx: &mut App) {
                 .spawn(cx, async move |cx| {
                     if let Some(path) = picked.await {
                         let _ = cx.update(|window, cx| show_models(&path, None, window, cx));
+                    }
+                })
+                .detach();
+        })
+        .category("Map Editor")
+        .enabled(is_on),
+    );
+    commands::register(
+        cx,
+        Command::with_arg(OPEN_CLIPS, "Open Animations…", |path, window, cx| {
+            if let Some(path) = path {
+                return show_clips(Path::new(path.as_ref()), None, window, cx);
+            }
+            let picked = dialogs::open_file(window, cx, "Open Animations", &package_types());
+            window
+                .spawn(cx, async move |cx| {
+                    if let Some(path) = picked.await {
+                        let _ = cx.update(|window, cx| show_clips(&path, None, window, cx));
                     }
                 })
                 .detach();
@@ -642,5 +699,197 @@ mod tests {
         assert!(page.read_with(cx, |p, cx| p.is_dirty(cx)));
         view.update(cx, |v, cx| v.redraw(cx));
         rest(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_clip_plays_and_is_posed(cx: &mut TestAppContext) {
+        use map_editor::{gizmo::Tool, zipper::motion};
+        use screen::Viewed;
+        start(cx);
+        let folder = Folder::new("studio-clips");
+        let path = folder.people();
+        folder.tables();
+        let (page, cx) =
+            cx.add_window_view(|window, cx| anim_page::AnimPage::new(path, window, cx));
+        cx.simulate_resize(size(px(1300.), px(800.)));
+        cx.run_until_parked();
+        let (map, view) = page.read_with(cx, |p, _| p.open.clone().expect("the package is open"));
+        let rest = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        };
+        rest(cx);
+        // It starts with the character, its weapon and a clip.
+        view.read_with(cx, |v, _| {
+            assert!(v.body.is_some() && v.mounts.len() == 2);
+            assert_eq!(v.gun.as_ref().unwrap().name, "rifle");
+            assert_eq!(v.playing.as_ref().unwrap().name, "walk");
+            let cig = &v.mounts[1];
+            assert!(v.is_shown(&v.mounts[0]) && !v.is_shown(cig));
+            assert!(v.screen.frame.is_some());
+        });
+        let hips = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                position_of(&v.bones()[motion::bone_of(v.bones(), "hips").unwrap()].world)
+            })
+        };
+        view.update(cx, |v, cx| {
+            v.runs = true;
+            assert!(v.go_on(0.5, cx));
+            v.runs = false;
+        });
+        assert!((hips(cx)[1] - 4.5).abs() < 0.01);
+        cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
+        cx.simulate_keystrokes("end");
+        assert_eq!(view.read_with(cx, |v, _| v.frame()), 4);
+        cx.simulate_keystrokes(", ,");
+        assert_eq!(view.read_with(cx, |v, _| v.frame()), 2);
+        // A click on a joint picks it, and its ring turns it at this frame.
+        let on_screen = |cx: &mut VisualTestContext, p| {
+            view.read_with(cx, |v, _| {
+                let s = &v.screen;
+                let [x, y, _] = s.camera.project(p, s.size()).unwrap();
+                s.bounds.get().unwrap().origin + point(px(x), px(y))
+            })
+        };
+        let joint = hips(cx);
+        let at = on_screen(cx, joint);
+        cx.simulate_click(at, Modifiers::default());
+        assert_eq!(
+            view.read_with(cx, |v, _| v.bone.clone()).as_deref(),
+            Some("hips")
+        );
+        cx.simulate_keystrokes("g");
+        rest(cx);
+        let long = view.read_with(cx, |v, _| {
+            use map_editor::gizmo::*;
+            let (c, s) = (&v.screen.camera, v.screen.size());
+            let g = Gizmo::new(Tool::Move, c, s, Frame::world(joint), Kind::Free);
+            g.unwrap().length()
+        });
+        let up = |far: f32| [joint[0], joint[1] + far, joint[2]];
+        let (from, to) = (
+            on_screen(cx, up(long * 0.7)),
+            on_screen(cx, up(long * 0.7 + 1.)),
+        );
+        cx.simulate_mouse_move(from, None, Modifiers::default());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        rest(cx);
+        let after = hips(cx);
+        assert!(
+            (after[1] - joint[1] - 1.).abs() < 0.1,
+            "{joint:?} {after:?}"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        rest(cx);
+        assert_eq!(hips(cx), joint);
+        view.update(cx, |v, cx| {
+            v.set_tool(Tool::Turn, cx);
+            assert!(v.set_key(None, Some([0., 0., 0., 1.]), cx));
+            let name = json!({ "op": "renameAnimation", "name": "walk", "newName": "stroll" });
+            v.do_edit(&name, cx).unwrap();
+            assert_eq!(v.playing.as_ref().unwrap().name, "stroll");
+        });
+        map.update(cx, |m, cx| m.undo(cx).unwrap());
+        rest(cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.playing.as_ref().unwrap().name, "walk")
+        });
+        // A shot shows its light and is over after a while.
+        view.update(cx, |v, cx| {
+            v.fire(cx);
+            assert!(!v.shots.is_still());
+            v.go_on(0.01, cx);
+            (0..200).for_each(|_| {
+                v.go_on(0.01, cx);
+            });
+            assert!(v.shots.is_still());
+            let hat = v.mounts[0].worn.clone();
+            v.attach(hat, cx);
+            assert_eq!(v.mounts[2].worn.name, "hat 2");
+            v.redraw(cx);
+        });
+        use anim_page::Beside::*;
+        for beside in [Clip, Bones, Worn, Weapon, History] {
+            page.update(cx, |p, cx| {
+                (p.beside, p.mount) = (beside, Some(2));
+                cx.notify();
+            });
+            rest(cx);
+        }
+        assert!(page.read_with(cx, |p, cx| p.is_dirty(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn weights_are_painted_and_characters_stand_on_the_map(cx: &mut TestAppContext) {
+        use model_view::Does;
+        start(cx);
+        let folder = Folder::new("studio-weights");
+        let path = folder.people();
+        folder.tables();
+        let of = path.clone();
+        let (page, cx) =
+            cx.add_window_view(|window, cx| model_page::ModelPage::new(of, window, cx));
+        cx.simulate_resize(size(px(1300.), px(800.)));
+        cx.run_until_parked();
+        let (map, view, _) =
+            page.read_with(cx, |p, _| p.open.clone().expect("the package is open"));
+        let rest = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        };
+        map.read_with(cx, |m, _| {
+            let crowd = &m.notes.as_ref().expect("the tables are read").crowd;
+            assert_eq!(crowd.figures.len(), 1);
+            assert!(crowd.figures[0].pieces.len() > 1);
+        });
+        view.update(cx, |v, cx| {
+            v.set_does(Does::Weights, cx);
+            assert!(v.does != Does::Weights, "a crate has no bones");
+            let man = model_view::Named {
+                archive: "CLIB_MDL.ZED".into(),
+                name: "MESH_man".into(),
+            };
+            v.show(man, cx);
+        });
+        rest(cx);
+        view.update(cx, |v, cx| {
+            v.set_does(Does::Weights, cx);
+            assert!(v.does == Does::Weights);
+            (v.way, v.brush.radius) = (map_editor::weights::Way::Less, 3.);
+        });
+        rest(cx);
+        // Over what is drawn, wherever that is.
+        let at = view.read_with(cx, |v, _| {
+            let s = &v.screen;
+            let (b, frame) = (s.bounds.get().unwrap(), s.frame.as_ref().unwrap());
+            let [w, h] = s.size();
+            let scale = frame.size[0] as f32 / w as f32;
+            let on = (0..h)
+                .step_by(4)
+                .flat_map(|y| (0..w).step_by(4).map(move |x| (x, y)));
+            let on: Vec<_> = on
+                .filter(|(x, y)| {
+                    frame
+                        .item_at(*x as f32 * scale, *y as f32 * scale)
+                        .is_some()
+                })
+                .collect();
+            let (x, y) = on[on.len() / 2];
+            b.origin + point(px(x as f32), px(y as f32))
+        });
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        rest(cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        rest(cx);
+        map.read_with(cx, |m, _| {
+            let label = m.session.undo_label().unwrap_or("nothing");
+            assert!(label.starts_with("Weigh"), "{label}");
+        });
     }
 }

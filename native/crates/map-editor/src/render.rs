@@ -260,6 +260,8 @@ pub struct View {
     /// Where things stand instead, while they are dragged.
     pub moved: HashMap<usize, Matrix>,
     pub lines: Vec<Line>,
+    /// What stands at an item and is chosen with it, wherever it is itself hidden: the characters at the points.
+    pub people: Vec<(usize, Arc<Mesh>, Matrix)>,
     /// What is about to be placed: seen through, and not in the way of what is under it.
     pub extra: Vec<(Arc<Mesh>, Matrix)>,
 }
@@ -361,6 +363,12 @@ pub fn draw(scene: &Scene, view: &View) -> Frame {
                 .filter(|p| eye.sees(apply(&matrix, p.center), p.radius * scale))
                 .map(|p| (i as u32 + 1, p, matrix)),
         );
+    }
+    for (i, mesh, matrix) in &view.people {
+        let scale = largest_scale(matrix);
+        let seen = |p: &&Part| eye.sees(apply(matrix, p.center), p.radius * scale);
+        let all = mesh.parts.iter().filter(seen);
+        parts.extend(all.map(|p| (*i as u32 + 1, p, *matrix)));
     }
     let wires = view.edges || view.shading == Shading::Wire;
     let edges: Vec<(&Part, Matrix)> = match wires {

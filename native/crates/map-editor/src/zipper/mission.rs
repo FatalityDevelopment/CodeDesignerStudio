@@ -270,15 +270,8 @@ fn character(p: &Package, shared: &Shared, kind: &str) -> Json {
     out
 }
 
-/// The kinds of character drawn with a model, and all that can be worn.
-pub fn character_gear(p: &Package, model: Option<&str>) -> Json {
-    let shared = Shared::of(p);
-    let Some(all) = &shared.characters else {
-        return json!({
-            "types": [], "gear": [],
-            "note": "There is no READERC.ZAR in the map's folder or the two above it, which says who wears what.",
-        });
-    };
+/// The kinds of character drawn with a model: those that wear something first, and those that stand for others.
+pub fn kinds_drawn(all: &Characters, model: Option<&str>) -> Vec<rdr::Character> {
     let want = model.map(|m| {
         let m = m.to_lowercase();
         let m = m.strip_prefix("mesh_").unwrap_or(&m);
@@ -296,6 +289,19 @@ pub fn character_gear(p: &Package, model: Option<&str>) -> Json {
         let bare = c.gear.as_ref().is_none_or(Vec::is_empty);
         (bare, c.chain.len(), c.name.to_lowercase())
     });
+    kinds
+}
+
+/// The kinds of character drawn with a model, and all that can be worn.
+pub fn character_gear(p: &Package, model: Option<&str>) -> Json {
+    let shared = Shared::of(p);
+    let Some(all) = &shared.characters else {
+        return json!({
+            "types": [], "gear": [],
+            "note": "There is no READERC.ZAR in the map's folder or the two above it, which says who wears what.",
+        });
+    };
+    let kinds = kinds_drawn(all, model);
     json!({
         "source": shared.source,
         "types": kinds.iter().take(60).map(|c| json!({

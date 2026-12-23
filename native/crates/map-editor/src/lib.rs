@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod arrange;
 pub mod bytes;
+pub mod crowd;
 pub mod gizmo;
 pub mod matrix;
 pub mod mesh;
@@ -18,7 +19,9 @@ pub mod safe_file;
 pub mod scene;
 pub mod sculpt;
 pub mod session;
+pub mod stage;
 pub mod uvs;
+pub mod weights;
 pub mod zipper;
 
 #[cfg(any(test, feature = "fixture"))]

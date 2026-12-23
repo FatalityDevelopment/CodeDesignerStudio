@@ -456,11 +456,16 @@ pub fn pose(skeleton: &Skeleton, clip: Option<&Clip>, time: f32) -> Vec<Posed> {
             }
         }
     }
-    for i in 0..out.len() {
-        let above = out[i].parent.filter(|p| *p < i).map(|p| out[p].world);
-        out[i].world = above.map_or(out[i].local, |w| multiply(&w, &out[i].local));
-    }
+    settle(&mut out);
     out
+}
+
+/// Places bones in the model from their places under their parents.
+pub fn settle(bones: &mut [Posed]) {
+    for i in 0..bones.len() {
+        let above = bones[i].parent.filter(|p| *p < i).map(|p| bones[p].world);
+        bones[i].world = above.map_or(bones[i].local, |w| multiply(&w, &bones[i].local));
+    }
 }
 
 /// Where a weapon is held: the clip's own place for it, else the right hand.

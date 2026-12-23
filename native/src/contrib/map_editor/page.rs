@@ -686,6 +686,16 @@ impl MapPage {
                     super::show_models(&path, None, window, cx);
                 })),
             )
+            .child(
+                tip(
+                    page::tool("map-clips", icons::PLAY_CIRCLE, None, true, false),
+                    "Play and edit the characters' animations".into(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let path = this.path.clone();
+                    super::show_clips(&path, None, window, cx);
+                })),
+            )
             .child(page::more("map-more").dropdown_menu(move |menu, _, _| {
                 let (copy, pack) = (weak.clone(), weak.clone());
                 menu.item(
@@ -802,6 +812,15 @@ impl MapPage {
                 marks,
                 Box::new(move |v, _| v.marks = !marks),
             ));
+            type Of = fn(&mut Viewport) -> &mut bool;
+            let crowd: [(&str, bool, Of); 3] = [
+                ("Characters at Their Starts", v.people, |v| &mut v.people),
+                ("Character Gear", v.gear, |v| &mut v.gear),
+                ("Character Weapons", v.weapons, |v| &mut v.weapons),
+            ];
+            for (name, on, of) in crowd {
+                menu = menu.item(item(name.into(), on, Box::new(move |v, _| *of(v) = !on)));
+            }
             let round = minimap.clone();
             menu = menu.item(
                 PopupMenuItem::new("Minimap (N)")

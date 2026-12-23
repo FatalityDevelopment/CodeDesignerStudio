@@ -166,6 +166,11 @@ pub trait Viewed: Focusable + Sized + 'static {
     /// What to draw now; nothing when it is not there yet. `full` is false for a quick picture.
     fn picture(&mut self, full: bool, cx: &mut Context<Self>) -> Option<(Arc<Scene>, View)>;
 
+    /// Whether it is drawn small while something moves. What plays by itself never rests.
+    fn is_heavy(&self) -> bool {
+        true
+    }
+
     /// How far ahead the camera turns about when it looks at nothing.
     fn ahead(&self) -> f32;
 
@@ -255,11 +260,12 @@ fn fly<T: Viewed>(this: &mut T, t: f32, cx: &mut Context<T>) -> bool {
 
 /// Draws while there is something new to draw: small at first, in full when it has been still for a while.
 fn draw<T: Viewed>(this: &mut T, cx: &mut Context<T>) {
+    let light = !this.is_heavy();
     let s = this.screen();
     if s.drawing || s.bounds.get().is_none() || (!s.stale && s.full) {
         return;
     }
-    let full = s.image.is_none() || (!s.stale && s.changed.elapsed() >= REST);
+    let full = light || s.image.is_none() || (!s.stale && s.changed.elapsed() >= REST);
     if !s.stale && !full {
         s.drawing = true;
         let left = REST.saturating_sub(s.changed.elapsed());

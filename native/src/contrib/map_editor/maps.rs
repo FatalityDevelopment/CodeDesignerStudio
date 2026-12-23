@@ -9,6 +9,7 @@ use std::{
 use gpui_kit::{App, AppContext, Context, Entity, Global};
 use map_editor::{
     actions, arrange,
+    crowd::Crowd,
     radar::{self, Blip, Plan},
     scene::Scene,
     session::Session,
@@ -27,6 +28,8 @@ pub struct Notes {
     pub objectives: Vec<(Blip, f32)>,
     pub blips: Vec<Blip>,
     pub plan: Arc<Plan>,
+    /// The characters where they start.
+    pub crowd: Crowd,
     /// What is wrong with how it is laid out.
     pub layout: Vec<Value>,
 }
@@ -52,6 +55,7 @@ impl Notes {
             // The world is not edited here, so its picture from above stays.
             plan: before.map_or_else(|| Arc::new(Plan::of(p, scene)), |b| b.plan.clone()),
             layout: arrange::check(scene),
+            crowd: Crowd::of(p, &tables, scene, before.map(|b| &b.crowd)),
             actions,
             tables,
         }

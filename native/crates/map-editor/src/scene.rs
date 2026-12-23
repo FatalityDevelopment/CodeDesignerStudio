@@ -163,6 +163,7 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
+#[derive(Clone, Copy)]
 pub struct Triangle {
     pub corners: [u16; 3],
     /// Not drawn from behind: another one with the same place shows there.
@@ -170,6 +171,7 @@ pub struct Triangle {
 }
 
 /// What is drawn with one texture.
+#[derive(Clone)]
 pub struct Part {
     pub vertices: Vec<Vertex>,
     pub triangles: Vec<Triangle>,
@@ -181,6 +183,16 @@ pub struct Part {
     pub sky: bool,
     pub center: Vec3,
     pub radius: f32,
+}
+
+impl Part {
+    /// Works out again where it is, after its corners moved.
+    pub(crate) fn bound(&mut self) {
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        grow(&mut min, &mut max, &self.vertices);
+        self.center = std::array::from_fn(|k| (min[k] + max[k]) / 2.);
+        self.radius = length(sub(max, self.center));
+    }
 }
 
 pub struct Mesh {
@@ -219,7 +231,7 @@ pub struct Scene {
     meshes: Meshes,
     pictures: Arc<Pictures>,
     /// What it was made from, to see what of it another one can keep.
-    package: Package,
+    package: Arc<Package>,
 }
 
 /// Points stand on this when their cell has no floor.
@@ -301,7 +313,7 @@ impl Scene {
             max,
             meshes,
             pictures,
-            package: p.clone(),
+            package: Arc::new(p.clone()),
         })
     }
 
@@ -312,6 +324,44 @@ impl Scene {
         }
         let chunks = p.mesh(m).ok()?;
         Some(Arc::new(mesh_of(p, m, chunks, &self.pictures)))
+    }
+
+    /// Nothing yet, for a package's models to be made for. The textures `before` read are kept.
+    pub fn empty(p: &Package, before: Option<&Scene>) -> Self {
+        Self {
+            items: Vec::new(),
+            instances: Vec::new(),
+            points: Vec::new(),
+            min: [-1.; 3],
+            max: [1.; 3],
+            meshes: HashMap::new(),
+            pictures: before.map(|b| b.kept(p).1).unwrap_or_default(),
+            package: Arc::new(p.clone()),
+        }
+    }
+
+    /// The same with other things in it.
+    pub fn with(&self, items: Vec<Item>) -> Self {
+        Self {
+            items,
+            instances: Vec::new(),
+            points: Vec::new(),
+            min: self.min,
+            max: self.max,
+            meshes: HashMap::new(),
+            pictures: self.pictures.clone(),
+            package: self.package.clone(),
+        }
+    }
+
+    /// Batches of a model as they are drawn.
+    pub(crate) fn parts(&self, p: &Package, m: &Model, chunks: &[Chunk]) -> Vec<Part> {
+        let picture = pictures_of(p, m, &self.pictures);
+        chunks
+            .iter()
+            .zip(front_only(chunks))
+            .map(|(c, fronts)| part_of(c, &fronts, c.texture.as_deref().and_then(&picture), false))
+            .collect()
     }
 
     /// A model by itself.
@@ -332,7 +382,7 @@ impl Scene {
             max,
             meshes: HashMap::new(),
             pictures,
-            package: p.clone(),
+            package: Arc::new(p.clone()),
         })
     }
 
@@ -427,7 +477,7 @@ impl Scene {
             max,
             meshes: HashMap::new(),
             pictures: pictures.clone(),
-            package: p.clone(),
+            package: Arc::new(p.clone()),
         }
     }
 
@@ -628,7 +678,7 @@ fn mesh_of(p: &Package, m: &Model, chunks: Vec<Chunk>, pictures: &Pictures) -> M
     mesh_from(parts)
 }
 
-fn mesh_from(parts: Vec<Part>) -> Mesh {
+pub(crate) fn mesh_from(parts: Vec<Part>) -> Mesh {
     let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in parts.iter().filter(|p| !p.sky) {
         grow(&mut min, &mut max, &p.vertices);
@@ -648,6 +698,12 @@ fn grow(min: &mut Vec3, max: &mut Vec3, vertices: &[Vertex]) {
     }
 }
 
+/// The light on what has no colours of its own, by the way it faces.
+pub(crate) fn part_light([x, y, z]: Vec3) -> [f32; 4] {
+    let light = (0.7 + 0.25 * y + 0.1 * x + 0.05 * z).clamp(0.4, 1.);
+    [light, light, light, 1.]
+}
+
 fn part_of(c: &Chunk, fronts: &[bool], picture: Option<Arc<Picture>>, sky: bool) -> Part {
     let color = |i: usize| match &c.colors {
         Some(colors) => {
@@ -655,11 +711,7 @@ fn part_of(c: &Chunk, fronts: &[bool], picture: Option<Arc<Picture>>, sky: bool)
             [r, g, b, a.min(1.)]
         }
         // Without colours of its own it is lit from above.
-        None => {
-            let [x, y, z] = c.normals[i];
-            let light = (0.7 + 0.25 * y + 0.1 * x + 0.05 * z).clamp(0.4, 1.);
-            [light, light, light, 1.]
-        }
+        None => part_light(c.normals[i]),
     };
     let vertices: Vec<Vertex> = (0..c.positions.len())
         .map(|i| Vertex {
@@ -676,11 +728,7 @@ fn part_of(c: &Chunk, fronts: &[bool], picture: Option<Arc<Picture>>, sky: bool)
         .as_ref()
         .filter(|p| p.transparent)
         .and_then(|p| p.alpha_test);
-    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
-    grow(&mut min, &mut max, &vertices);
-    let center: Vec3 = std::array::from_fn(|k| (min[k] + max[k]) / 2.);
-    let radius = length(sub(max, center));
-    Part {
+    let mut part = Part {
         triangles: c
             .triangles
             .iter()
@@ -695,9 +743,11 @@ fn part_of(c: &Chunk, fronts: &[bool], picture: Option<Arc<Picture>>, sky: bool)
         blend,
         alpha_test: test.unwrap_or(0.).max(if blend { 0.02 } else { 0. }),
         sky,
-        center,
-        radius,
-    }
+        center: [0.; 3],
+        radius: 0.,
+    };
+    part.bound();
+    part
 }
 
 /// Some props have two skins at the same place, one for each side, with their own light. Drawn from both sides, the
