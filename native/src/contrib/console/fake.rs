@@ -313,6 +313,39 @@ impl pb::trace_server::Trace for Fake {
     }
 }
 
+/// Every instruction names the game it was read from: `code-A`, or `code-none` with no game.
+#[tonic::async_trait]
+impl pb::code_server::Code for Fake {
+    async fn disassemble(
+        &self,
+        request: Request<pb::DisassembleRequest>,
+    ) -> Reply<pb::DisassembleReply> {
+        let r = request.into_inner();
+        let game = self.world().describe_game();
+        let mnemonic = format!("code-{}", game.map_or("none".into(), |g| g.serial));
+        let from = r.address.unwrap_or_default().address;
+        Ok(Response::new(pb::DisassembleReply {
+            instructions: (0..u64::from(r.count))
+                .map(|i| pb::Instruction {
+                    address: from + i * 4,
+                    bytes: vec![0; 4],
+                    mnemonic: mnemonic.clone(),
+                    text: mnemonic.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+        }))
+    }
+
+    async fn assemble(&self, _: Request<pb::AssembleRequest>) -> Reply<pb::AssembleReply> {
+        Err(Status::unimplemented(""))
+    }
+
+    async fn search(&self, _: Request<pb::CodeSearchRequest>) -> Reply<pb::CodeSearchReply> {
+        Err(Status::unimplemented(""))
+    }
+}
+
 /// The server on a free loopback port, with "A.nds" running; it goes away with the test's process.
 pub struct Server {
     fake: Fake,
@@ -338,7 +371,8 @@ impl Server {
                     served.clone(),
                 ))
                 .add_service(pb::media_server::MediaServer::new(served.clone()))
-                .add_service(pb::trace_server::TraceServer::new(served))
+                .add_service(pb::trace_server::TraceServer::new(served.clone()))
+                .add_service(pb::code_server::CodeServer::new(served))
                 .serve_with_incoming(incoming)
                 .await;
         });
@@ -412,6 +446,10 @@ impl Server {
 
     pub fn put_in(&self, path: &str) {
         self.fake.world().put_in(Some(path));
+    }
+
+    pub fn take_out(&self) {
+        self.fake.world().put_in(None);
     }
 
     /// As the PS2's and the Xbox's: one game per launch.

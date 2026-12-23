@@ -1,5 +1,5 @@
 //! The game's sound (Media.Audio, capability `media.audio`): played through Windows' default output while the
-//! connected emulator runs, with a mute button and a volume in the Game view's bar, both remembered. The emulator
+//! connected emulator runs, muted until asked for, with a mute button and a volume in the Game view's bar, both remembered. The emulator
 //! streams it as it makes it; a thread keeps a little of it waiting (`Queue`) and hands it to the output device in
 //! 10 ms blocks. Sound that comes faster than it is played is dropped rather than heard later and later, a pause is
 //! silent at once, and an output that goes away is opened again when there is one.
@@ -561,7 +561,7 @@ impl Default for Sound {
     fn default() -> Self {
         Self {
             volume: storage::get_f32(VOLUME_KEY, 1.).clamp(0., 1.),
-            muted: storage::get_bool(MUTED_KEY, false),
+            muted: storage::get_bool(MUTED_KEY, true),
             player: None,
             open: device::open,
             track: Bounds::default(),
@@ -929,6 +929,14 @@ mod tests {
             cx.default_global::<Sound>().open = |_| Ok(Box::new(Noted));
         });
         server.attach(cx);
+        // Muted until someone asks for sound.
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let sound = cx.global::<Sound>();
+            assert!(sound.muted && sound.player.is_none());
+        });
+        assert_eq!(server.listeners(), 0);
+        cx.update(|cx| set_muted(false, cx));
         let heard = |v: i16| HEARD.lock().unwrap().contains(&v);
         server.wait(cx, "sound", |_| {
             server.play(100);

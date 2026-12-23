@@ -3604,6 +3604,26 @@ mod tests {
         assert_eq!(number_value("-5"), Some(-5));
     }
 
+    #[gpui_kit::test]
+    fn reads_again_when_the_game_changes(cx: &mut gpui_kit::TestAppContext) {
+        let server = super::super::fake::Server::start();
+        cx.update(gpui_kit::component::init);
+        server.attach(cx);
+        let (page, window) = cx.add_window_view(Disassembly::new);
+        let shows = |code: &str, window: &mut gpui_kit::VisualTestContext| {
+            server.wait(window, code, |cx| {
+                let lines = &page.read(cx).lines;
+                !lines.is_empty() && lines.iter().all(|l| l.mnemonic == code)
+            });
+        };
+        // It stays running: no pause makes the page read again.
+        shows("code-A", window);
+        server.put_in("C:/games/B.nds");
+        shows("code-B", window);
+        server.take_out();
+        shows("code-none", window);
+    }
+
     #[test]
     fn colours_hint_comments() {
         let tokens = comment_tokens("→ 0x00081FC0 [TAKEN] [loop] a0 = 0x10", &|_| true);
