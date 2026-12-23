@@ -398,13 +398,13 @@ fn render_target(_: &mut Window, cx: &mut App) -> AnyElement {
                 .child(status)
                 .child(run_info::game_card(c, d, cover))
                 .child(run_info::fold(
-                    "run.regions",
+                    "run.regionsOpen",
                     "Memory regions",
                     d.spaces.len(),
                     || run_info::regions(c, d),
                 ))
                 .child(run_info::fold(
-                    "run.machine",
+                    "run.machineOpen",
                     "CPUs and devices",
                     d.cpus.len() + d.screens.len() + d.input_ports.len() + d.storage.len(),
                     || run_info::machine(c, d),
@@ -1200,7 +1200,6 @@ pub fn activate(cx: &mut App) {
         cx,
         View::new("console.cheats", "run", "Cheats", cheats_view::render)
             .order(5)
-            // Its header is enough until it is wanted: the registers and breakpoints need the room.
             .collapsed()
             .action("console.scanner", icons::SEARCH, "Cheat Scanner")
             .action("console.cheatManager", icons::SPARKLE, "Cheat Manager")
@@ -1267,7 +1266,10 @@ pub fn activate(cx: &mut App) {
     );
     contributions::register_view(
         cx,
-        View::new("console.registers", "run", "Registers", registers::render).order(1),
+        // Closed until wanted, as every pane below the Emulator's: its regions and devices are what is open first.
+        View::new("console.registers", "run", "Registers", registers::render)
+            .order(1)
+            .collapsed(),
     );
     contributions::register_view(
         cx,
@@ -1279,6 +1281,7 @@ pub fn activate(cx: &mut App) {
         )
         .order(2)
         .fit_up_to(0.35)
+        .collapsed()
         .action("console.addBreakpoint", icons::ADD, "Add Breakpoint…")
         .action(
             "console.removeAllBreakpoints",
