@@ -23,7 +23,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window,
     component::{
         Sizable,
-        button::Button,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
         tooltip::Tooltip,
@@ -39,11 +38,15 @@ use super::{
     run_info, target,
 };
 use crate::{
-    base::icons::{self, Glyph, icon},
+    base::icons::{self, icon},
     contrib::packs::{self, Pack},
     platform::{commands, contributions::EditorInput, notifications, output},
     theme,
-    workbench::{self, quick_input},
+    workbench::{
+        self,
+        page::{self, muted, tool},
+        quick_input,
+    },
 };
 
 pub const COMPATIBILITY: &str = "console.compatibility";
@@ -892,26 +895,6 @@ fn stat(id: SharedString, active: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
         .hover(|s| s.bg(theme::toolbar_hover()))
 }
 
-fn button(
-    id: &'static str,
-    glyph: Glyph,
-    label: &'static str,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .py(px(4.))
-        .px(px(11.))
-        .rounded(px(2.))
-        .bg(rgb(0x3a3d41))
-        .hover(|s| s.bg(rgb(0x45494e)))
-        .cursor_pointer()
-        .child(icon(glyph, px(14.)))
-        .child(label)
-}
-
 fn badge(text: String, live: bool) -> impl IntoElement {
     let bg: Rgba = if live { rgb(0x2ea043) } else { rgb(0x0e639c) };
     div()
@@ -984,60 +967,58 @@ impl Render for Compatibility {
         // The header: the title, the console, Add Game…, how many are tested.
         let weak = cx.entity().downgrade();
         let consoles_menu = all.clone();
-        let mut header = div().flex().items_center().gap(px(12.)).child(
-            div()
-                .text_size(px(20.))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child("Game Compatibility"),
+        let tested_line = format!(
+            "{tested} of {total} games tested{}",
+            self.file
+                .emulator
+                .as_ref()
+                .map(|e| format!(" with {e}"))
+                .unwrap_or_default()
         );
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(page::header("Game Compatibility", tested_line).flex_1());
         if all.len() > 1 {
             let current_console = console.clone();
             header = header.child(
-                Button::new("compat-console")
-                    .label(
-                        pack.as_ref()
-                            .map(|p| p.console_name.clone())
-                            .unwrap_or_default(),
-                    )
-                    .dropdown_caret(true)
-                    .small()
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for p in &consoles_menu {
-                            let (id, weak) = (p.console_id.clone(), weak.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(p.console_name.clone())
-                                    .checked(p.console_id == current_console)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.choose_console(Some(id.clone()), cx)
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
+                page::picker(
+                    "compat-console",
+                    pack.as_ref()
+                        .map(|p| p.console_name.clone())
+                        .unwrap_or_default(),
+                )
+                .dropdown_menu(move |mut menu, _, _| {
+                    for p in &consoles_menu {
+                        let (id, weak) = (p.console_id.clone(), weak.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(p.console_name.clone())
+                                .checked(p.console_id == current_console)
+                                .on_click(move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.choose_console(Some(id.clone()), cx)
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
             );
         }
-        header = header
-            .child(
-                button("compat-add", icons::ADD, "Add Game…")
-                    .tooltip(|w, cx| {
-                        Tooltip::new("Add a game this console's pack does not list").build(w, cx)
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.add_game(window, cx))),
+        header = header.child(
+            tool(
+                "compat-add",
+                icons::ADD,
+                Some("Add Game…".into()),
+                true,
+                false,
             )
-            .child(
-                div()
-                    .text_color(theme::description_foreground())
-                    .child(format!(
-                        "{tested} of {total} games tested{}",
-                        self.file
-                            .emulator
-                            .as_ref()
-                            .map(|e| format!(" with {e}"))
-                            .unwrap_or_default()
-                    )),
-            );
+            .tooltip(|w, cx| {
+                Tooltip::new("Add a game this console's pack does not list").build(w, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.add_game(window, cx))),
+        );
 
         // The counts, each a filter.
         let mut stats = div().flex().flex_wrap().gap(px(6.));
@@ -1109,34 +1090,28 @@ impl Render for Compatibility {
             .flex()
             .gap(px(6.))
             .child(div().flex_1().child(Input::new(&self.query).small()))
-            .child(
-                Button::new("compat-region")
-                    .label(region_label)
-                    .dropdown_caret(true)
-                    .small()
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for r in std::iter::once(String::new()).chain(regions_menu.iter().cloned())
-                        {
-                            let weak = weak.clone();
-                            let label = if r.is_empty() {
-                                "All regions".to_owned()
-                            } else {
-                                r.clone()
-                            };
-                            menu = menu.item(
-                                PopupMenuItem::new(label).checked(r == region_now).on_click(
-                                    move |_, _, cx| {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.region = r.clone();
-                                            cx.notify();
-                                        });
-                                    },
-                                ),
-                            );
-                        }
-                        menu
-                    }),
-            );
+            .child(page::picker("compat-region", region_label).dropdown_menu(
+                move |mut menu, _, _| {
+                    for r in std::iter::once(String::new()).chain(regions_menu.iter().cloned()) {
+                        let weak = weak.clone();
+                        let label = if r.is_empty() {
+                            "All regions".to_owned()
+                        } else {
+                            r.clone()
+                        };
+                        menu =
+                            menu.item(PopupMenuItem::new(label).checked(r == region_now).on_click(
+                                move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.region = r.clone();
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                    }
+                    menu
+                },
+            ));
         let rows = shown.clone();
         let file = self.file.clone();
         let selected_key = current_key.clone();
@@ -1249,117 +1224,155 @@ impl Render for Compatibility {
                     .rounded(px(3.))
                     .child(list),
             )
-            .when_some(empty_note, |d, n| {
-                d.child(div().text_color(theme::description_foreground()).child(n))
-            });
+            .when_some(empty_note, |d, n| d.child(muted(n)));
 
         // The game shown.
-        let detail: AnyElement = match current.clone() {
-            None => div().into_any_element(),
-            Some(row) => {
-                let g = &row.game;
-                let entry = self.file.games.get(&current_key).cloned();
-                let cover = game_art::cover(
-                    cx,
-                    &Game {
-                        system: console.clone(),
-                        serial: g.serial.clone(),
-                        title: g.title.clone(),
-                        file: String::new(),
-                    },
-                );
-                let mut choices = div().flex().flex_wrap().gap(px(6.));
-                for (id, name, hint, colour) in STATUSES {
-                    let on = entry.as_ref().is_some_and(|e| e.status == id);
-                    let (key, game) = (current_key.clone(), g.clone());
-                    choices = choices.child(
-                        stat(format!("compat-set-{id}").into(), on)
-                            .child(dot(colour))
-                            .child(name)
-                            .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.mark(key.clone(), id, game.clone(), cx)
-                            })),
+        let detail: AnyElement =
+            match current.clone() {
+                None => div().into_any_element(),
+                Some(row) => {
+                    let g = &row.game;
+                    let entry = self.file.games.get(&current_key).cloned();
+                    let cover = game_art::cover(
+                        cx,
+                        &Game {
+                            system: console.clone(),
+                            serial: g.serial.clone(),
+                            title: g.title.clone(),
+                            file: String::new(),
+                        },
                     );
-                }
-                let hint = entry
-                    .as_ref()
-                    .and_then(|e| status_of(&e.status))
-                    .map(|s| s.2)
-                    .unwrap_or("Not tested yet. Pick how far it gets.");
-                let tested_line = entry.as_ref().map(|e| {
-                    let mut t = match &e.tested {
-                        Some(d) => format!("Tested {d}"),
-                        None => "Tested".into(),
-                    };
-                    if e.emulator.is_some() || e.version.is_some() {
-                        let who = e
-                            .emulator
-                            .clone()
-                            .or(self.file.emulator.clone())
-                            .unwrap_or_else(|| "the emulator".into());
-                        t.push_str(&format!(" with {who}"));
-                        if let Some(v) = &e.version {
-                            t.push_str(&format!(" {v}"));
-                        }
+                    let mut choices = div().flex().flex_wrap().gap(px(6.));
+                    for (id, name, hint, colour) in STATUSES {
+                        let on = entry.as_ref().is_some_and(|e| e.status == id);
+                        let (key, game) = (current_key.clone(), g.clone());
+                        choices = choices.child(
+                            stat(format!("compat-set-{id}").into(), on)
+                                .child(dot(colour))
+                                .child(name)
+                                .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.mark(key.clone(), id, game.clone(), cx)
+                                })),
+                        );
                     }
-                    t
-                });
-                let has_entry = entry.is_some();
-                let (k_again, k_clear, serial_archive, title_again) = (
-                    current_key.clone(),
-                    current_key.clone(),
-                    g.serial.clone(),
-                    g.title.clone(),
-                );
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(16.))
-                    .child(div().flex_none().child(run_info::cover_box_sized(cover, &g.title, 180.)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .child(div().text_size(px(18.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child(g.title.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(4.))
-                                    .child(badge(g.serial.clone(), false))
-                                    .when(!g.region.is_empty(), |d| d.child(badge(g.region.clone(), false)))
-                                    .when(Some(&current_key) == running_key.as_ref(), |d| d.child(badge("Running now".into(), true))),
-                            )
-                            .child(div().pt(px(6.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Status"))
-                            .child(choices)
-                            .child(div().text_color(theme::description_foreground()).child(hint))
-                            .child(div().pt(px(6.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Notes"))
-                            .child(
-                                div()
-                                    .rounded(px(2.))
-                                    .border_1()
-                                    .border_color(theme::input_border())
-                                    .bg(theme::input_bg())
-                                    .when(!has_entry, |d| d.opacity(0.5))
-                                    .child(Textarea::new(&self.notes).appearance(false).disabled(!has_entry)),
-                            )
-                            .when_some(tested_line, |d, t| d.child(div().text_color(theme::description_foreground()).child(t)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(6.))
-                                    .when(has_entry, |d| {
-                                        d.child(
-                                            button("compat-again", icons::HISTORY, "Tested Again")
-                                                .tooltip(|w, cx| Tooltip::new("Today, with the running emulator's version").build(w, cx))
+                    let hint = entry
+                        .as_ref()
+                        .and_then(|e| status_of(&e.status))
+                        .map(|s| s.2)
+                        .unwrap_or("Not tested yet. Pick how far it gets.");
+                    let tested_line = entry.as_ref().map(|e| {
+                        let mut t = match &e.tested {
+                            Some(d) => format!("Tested {d}"),
+                            None => "Tested".into(),
+                        };
+                        if e.emulator.is_some() || e.version.is_some() {
+                            let who = e
+                                .emulator
+                                .clone()
+                                .or(self.file.emulator.clone())
+                                .unwrap_or_else(|| "the emulator".into());
+                            t.push_str(&format!(" with {who}"));
+                            if let Some(v) = &e.version {
+                                t.push_str(&format!(" {v}"));
+                            }
+                        }
+                        t
+                    });
+                    let has_entry = entry.is_some();
+                    let (k_again, k_clear, serial_archive, title_again) = (
+                        current_key.clone(),
+                        current_key.clone(),
+                        g.serial.clone(),
+                        g.title.clone(),
+                    );
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(run_info::cover_box_sized(cover, &g.title, 180.)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child(g.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(4.))
+                                        .child(badge(g.serial.clone(), false))
+                                        .when(!g.region.is_empty(), |d| {
+                                            d.child(badge(g.region.clone(), false))
+                                        })
+                                        .when(Some(&current_key) == running_key.as_ref(), |d| {
+                                            d.child(badge("Running now".into(), true))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .pt(px(6.))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child("Status"),
+                                )
+                                .child(choices)
+                                .child(muted(hint))
+                                .child(
+                                    div()
+                                        .pt(px(6.))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child("Notes"),
+                                )
+                                .child(
+                                    div()
+                                        .rounded(px(2.))
+                                        .border_1()
+                                        .border_color(theme::input_border())
+                                        .bg(theme::input_bg())
+                                        .when(!has_entry, |d| d.opacity(0.5))
+                                        .child(
+                                            Textarea::new(&self.notes)
+                                                .appearance(false)
+                                                .disabled(!has_entry),
+                                        ),
+                                )
+                                .when_some(tested_line, |d, t| d.child(muted(t)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(6.))
+                                        .when(has_entry, |d| {
+                                            d.child(
+                                                tool(
+                                                    "compat-again",
+                                                    icons::HISTORY,
+                                                    Some("Tested Again".into()),
+                                                    true,
+                                                    false,
+                                                )
+                                                .tooltip(|w, cx| {
+                                                    Tooltip::new(
+                                                    "Today, with the running emulator's version",
+                                                )
+                                                .build(w, cx)
+                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let (tested, version, emulator) = this.tested_now(cx);
+                                                    let (tested, version, emulator) =
+                                                        this.tested_now(cx);
                                                     this.set_entry(
                                                         &k_again,
                                                         Some(move |e: &mut Entry| {
@@ -1374,32 +1387,58 @@ impl Render for Compatibility {
                                                         None,
                                                         cx,
                                                     );
-                                                    output::log(cx, format!("Marked {title_again} as tested today."));
+                                                    output::log(
+                                                        cx,
+                                                        format!(
+                                                            "Marked {title_again} as tested today."
+                                                        ),
+                                                    );
                                                 })),
-                                        )
-                                    })
-                                    .child(button("compat-archive", icons::LIBRARY, "Cheats in the Archive").on_click(
-                                        move |_, window, cx| {
-                                            commands::execute_with(
-                                                "console.cheatArchive",
-                                                Some(serial_archive.clone().into()),
-                                                window,
-                                                cx,
                                             )
-                                        },
-                                    ))
-                                    .when(has_entry, |d| {
-                                        d.child(button("compat-clear", icons::DISCARD, "Clear").on_click(cx.listener(
-                                            move |this, _, _, cx| {
-                                                this.set_entry(&k_clear, None::<fn(&mut Entry)>, None, cx)
-                                            },
-                                        )))
-                                    }),
-                            ),
-                    )
-                    .into_any_element()
-            }
-        };
+                                        })
+                                        .child(
+                                            tool(
+                                                "compat-archive",
+                                                icons::LIBRARY,
+                                                Some("Cheats in the Archive".into()),
+                                                true,
+                                                false,
+                                            )
+                                            .on_click(
+                                                move |_, window, cx| {
+                                                    commands::execute_with(
+                                                        "console.cheatArchive",
+                                                        Some(serial_archive.clone().into()),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                        .when(has_entry, |d| {
+                                            d.child(
+                                                tool(
+                                                    "compat-clear",
+                                                    icons::DISCARD,
+                                                    Some("Clear".into()),
+                                                    true,
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.set_entry(
+                                                        &k_clear,
+                                                        None::<fn(&mut Entry)>,
+                                                        None,
+                                                        cx,
+                                                    )
+                                                })),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .into_any_element()
+                }
+            };
 
         let shown_keys = shown.clone();
         let key_now = current_key.clone();

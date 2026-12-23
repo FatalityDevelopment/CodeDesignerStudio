@@ -27,7 +27,7 @@ use crate::{
     platform::dialogs,
     theme,
     workbench::{
-        page::{muted, tool},
+        page::{self, muted, tool},
         quick_input,
     },
 };
@@ -507,10 +507,7 @@ impl Render for SnapshotManager {
                             .flex_col()
                             .gap(px(3.))
                             .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(s.name.clone()),
+                                page::section_title(s.name.clone()),
                             )
                             .child(
                                 muted(format!(
@@ -721,11 +718,8 @@ impl Render for SnapshotManager {
             }
             ids
         };
-        let picker = gpui_kit::component::button::Button::new("snap-history-space")
-            .label(history_space.clone())
-            .dropdown_caret(true)
-            .xsmall()
-            .dropdown_menu(move |mut menu, _, _| {
+        let picker = page::picker("snap-history-space", history_space.clone()).dropdown_menu(
+            move |mut menu, _, _| {
                 for id in &space_ids {
                     let weak = weak.clone();
                     let id = id.clone();
@@ -741,7 +735,8 @@ impl Render for SnapshotManager {
                     );
                 }
                 menu
-            });
+            },
+        );
         let mut history = div()
             .flex()
             .flex_col()

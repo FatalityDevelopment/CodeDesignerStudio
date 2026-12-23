@@ -22,7 +22,7 @@ use gpui_kit::{
 use super::{
     cdp::{self, Cdp, pb},
     cheats,
-    hook_wizard::{STACK_AREA, free_space, heading, note, size_text, tool},
+    hook_wizard::{STACK_AREA, free_space, size_text},
     hooks::{self, FreeRun},
     target,
     test_run::{self, Check, Outcome, Place, Setting},
@@ -30,7 +30,11 @@ use super::{
 use crate::{
     base::{icons, storage},
     platform::contributions::EditorInput,
-    theme, workbench,
+    theme,
+    workbench::{
+        self,
+        page::{self, muted, problem, section_title, tool},
+    },
 };
 
 pub const TEST_RUNNER: &str = "console.testRun";
@@ -571,7 +575,7 @@ impl TestRunner {
     fn render_report(&self) -> Option<gpui_kit::AnyElement> {
         let report = match self.report.as_ref()? {
             Ok(r) => r,
-            Err(e) => return Some(note(e.clone(), Some(ERROR)).into_any_element()),
+            Err(e) => return Some(problem(e.clone()).into_any_element()),
         };
         let passed = report.outcomes.iter().filter(|o| o.passed).count();
         let all = report.finished && passed == report.outcomes.len();
@@ -606,19 +610,16 @@ impl TestRunner {
             );
         }
         if !report.changed.is_empty() {
-            out = out.child(heading("Registers the code changed"));
+            out = out.child(section_title("Registers the code changed"));
             for (r, b, a) in &report.changed {
                 out = out.child(mono(format!("{r:<3} {b:08X} -> {a:08X} ({})", *a as i32)));
             }
         }
-        out = out.child(note(
-            if report.resumed {
-                "The memory and registers are back as they were, and the game runs on."
-            } else {
-                "The memory and registers are back as they were; the game is still paused."
-            },
-            None,
-        ));
+        out = out.child(muted(if report.resumed {
+            "The memory and registers are back as they were, and the game runs on."
+        } else {
+            "The memory and registers are back as they were; the game is still paused."
+        }));
         Some(out.into_any_element())
     }
 }
@@ -677,38 +678,23 @@ impl Render for TestRunner {
                     .flex_col()
                     .gap(px(14.))
                     .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .text_size(px(20.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child("Code Test Run"),
-                            )
-                            .child(div().text_color(theme::description_foreground()).child(
-                                "Runs your assembly on the game once and checks what it leaves; then puts everything back.",
-                            )),
+                        page::header("Code Test Run", "Runs your assembly on the game once and checks what it leaves; then puts everything back."),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(heading("1. The code"))
+                            .child(section_title("1. The code"))
                             .child(boxed(&self.body))
-                            .child(note(
-                                "Code Designer Script. The run stops after the last instruction, or when the code returns with jr ra.",
-                                None,
-                            )),
+                            .child(muted("Code Designer Script. The run stops after the last instruction, or when the code returns with jr ra.")),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(heading("2. Run it at"))
+                            .child(section_title("2. Run it at"))
                             .child(
                                 div()
                                     .flex()
@@ -716,7 +702,7 @@ impl Render for TestRunner {
                                     .gap(px(6.))
                                     .child(div().w(px(120.)).child(Input::new(&self.at).small()))
                                     .child(
-                                        tool("test-find", icons::SEARCH, "Find Free Space", connected && !self.searching)
+                                        tool("test-find", icons::SEARCH, Some("Find Free Space".into()), connected && !self.searching, false)
                                             .tooltip(|w, cx| Tooltip::new("Look for runs of zeros in EE RAM").build(w, cx))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if connected && !this.searching {
@@ -725,7 +711,7 @@ impl Render for TestRunner {
                                             })),
                                     ),
                             )
-                            .when(self.searching, |d| d.child(note("Reading EE RAM…", None)))
+                            .when(self.searching, |d| d.child(muted("Reading EE RAM…")))
                             .child(runs),
                     )
                     .child(
@@ -738,9 +724,9 @@ impl Render for TestRunner {
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
-                                    .child(heading("3. Before"))
+                                    .child(section_title("3. Before"))
                                     .child(boxed(&self.before))
-                                    .child(note("Registers and words to set: a0 = 5, [000A0000] = $10", None)),
+                                    .child(muted("Registers and words to set: a0 = 5, [000A0000] = $10")),
                             )
                             .child(
                                 div()
@@ -748,9 +734,9 @@ impl Render for TestRunner {
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
-                                    .child(heading("4. Expect"))
+                                    .child(section_title("4. Expect"))
                                     .child(boxed(&self.expect))
-                                    .child(note("What should hold after: v0 == 42, [000A0000] != 0", None)),
+                                    .child(muted("What should hold after: v0 == 42, [000A0000] != 0")),
                             ),
                     )
                     .child(
@@ -759,19 +745,14 @@ impl Render for TestRunner {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                tool(
-                                    "test-run",
-                                    icons::PLAY,
-                                    if self.running { "Running…" } else { "Run Test" },
-                                    can_run,
-                                )
+                                tool("test-run", icons::PLAY, Some((if self.running { "Running…" } else { "Run Test" }).into()), can_run, true)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if can_run {
                                         this.run(cx)
                                     }
                                 })),
                             )
-                            .when(!connected, |d| d.child(note("Start the game to run a test.", None))),
+                            .when(!connected, |d| d.child(muted("Start the game to run a test."))),
                     )
                     .children(self.render_report()),
             )
