@@ -33,18 +33,21 @@ GPU drawing on Windows. The renderer is behind one function (`render::draw`), so
 
 ## Steps
 
-1. **Foundation** (done): extension packs; MCP servers beside `studio`; the crate with ZDB, ZED, GEO, CLUTTER, MPS, models,
+All are done; this is where each part is.
+
+1. **Foundation**: extension packs; MCP servers beside `studio`; the crate with ZDB, ZED, GEO, CLUTTER, MPS, models,
    textures, packages, edits, undo and redo, saving; the Map Editor page with its 3D view, outliner and inspector;
    the `assets_*` tools for maps.
-2. **The rest of the map** (done, but for characters at their start points, which need step 4): collision, map tables, action regions, mission scripts, zone paths, the minimap, texture
-   animation, prefabs, the scatter brush, multiple selection, snapping, measuring.
-3. **Models and textures** (done, but for skin weights, which need step 4): model editor (vertices, UVs, painting, materials, skin), import and export (OBJ, PNG),
-   conversion between games.
-4. **Animations and characters**: ZANIM, motion clips, rigs, weapons and characters libraries.
-5. **Other games**: SOCOM 1, SOCOM 3 and Combined Assault, Fireteam Bravo, GTA San Andreas, Star Wars Battlefront.
-6. **Discs**: ISO browsing and patching, memory card packs, playing the edited map in the emulator Studio debugs.
-
-Map Builder stays usable until step 6; nothing is taken out of it.
+2. **The rest of the map**: collision, map tables, action regions, mission scripts, zone paths, the minimap, texture
+   animation, prefabs, the scatter brush, multiple selection, snapping, measuring, characters at their starts.
+3. **Models and textures** (`model_page.rs`): vertices, UVs, painting, materials, skin weights, import and export
+   (OBJ, PNG), conversion between games.
+4. **Animations and characters** (`anim_page.rs`): ZANIM, motion clips, rigs, weapons, characters and their presets.
+5. **Other games**: SOCOM 1, SOCOM 3 and Combined Assault (`ca/`), Fireteam Bravo 1 and 2, 3 (`ftb3/`), GTA: San Andreas
+   (`gta/`), Star Wars: Battlefront (`swbf/`). Those with maps of their own kind are a `guest::Guest` each.
+6. **Discs** (`disc.rs`, `asset_page.rs`): browsing an image down to its records, a copy of it with the edits, memory card
+   packs, and playing the map in the emulator Studio debugs (the command `console.startGame`).
+7. **Recovery** (`recovery.rs`): unsaved edits are kept every few minutes, for after a crash.
 
 ## Checks
 
