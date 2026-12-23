@@ -13,7 +13,7 @@ use crate::{
         collision,
         geo::{self, Instance, Kind, is_sky, is_sky_part},
         model::Chunk,
-        package::{Model, Package},
+        package::{Model, Package, Role},
         points::{self, Point},
         texture::Texture,
     },
@@ -102,6 +102,30 @@ impl Picture {
     }
 }
 
+impl Picture {
+    /// A picture of a texture that is being painted. How it is cut out and blended is seen again once it is kept.
+    pub fn plain(width: usize, height: usize, rgba: &[u8]) -> Self {
+        let rgba = rgba.as_chunks::<4>().0.to_vec();
+        let transparent = rgba.iter().any(|c| c[3] < 250);
+        let first = Level {
+            width,
+            height,
+            rgba,
+        };
+        let mut levels = vec![first];
+        while let Some(l) = levels.last().filter(|l| l.width > 1 || l.height > 1) {
+            levels.push(half(l));
+        }
+        Self {
+            levels,
+            clamp: [false; 2],
+            alpha_test: transparent.then_some(0.5),
+            blend: false,
+            transparent,
+        }
+    }
+}
+
 fn half(l: &Level) -> Level {
     let (width, height) = ((l.width / 2).max(1), (l.height / 2).max(1));
     let mut rgba = Vec::with_capacity(width * height);
@@ -183,6 +207,7 @@ pub struct Item {
     pub target: Target,
 }
 
+type Meshes = HashMap<(String, usize), Option<Arc<Mesh>>>;
 type Pictures = Mutex<HashMap<(String, Option<String>), Option<Arc<Picture>>>>;
 
 pub struct Scene {
@@ -191,8 +216,10 @@ pub struct Scene {
     pub points: Vec<Point>,
     pub min: Vec3,
     pub max: Vec3,
-    meshes: HashMap<(String, usize), Option<Arc<Mesh>>>,
+    meshes: Meshes,
     pictures: Arc<Pictures>,
+    /// What it was made from, to see what of it another one can keep.
+    package: Package,
 }
 
 /// Points stand on this when their cell has no floor.
@@ -207,8 +234,7 @@ pub fn point_position(p: &Point, grid: Option<&points::Grid>) -> Vec3 {
 impl Scene {
     pub fn build(p: &Package, before: Option<&Scene>) -> Res<Self> {
         let instances = p.instances()?;
-        let mut meshes = before.map(|b| b.meshes.clone()).unwrap_or_default();
-        let pictures = before.map(|b| b.pictures.clone()).unwrap_or_default();
+        let (mut meshes, pictures) = before.map(|b| b.kept(p)).unwrap_or_default();
         let models: Vec<Option<&Model>> = instances
             .iter()
             .map(|i| i.resolved.then(|| p.resolve(&i.model)).flatten())
@@ -275,6 +301,7 @@ impl Scene {
             max,
             meshes,
             pictures,
+            package: p.clone(),
         })
     }
 
@@ -305,7 +332,103 @@ impl Scene {
             max,
             meshes: HashMap::new(),
             pictures,
+            package: p.clone(),
         })
+    }
+
+    /// The models and textures that are the same in a package that was edited since.
+    fn kept(&self, p: &Package) -> (Meshes, Arc<Pictures>) {
+        let old = &self.package;
+        let same = |name: &str| {
+            let (a, b) = (old.file(name), p.file(name));
+            a.is_ok_and(|a| b.is_ok_and(|b| Arc::ptr_eq(&a.data, &b.data)))
+        };
+        let mut meshes = self.meshes.clone();
+        meshes.retain(|(archive, i), _| {
+            let node = |p: &Package| {
+                let z = p.file(archive).ok()?.zed().ok()?;
+                z.nodes.get(*i).map(|n| (n.name.clone(), n.data.clone()))
+            };
+            same(archive) || node(old) == node(p)
+        });
+        let textures = |p: &Package| -> Vec<Arc<[u8]>> {
+            let files = p.files().iter();
+            let own = files.filter(|f| matches!(f.role, Role::Textures | Role::Palettes));
+            own.map(|f| f.data.clone()).collect()
+        };
+        let (a, b) = (textures(old), textures(p));
+        if a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| Arc::ptr_eq(a, b)) {
+            return (meshes, self.pictures.clone());
+        }
+        let mut pictures = self.pictures.lock().unwrap().clone();
+        let mut gone = HashSet::new();
+        pictures.retain(|(name, space), picture| {
+            let data = |p: &Package| {
+                let (d, f) = p.texture_data(name, space.as_deref())?;
+                Some((d.to_vec(), p.colors_of(d, f)))
+            };
+            let keep = data(old) == data(p);
+            if let (false, Some(picture)) = (keep, picture) {
+                gone.insert(Arc::as_ptr(picture));
+            }
+            keep
+        });
+        meshes.retain(|_, m| {
+            let parts = m.iter().flat_map(|m| &m.parts);
+            !parts.into_iter().any(|p| match &p.picture {
+                Some(picture) => gone.contains(&Arc::as_ptr(picture)),
+                // One that was missing may be there now.
+                None => true,
+            })
+        });
+        (meshes, Arc::new(Mutex::new(pictures)))
+    }
+
+    /// A model's batches, each an item of its own. `instead` is a picture for a texture that is being painted.
+    pub fn of_chunks(
+        p: &Package,
+        m: &Model,
+        chunks: &[Chunk],
+        before: Option<&Scene>,
+        instead: Option<(&str, &Arc<Picture>)>,
+    ) -> Self {
+        let pictures = before.map(|b| b.kept(p).1).unwrap_or_default();
+        let picture = pictures_of(p, m, &pictures);
+        let fronts = front_only(chunks);
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let mut items = Vec::new();
+        for (i, (c, fronts)) in chunks.iter().zip(fronts).enumerate() {
+            let own = c.texture.as_deref().and_then(|t| match instead {
+                Some((name, picture)) if name.eq_ignore_ascii_case(t) => Some(picture.clone()),
+                _ => picture(t),
+            });
+            let mesh = mesh_from(vec![part_of(c, &fronts, own, false)]);
+            if !c.positions.is_empty() {
+                for k in 0..3 {
+                    min[k] = min[k].min(mesh.min[k]);
+                    max[k] = max[k].max(mesh.max[k]);
+                }
+            }
+            items.push(Item {
+                mesh: Arc::new(mesh),
+                matrix: compose([0.; 3], 0., 1.),
+                layer: Layer::Props,
+                target: Target::Instance(i),
+            });
+        }
+        if min[0] > max[0] {
+            (min, max) = ([-1.; 3], [1.; 3]);
+        }
+        Self {
+            items,
+            instances: Vec::new(),
+            points: Vec::new(),
+            min,
+            max,
+            meshes: HashMap::new(),
+            pictures: pictures.clone(),
+            package: p.clone(),
+        }
     }
 
     pub fn item(&self, target: &Target) -> Option<usize> {
@@ -466,10 +589,14 @@ pub fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
 }
 
-fn mesh_of(p: &Package, m: &Model, chunks: Vec<Chunk>, pictures: &Pictures) -> Mesh {
+/// The pictures of a model's textures, made once.
+fn pictures_of<'a>(
+    p: &'a Package,
+    m: &Model,
+    pictures: &'a Pictures,
+) -> impl Fn(&str) -> Option<Arc<Picture>> + 'a {
     let space = p.texture_namespace(&m.namespace).map(str::to_owned);
-    let fronts = front_only(&chunks);
-    let picture = |name: &str| {
+    move |name| {
         let key = (name.to_owned(), space.clone());
         if let Some(known) = pictures.lock().unwrap().get(&key) {
             return known.clone();
@@ -481,9 +608,14 @@ fn mesh_of(p: &Package, m: &Model, chunks: Vec<Chunk>, pictures: &Pictures) -> M
             .map(Arc::new);
         pictures.lock().unwrap().insert(key, made.clone());
         made
-    };
+    }
+}
+
+fn mesh_of(p: &Package, m: &Model, chunks: Vec<Chunk>, pictures: &Pictures) -> Mesh {
+    let fronts = front_only(&chunks);
+    let picture = pictures_of(p, m, pictures);
     let parts = chunks
-        .into_iter()
+        .iter()
         .zip(fronts)
         .filter(|(c, _)| !c.triangles.is_empty())
         .map(|(c, fronts)| {
@@ -516,7 +648,7 @@ fn grow(min: &mut Vec3, max: &mut Vec3, vertices: &[Vertex]) {
     }
 }
 
-fn part_of(c: Chunk, fronts: &[bool], picture: Option<Arc<Picture>>, sky: bool) -> Part {
+fn part_of(c: &Chunk, fronts: &[bool], picture: Option<Arc<Picture>>, sky: bool) -> Part {
     let color = |i: usize| match &c.colors {
         Some(colors) => {
             let [r, g, b, a] = colors[i].map(|v| v as f32 / 128.);

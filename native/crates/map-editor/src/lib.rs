@@ -15,7 +15,9 @@ pub mod radar;
 pub mod render;
 pub mod safe_file;
 pub mod scene;
+pub mod sculpt;
 pub mod session;
+pub mod uvs;
 pub mod zipper;
 
 #[cfg(any(test, feature = "fixture"))]

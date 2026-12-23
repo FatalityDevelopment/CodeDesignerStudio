@@ -15,7 +15,7 @@ use gpui_kit::{
     div, px,
 };
 
-use crate::workbench::page;
+use crate::{theme, workbench::page};
 
 type Enter = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
@@ -194,4 +194,64 @@ pub fn section(title: impl Into<SharedString>) -> Div {
         .gap(px(6.))
         .pt(px(6.))
         .child(page::section_title(title).text_size(px(12.)))
+}
+
+/// The names of a panel's parts across its top.
+pub fn tabs<T: Copy + PartialEq + 'static>(
+    all: &[(T, &'static str)],
+    on: T,
+    pick: impl Fn(T, &mut App) + 'static,
+) -> Div {
+    let pick = Rc::new(pick);
+    let one = |(to, label): &(T, &'static str)| {
+        let (to, pick) = (*to, pick.clone());
+        div()
+            .id(*label)
+            .px(px(6.))
+            .py(px(4.))
+            .cursor_pointer()
+            .border_b_1()
+            .border_color(if to == on {
+                theme::focus_border()
+            } else {
+                gpui_kit::rgba(0)
+            })
+            .text_color(if to == on {
+                theme::panel_title_active_fg()
+            } else {
+                theme::panel_title_inactive_fg()
+            })
+            .child(*label)
+            .on_click(move |_, _, cx| pick(to, cx))
+    };
+    div()
+        .flex()
+        .flex_none()
+        .px(px(6.))
+        .children(all.iter().map(one))
+}
+
+/// A panel on the right, with its parts one below the other.
+pub fn panel(id: &'static str, tabs: Div, body: Vec<AnyElement>) -> Div {
+    div()
+        .w(px(290.))
+        .flex_none()
+        .h_full()
+        .flex()
+        .flex_col()
+        .border_l_1()
+        .border_color(theme::widget_border())
+        .child(tabs)
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(12.))
+                .children(body),
+        )
 }

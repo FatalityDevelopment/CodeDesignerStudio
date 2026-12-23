@@ -12,7 +12,7 @@ use map_editor::{
     radar::{self, Blip, Plan},
     scene::Scene,
     session::Session,
-    zipper::{mission, package::Package},
+    zipper::{edits::Changed, mission, package::Package},
 };
 use serde_json::Value;
 
@@ -196,6 +196,18 @@ impl Map {
         let answer = self.session.edit(op)?;
         self.changed(cx);
         Ok(answer)
+    }
+
+    /// Makes a change that was worked out already.
+    pub fn change(
+        &mut self,
+        label: String,
+        changed: Changed,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.session.change(label, changed)?;
+        self.changed(cx);
+        Ok(())
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) -> Result<String, String> {

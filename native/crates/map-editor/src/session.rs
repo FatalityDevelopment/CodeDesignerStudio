@@ -15,6 +15,7 @@ use crate::{
     matrix::{position_of, scale_of, yaw_of},
     ops, prefabs,
     zipper::{
+        edits::Changed,
         geo::{At, Instance, Kind, Scene, is_sky},
         package::{ModelKind, Package, Role},
         points, save,
@@ -171,15 +172,10 @@ impl Session {
         // An edit that found nothing to change is not a step.
         if !changed.is_empty() {
             self.package = package;
-            self.undo.push(Step {
+            self.keep(Step {
                 label: label.clone(),
                 files: before,
             });
-            if self.undo.len() > STEPS {
-                self.undo.remove(0);
-            }
-            self.redo.clear();
-            self.revision += 1;
         }
         let mut out = json!({
             "result": { "revision": self.revision, "description": label, "changed": changed },
@@ -190,6 +186,27 @@ impl Session {
             out.as_object_mut().expect("an object").extend(answer);
         }
         Ok(out)
+    }
+
+    /// Makes a change that was worked out already, as one step.
+    pub fn change(&mut self, label: String, changed: Changed) -> Res<()> {
+        let mut package = self.package.clone();
+        let mut files = Vec::new();
+        for (name, data) in changed {
+            files.push((name.clone(), package.replace(&name, data.into())?));
+        }
+        self.package = package;
+        self.keep(Step { label, files });
+        Ok(())
+    }
+
+    fn keep(&mut self, step: Step) {
+        self.undo.push(step);
+        if self.undo.len() > STEPS {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.revision += 1;
     }
 
     /// The edits of a batch, those of the batches and prefabs in it too.
