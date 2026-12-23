@@ -321,7 +321,7 @@ impl Render for ChatsPage {
             })
             .cloned()
             .collect();
-        let total_cost: f64 = self.entries.iter().map(|e| e.cost).sum();
+        let total_cost: f64 = self.entries.iter().fold(0., |sum, e| sum + e.cost);
         let summary = format!(
             "{} chats · {} shown · ${total_cost:.2} in all",
             self.entries.len(),

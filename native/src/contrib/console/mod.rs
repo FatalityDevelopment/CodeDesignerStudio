@@ -133,10 +133,11 @@ fn register_settings(cx: &mut App) {
             Setting::new(
                 debug_toolbar::LOCATION,
                 Kind::Enum(vec![
+                    ("docked", Some("In a row of its own above the editors while an emulator runs.")),
                     ("floating", Some("Floats over the top of the editor area while an emulator runs.")),
                     ("hidden", Some("Not shown: use the Run and Debug view, the Run menu or the keys.")),
                 ]),
-                json!("floating"),
+                json!("docked"),
                 "Where the debug toolbar is: Continue/Pause, Step Over (F10), Step Into (F11), Step Out (Shift+F11), Reset, Controller and Stop.",
             )
             .order(4),
@@ -1103,7 +1104,8 @@ pub fn activate(cx: &mut App) {
         }));
         instance
     });
-    contributions::register_floating(cx, debug_toolbar::render);
+    contributions::register_floating(cx, debug_toolbar::render_floating);
+    contributions::register_editor_bar(cx, debug_toolbar::render_docked);
     cds_language::activate(cx);
     contributions::register_editor_type(cx, snapshot_views::SNAPSHOT_MANAGER, |_, window, cx| {
         let view = cx.new(|cx| snapshot_views::SnapshotManager::new(window, cx));

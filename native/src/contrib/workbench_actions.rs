@@ -9,7 +9,7 @@ use crate::{
         contributions::{self, Location},
         keybindings,
         menus::{self, MenuEntry},
-        output,
+        notifications, output,
     },
     workbench::{self, editors, quick_input},
 };
@@ -106,6 +106,33 @@ pub fn activate(cx: &mut App) {
                     .title("Status Bar")
                     .checked(|cx| flag(cx, |wb| wb.status_bar_visible)),
             ),
+        ),
+        (
+            Command::new("notifications.showList", "Show Notifications", |_, cx| {
+                // The bell closes what it opened.
+                let open = notifications::is_open(cx);
+                notifications::set_open(cx, !open);
+            })
+            .category("Notifications"),
+            &["ctrl+k ctrl+shift+n"],
+            None,
+        ),
+        (
+            Command::new("notifications.hideList", "Hide Notifications", |_, cx| {
+                notifications::set_open(cx, false);
+                notifications::hide_shown(cx);
+            })
+            .category("Notifications"),
+            &[],
+            None,
+        ),
+        (
+            Command::new("notifications.clearAll", "Clear All Notifications", |_, cx| {
+                notifications::clear(cx)
+            })
+            .category("Notifications"),
+            &[],
+            None,
         ),
         (
             Command::new("workbench.action.resetLayout", "Reset View Locations", |_, cx| {

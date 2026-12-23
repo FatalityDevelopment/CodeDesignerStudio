@@ -163,12 +163,26 @@ pub fn start(cx: &mut App) {
             });
         }
     });
+    // Calls that act take turns, those in the window apart from those on the game and Studio's data; the rest run
+    // beside them, so one chat's long call does not hold up another's.
+    let (window_tx, window_rx) = mpsc::unbounded::<Call>();
+    let (data_tx, data_rx) = mpsc::unbounded::<Call>();
+    for mut turns in [window_rx, data_rx] {
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            while let Some(call) = turns.next().await {
+                let reply = run(&call.tool, &call.args, cx).await;
+                let _ = call.reply.send(reply);
+            }
+        })
+        .detach();
+    }
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(call) = rx.next().await {
             // A tool that acts (not one that only looks) shows as AI activity.
-            let feature = cx.update(|cx| ai_tools::find(cx, &call.tool).map(|t| t.risk));
+            let feature =
+                cx.update(|cx| ai_tools::find(cx, &call.tool).map(|t| (t.risk, t.exclusive)));
             let looks = match feature {
-                Some(risk) => risk == ai_tools::Risk::Read,
+                Some((risk, _)) => risk == ai_tools::Risk::Read,
                 None => matches!(
                     call.tool.as_str(),
                     "ui_screenshot"
@@ -182,8 +196,22 @@ pub fn start(cx: &mut App) {
             if !looks {
                 cx.update(crate::platform::activity::note_ai_action);
             }
-            let reply = run(&call.tool, &call.args, cx).await;
-            let _ = call.reply.send(reply);
+            let turn = match feature {
+                Some((_, true)) => Some(&data_tx),
+                Some((_, false)) => None,
+                None if looks || call.tool == "device_list" => None,
+                None if call.tool.starts_with("device_") => Some(&data_tx),
+                None => Some(&window_tx),
+            };
+            if let Some(turn) = turn {
+                let _ = turn.unbounded_send(call);
+                continue;
+            }
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                let reply = run(&call.tool, &call.args, cx).await;
+                let _ = call.reply.send(reply);
+            })
+            .detach();
         }
     })
     .detach();

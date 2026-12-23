@@ -800,6 +800,30 @@ pub fn put_list(cx: &mut App, file: &str, list: CheatList) {
     cx.refresh_windows();
 }
 
+/// The game whose lists are loaded.
+pub fn loaded_game(cx: &App) -> String {
+    cx.try_global::<Lists>()
+        .map(|l| l.game.clone())
+        .unwrap_or_default()
+}
+
+/// Puts a deleted cheat back where it was; false when its game's lists are not the ones loaded now.
+pub fn restore_cheat(cx: &mut App, game: &str, file: &str, index: usize, cheat: Cheat) -> bool {
+    if loaded_game(cx) != game {
+        return false;
+    }
+    let Some(mut list) = lists(cx)
+        .iter()
+        .find(|l| l.file == file)
+        .map(|l| l.list.clone())
+    else {
+        return false;
+    };
+    list.cheats.insert(index.min(list.cheats.len()), cheat);
+    put_list(cx, file, list);
+    true
+}
+
 pub fn create_list(cx: &mut App, title: &str) -> String {
     let state = cx.default_global::<Lists>();
     let taken: Vec<String> = state.lists.iter().map(|l| l.file.to_lowercase()).collect();

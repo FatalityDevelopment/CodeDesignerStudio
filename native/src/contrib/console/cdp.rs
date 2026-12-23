@@ -48,7 +48,11 @@ pub fn spawn(future: impl Future<Output = ()> + Send + 'static) {
 
 /// A gRPC failure as a person reads it ("Unavailable: connection refused").
 pub fn describe(status: &tonic::Status) -> String {
-    format!("{:?}: {}", status.code(), status.message())
+    match (status.code(), status.message()) {
+        (tonic::Code::Unimplemented, "") => "the emulator does not support this".into(),
+        (code, "") => format!("{code:?}"),
+        (code, message) => format!("{code:?}: {message}"),
+    }
 }
 
 /// The connected emulator's services.
