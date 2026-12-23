@@ -13,6 +13,7 @@ pub mod online;
 pub mod output;
 pub mod packs;
 pub mod presence;
+mod recent_folders;
 mod search;
 pub mod settings;
 pub mod terminal;
@@ -30,6 +31,7 @@ pub fn activate_contributions(cx: &mut App) {
     explorer::activate(cx);
     search::activate(cx);
     files::activate(cx);
+    recent_folders::activate(cx);
     editor_commands::activate(cx);
     markdown::activate(cx);
     output::activate(cx);

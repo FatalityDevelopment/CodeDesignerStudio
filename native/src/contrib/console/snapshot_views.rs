@@ -23,10 +23,13 @@ use super::{
     target,
 };
 use crate::{
-    base::icons::{self, Glyph, icon},
+    base::icons::{self, icon},
     platform::dialogs,
     theme,
-    workbench::quick_input,
+    workbench::{
+        page::{self, muted, tool},
+        quick_input,
+    },
 };
 
 pub const SNAPSHOT_MANAGER: &str = "console.snapshotManager";
@@ -41,47 +44,6 @@ fn snapshot_folder(cx: &App) -> PathBuf {
         &snapshots::root(crate::contrib::files::folder(cx).as_deref()),
         serial.as_deref(),
     )
-}
-
-fn tool(
-    id: impl Into<SharedString>,
-    glyph: Glyph,
-    label: Option<String>,
-    enabled: bool,
-    active: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(gpui_kit::ElementId::Name(id.into()))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .h(px(24.))
-        .px(px(7.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if active {
-            theme::focus_border()
-        } else {
-            theme::input_border()
-        })
-        .bg(if active {
-            theme::button_bg()
-        } else {
-            theme::input_bg()
-        })
-        .when(active, |d| d.text_color(theme::button_fg()))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::dropdown_border()))
-        })
-        .child(icon(glyph, px(14.)).when(active, |i| i.text_color(theme::button_fg())))
-        .children(label)
-}
-
-fn muted(text: impl Into<SharedString>) -> gpui_kit::Div {
-    div()
-        .text_color(theme::description_foreground())
-        .child(text.into())
 }
 
 // ── The Snapshot Manager ────────────────────────────────────────────────────
@@ -545,10 +507,7 @@ impl Render for SnapshotManager {
                             .flex_col()
                             .gap(px(3.))
                             .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(s.name.clone()),
+                                page::section_title(s.name.clone()),
                             )
                             .child(
                                 muted(format!(
@@ -759,11 +718,8 @@ impl Render for SnapshotManager {
             }
             ids
         };
-        let picker = gpui_kit::component::button::Button::new("snap-history-space")
-            .label(history_space.clone())
-            .dropdown_caret(true)
-            .xsmall()
-            .dropdown_menu(move |mut menu, _, _| {
+        let picker = page::picker("snap-history-space", history_space.clone()).dropdown_menu(
+            move |mut menu, _, _| {
                 for id in &space_ids {
                     let weak = weak.clone();
                     let id = id.clone();
@@ -779,7 +735,8 @@ impl Render for SnapshotManager {
                     );
                 }
                 menu
-            });
+            },
+        );
         let mut history = div()
             .flex()
             .flex_col()

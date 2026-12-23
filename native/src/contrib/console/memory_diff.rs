@@ -26,10 +26,11 @@ use super::{
 };
 use crate::{
     base::{
-        icons::{self, Glyph, icon},
+        icons::{self},
         storage,
     },
     theme,
+    workbench::page::{self, muted, tool},
 };
 
 pub const MEMORY_DIFF: &str = "console.memoryDiff";
@@ -537,38 +538,6 @@ impl Focusable for MemoryDiff {
     }
 }
 
-fn button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    glyph: Option<Glyph>,
-    enabled: bool,
-    primary: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(gpui_kit::ElementId::Name(id.into()))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .h(px(24.))
-        .px(px(8.))
-        .rounded(px(4.))
-        .text_size(px(12.))
-        .when(primary, |d| {
-            d.bg(theme::button_bg()).text_color(theme::button_fg())
-        })
-        .when(!primary, |d| {
-            d.border_1()
-                .border_color(theme::widget_border())
-                .bg(theme::input_bg())
-        })
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
-        .when_some(glyph, |d, g| {
-            d.child(icon(g, px(13.)).when(primary, |i| i.text_color(theme::button_fg())))
-        })
-        .child(label.into())
-}
-
 fn side_tag(text: &'static str, a: bool) -> gpui_kit::Div {
     div()
         .size(px(18.))
@@ -708,49 +677,49 @@ impl Render for MemoryDiff {
             |id: &'static str, current: Option<Side>, is_a: bool, cx: &mut Context<Self>| {
                 let weak = cx.entity().downgrade();
                 let snaps = snaps.clone();
-                gpui_kit::component::button::Button::new(id)
-                    .label(current.as_ref().map(|s| s.label()).unwrap_or_else(|| {
+                page::picker(
+                    id,
+                    current.as_ref().map(|s| s.label()).unwrap_or_else(|| {
                         if is_a {
                             "— select base —".into()
                         } else {
                             "— select compare —".into()
                         }
-                    }))
-                    .dropdown_caret(true)
-                    .xsmall()
-                    .dropdown_menu(move |mut menu, _, _| {
-                        let mut options = vec![(
-                            Side::Live,
-                            format!(
-                                "Memory now{}",
-                                if connected { "" } else { " (not connected)" }
-                            ),
-                        )];
-                        options.extend(snaps.iter().map(|s| {
-                            (
-                                Side::Snapshot(s.dir.clone(), s.name.clone()),
-                                format!("{} · {}", s.name, snapshots::local_stamp(s.taken)),
-                            )
-                        }));
-                        for (side, label) in options {
-                            let weak = weak.clone();
-                            let checked = current.as_ref() == Some(&side);
-                            menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
-                                move |_, _, cx| {
-                                    let side = side.clone();
-                                    let _ = weak.update(cx, |this, cx| {
-                                        if is_a {
-                                            this.a = Some(side);
-                                        } else {
-                                            this.b = Some(side);
-                                        }
-                                        cx.notify();
-                                    });
-                                },
-                            ));
-                        }
-                        menu
-                    })
+                    }),
+                )
+                .dropdown_menu(move |mut menu, _, _| {
+                    let mut options = vec![(
+                        Side::Live,
+                        format!(
+                            "Memory now{}",
+                            if connected { "" } else { " (not connected)" }
+                        ),
+                    )];
+                    options.extend(snaps.iter().map(|s| {
+                        (
+                            Side::Snapshot(s.dir.clone(), s.name.clone()),
+                            format!("{} · {}", s.name, snapshots::local_stamp(s.taken)),
+                        )
+                    }));
+                    for (side, label) in options {
+                        let weak = weak.clone();
+                        let checked = current.as_ref() == Some(&side);
+                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                            move |_, _, cx| {
+                                let side = side.clone();
+                                let _ = weak.update(cx, |this, cx| {
+                                    if is_a {
+                                        this.a = Some(side);
+                                    } else {
+                                        this.b = Some(side);
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                })
             };
         let picker_a = side_picker("dv-a", self.a.clone(), true, cx);
         let picker_b = side_picker("dv-b", self.b.clone(), false, cx);
@@ -765,11 +734,8 @@ impl Render for MemoryDiff {
         }
         space_ids.sort();
         space_ids.dedup();
-        let space_picker = gpui_kit::component::button::Button::new("dv-space")
-            .label(space.clone())
-            .dropdown_caret(true)
-            .xsmall()
-            .dropdown_menu(move |mut menu, _, _| {
+        let space_picker =
+            page::picker("dv-space", space.clone()).dropdown_menu(move |mut menu, _, _| {
                 for id in &space_ids {
                     let weak = weak.clone();
                     let id = id.clone();
@@ -809,7 +775,7 @@ impl Render for MemoryDiff {
                     .child(picker_a),
             )
             .child(
-                button("dv-swap", "⇄", None, true, false).on_click(cx.listener(
+                tool("dv-swap", icons::ARROW_SWAP, None, true, false).on_click(cx.listener(
                     |this, _, _, cx| {
                         std::mem::swap(&mut this.a, &mut this.b);
                         cx.notify();
@@ -842,16 +808,19 @@ impl Render for MemoryDiff {
                     .child(div().w(px(90.)).child(Input::new(&self.end).xsmall())),
             )
             .child(
-                button(
+                tool(
                     "dv-compare",
-                    if self.busy {
-                        "Comparing…"
-                    } else if uses_live && self.diff.is_some() {
-                        "↻ Refresh"
-                    } else {
-                        "Compare"
-                    },
-                    None,
+                    icons::DIFF,
+                    Some(
+                        (if self.busy {
+                            "Comparing…"
+                        } else if uses_live && self.diff.is_some() {
+                            "Refresh"
+                        } else {
+                            "Compare"
+                        })
+                        .into(),
+                    ),
                     can_compare,
                     true,
                 )
@@ -906,10 +875,7 @@ impl Render for MemoryDiff {
         let layout = self.layout;
         let weak = cx.entity().downgrade();
         let context = self.context;
-        let context_picker = gpui_kit::component::button::Button::new("dv-context")
-            .label(format!("{context} context"))
-            .dropdown_caret(true)
-            .xsmall()
+        let context_picker = page::picker("dv-context", format!("{context} context"))
             .dropdown_menu(move |mut menu, _, _| {
                 for n in CONTEXTS {
                     let weak = weak.clone();
@@ -1099,20 +1065,27 @@ impl Render for MemoryDiff {
                     .gap(px(6.))
                     .pt(px(6.))
                     .text_size(px(11.))
-                    .child(button("dv-page-prev", "‹", None, page > 0, false).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.page = page.saturating_sub(1);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(format!("{} / {pages}", page + 1))
                     .child(
-                        button("dv-page-next", "›", None, page + 1 < pages, false).on_click(
+                        tool("dv-page-prev", icons::CHEVRON_LEFT, None, page > 0, false).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.page = (page + 1).min(pages - 1);
+                                this.page = page.saturating_sub(1);
                                 cx.notify();
                             }),
                         ),
+                    )
+                    .child(format!("{} / {pages}", page + 1))
+                    .child(
+                        tool(
+                            "dv-page-next",
+                            icons::CHEVRON_RIGHT,
+                            None,
+                            page + 1 < pages,
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.page = (page + 1).min(pages - 1);
+                            cx.notify();
+                        })),
                     ),
             );
         }
@@ -1167,7 +1140,7 @@ impl Render for MemoryDiff {
             .child(div().flex_1())
             .child(side_tag("A", true))
             .child(d.label_a.clone())
-            .child(div().text_color(theme::description_foreground()).child("→"))
+            .child(muted("→"))
             .child(side_tag("B", false))
             .child(d.label_b.clone());
         let mut file = div()
@@ -1298,10 +1271,10 @@ impl Render for MemoryDiff {
                                 .pr(px(6.))
                                 .font_family(theme::UI_FONT)
                                 .child(
-                                    button(
+                                    tool(
                                         format!("dv-codes-{start}"),
-                                        "Codes",
-                                        Some(icons::COPY),
+                                        icons::COPY,
+                                        Some("Codes".into()),
                                         !codes.is_empty(),
                                         false,
                                     )
@@ -1314,10 +1287,10 @@ impl Render for MemoryDiff {
                                     ),
                                 )
                                 .child(
-                                    button(
+                                    tool(
                                         format!("dv-memory-{start}"),
-                                        "Memory",
-                                        Some(icons::ARROW_RIGHT),
+                                        icons::ARROW_RIGHT,
+                                        Some("Memory".into()),
                                         true,
                                         false,
                                     )
@@ -1438,11 +1411,7 @@ impl Render for MemoryDiff {
                                     cx.notify();
                                 })),
                         )
-                        .child(
-                            div()
-                                .text_color(theme::description_foreground())
-                                .child(format!("({} not shown)", fmt(hidden))),
-                        ),
+                        .child(muted(format!("({} not shown)", fmt(hidden)))),
                 );
             }
             file = file.child(table);

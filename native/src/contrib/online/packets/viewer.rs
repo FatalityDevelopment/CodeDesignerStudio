@@ -8,9 +8,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Render, Rgba,
-    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    UniformListScrollHandle, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Rgba, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    Window,
     component::{
         Sizable,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
@@ -36,7 +36,8 @@ use crate::{
     contrib::{console::cdp::ps2pb, online::service},
     platform::{
         contributions::{EditorInput, EditorInstance},
-        dialogs, output,
+        dialogs::{self, FileType},
+        output,
     },
     theme,
     workbench::{self, parts},
@@ -318,38 +319,32 @@ impl PacketViewer {
             .unwrap_or_default()
     }
 
-    fn open_pcap(&mut self, cx: &mut Context<Self>) {
-        let answer = dialogs::prompt_for_paths(
-            cx,
-            PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("Open a packet capture".into()),
-            },
-        );
+    fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let types = [FileType::new(
+            "Packet captures",
+            &["pcapng", "pcap", "cap", "ntar"],
+        )];
+        let answer = dialogs::open_file(window, cx, "Open a packet capture", &types);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = answer.await else {
+            let Some(path) = answer.await else {
                 return;
             };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
+            let opened = cx.update(|cx| capture::open_file(path.clone(), cx)).await;
+            cx.update(|cx| match opened {
+                Ok(n) => output::log(
+                    cx,
+                    format!(
+                        "Opened {n} packet{} from {}.",
+                        if n == 1 { "" } else { "s" },
+                        path.display()
+                    ),
+                ),
+                Err(e) => output::log(
+                    cx,
+                    format!("[error] Could not open {}: {e}", path.display()),
+                ),
+            });
             let _ = this.update(cx, |this, cx| {
-                match capture::open_pcap(&path, cx) {
-                    Ok(n) => output::log(
-                        cx,
-                        format!(
-                            "Opened {n} packet{} from {}.",
-                            if n == 1 { "" } else { "s" },
-                            path.display()
-                        ),
-                    ),
-                    Err(e) => output::log(
-                        cx,
-                        format!("[error] Could not open {}: {e}", path.display()),
-                    ),
-                }
                 this.selected = None;
                 cx.notify();
             });
@@ -357,19 +352,34 @@ impl PacketViewer {
         .detach();
     }
 
-    fn save_pcap(&mut self, cx: &mut Context<Self>) {
-        let visible = self.visible(cx);
-        let dir = dirs_home();
-        let answer = dialogs::prompt_for_new_path(cx, &dir, Some("capture.pcap"));
+    fn save_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let frames: Vec<_> = self.visible(cx).into_iter().map(|p| p.frame).collect();
+        let types = [
+            FileType::new("Wireshark capture", &["pcapng"]),
+            FileType::new("Older capture", &["pcap"]),
+        ];
+        let answer = dialogs::save_file(
+            window,
+            cx,
+            "Save the packets shown",
+            &dirs_home(),
+            "capture",
+            &types,
+        );
         cx.spawn(async move |_, cx| {
-            let Ok(Ok(Some(path))) = answer.await else {
+            let Some(path) = answer.await else {
                 return;
             };
-            let line = match capture::save_pcap(&path, &visible) {
+            let count = frames.len();
+            let file = path.clone();
+            let saved = cx
+                .background_executor()
+                .spawn(async move { capture::save_file(&file, &frames) })
+                .await;
+            let line = match saved {
                 Ok(()) => format!(
-                    "Saved {} packet{} to {}.",
-                    visible.len(),
-                    if visible.len() == 1 { "" } else { "s" },
+                    "Saved {count} packet{} to {}.",
+                    if count == 1 { "" } else { "s" },
                     path.display()
                 ),
                 Err(e) => format!("[error] Could not save the capture: {e}"),
@@ -1072,18 +1082,27 @@ impl Render for PacketViewer {
             .child(directions)
             .child(separator())
             .child(
-                action("pv-open", icons::FOLDER_OPENED, "Open a .pcap file", false)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_pcap(cx))),
+                action(
+                    "pv-open",
+                    icons::FOLDER_OPENED,
+                    "Open a capture file (.pcapng, .pcap)",
+                    false,
+                )
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.open_file(window, cx)),
+                ),
             )
             .child(
                 action(
                     "pv-save",
                     icons::SAVE,
-                    "Save the packets shown as .pcap",
+                    "Save the packets shown (.pcapng, .pcap)",
                     false,
                 )
                 .when(!visible.is_empty(), |d| {
-                    d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_pcap(cx)))
+                    d.on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.save_file(window, cx)),
+                    )
                 }),
             )
             .child(
@@ -1375,7 +1394,7 @@ impl Render for PacketViewer {
                 .child(
                     div()
                         .text_color(theme::description_foreground())
-                        .child("Capture while the game is online, or open a .pcap file."),
+                        .child("Capture while the game is online, or open a capture file."),
                 )
                 .into_any_element()
         } else {

@@ -135,6 +135,9 @@ fn view_actions(
         )
 }
 
+/// The least height an open pane shares the side bar with, its header included (VS Code's).
+const PANE_MIN_HEIGHT: f32 = 120.;
+
 /// A side bar: the primary one (left) or the secondary one (right, the chat), showing its container's views.
 pub fn sidebar(
     wb: &mut Workbench,
@@ -154,7 +157,14 @@ pub fn sidebar(
     let views = contributions::views(cx, container);
     let single = views.len() == 1;
 
-    let mut content = div().flex_1().flex().flex_col().min_h_0();
+    // Every open pane keeps a readable height; when they do not fit together, the side bar scrolls.
+    let mut content = div()
+        .id(SharedString::from(format!("sidebar-panes-{container}")))
+        .flex_1()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_y_scroll();
     let open: Vec<bool> = views
         .iter()
         .map(|v| single || !wb.is_collapsed(v))
@@ -176,13 +186,13 @@ pub fn sidebar(
         let mut pane = div()
             .flex()
             .flex_col()
-            .min_h_0()
-            // A view that fits its content (the Emulator's) takes its height, up to 60% while another pane is open,
-            // and scrolls past that; the others share the rest.
-            .when(!collapsed && !view.fit, |d| d.flex_1())
-            .when(view.fit, |d| {
-                d.flex_shrink(1.)
-                    .when(shared, |d| d.max_h(gpui_kit::relative(0.6)))
+            // A view that fits its content (the Emulator's) takes its height, up to its share while another pane is
+            // open, and scrolls past that; the others share the rest.
+            .map(|d| match (collapsed, view.fit) {
+                (true, _) => d.flex_shrink_0(),
+                (_, false) => d.flex_1().min_h(px(PANE_MIN_HEIGHT)),
+                (_, true) if shared => d.flex_shrink_0().max_h(gpui_kit::relative(view.max_share)),
+                _ => d.flex_shrink(1.).min_h_0(),
             });
         if !single {
             pane = pane.child(
@@ -220,7 +230,9 @@ pub fn sidebar(
                             .find(|v| v.id == id)
                             .map(|v| v.collapsed)
                             .unwrap_or(false);
-                        this.collapsed.insert(id, !now.unwrap_or(default));
+                        this.collapsed
+                            .insert(id.to_owned(), !now.unwrap_or(default));
+                        this.save_layout();
                         cx.notify();
                     })),
             );
@@ -349,6 +361,43 @@ pub fn sash(which: Sash, dragging: Option<Sash>, cx: &mut Context<Workbench>) ->
     }
 }
 
+/// A sash between the panes of one page: `vertical` between left and right, else between top and bottom. The page
+/// follows the pointer from `on_down` on, and puts the size back on a double-click.
+pub fn page_sash(
+    id: &'static str,
+    vertical: bool,
+    active: bool,
+    on_down: impl Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    let hit = div()
+        .id(id)
+        .absolute()
+        .when(active, |d| d.bg(theme::sash_hover()))
+        .hover(|s| s.bg(theme::sash_hover()))
+        .on_mouse_down(MouseButton::Left, on_down);
+    let line = div()
+        .relative()
+        .flex_shrink_0()
+        .bg(theme::side_bar_border());
+    if vertical {
+        line.w(px(1.)).child(
+            hit.top_0()
+                .bottom_0()
+                .left(px(-2.))
+                .w(px(4.))
+                .cursor_col_resize(),
+        )
+    } else {
+        line.h(px(1.)).child(
+            hit.left_0()
+                .right_0()
+                .top(px(-2.))
+                .h(px(4.))
+                .cursor_row_resize(),
+        )
+    }
+}
+
 // ── Editor area ──────────────────────────────────────────────────────────────
 
 pub fn editor_area(
@@ -422,11 +471,19 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
             .count()
             > 1
     };
+    // A tab that came forward is scrolled into view; the wheel may then scroll it away.
+    let front = group.active.map(|ix| (ix, group.editors.len()));
+    if group.revealed.replace(front) != front
+        && let Some((ix, _)) = front
+    {
+        group.tabs.scroll_to_item(ix);
+    }
     let tabs = div()
         .id(("tabs", g))
         .flex_1()
         .flex()
         .overflow_x_scroll()
+        .track_scroll(&group.tabs)
         // Dropped on the tab bar past the last tab, at the end of this group.
         .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::editor_group_drop_bg()))
         .on_drop(move |tab: &DraggedTab, window, cx| {

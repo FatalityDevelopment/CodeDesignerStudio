@@ -6,7 +6,6 @@ use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
     Subscription, Window,
-    component::Sizable,
     component::input::{InputEvent, Textarea, TextareaState},
     component::menu::{DropdownMenu, PopupMenuItem},
     div,
@@ -20,11 +19,12 @@ use super::{
 };
 use crate::{
     base::{
-        icons::{self, icon},
+        icons::{self},
         storage,
     },
     platform::commands,
     theme,
+    workbench::page::{self, tool},
 };
 
 /// The name codes sent from this pane run under in the cheat engine.
@@ -158,31 +158,6 @@ impl gpui_kit::Focusable for CheatsPanel {
     }
 }
 
-fn tool(
-    id: &'static str,
-    glyph: icons::Glyph,
-    label: Option<&'static str>,
-    enabled: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .h(px(24.))
-        .px(px(6.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme::input_border())
-        .bg(theme::input_bg())
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::dropdown_border()))
-        })
-        .child(icon(glyph, px(14.)))
-        .children(label)
-}
-
 impl Render for CheatsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = target::is_connected(cx);
@@ -190,32 +165,32 @@ impl Render for CheatsPanel {
         let busy = self.busy;
         let once = self.once;
         let weak = cx.entity().downgrade();
-        let mode = gpui_kit::component::button::Button::new("cheats-mode")
-            .label(if once {
+        let mode = page::picker(
+            "cheats-mode",
+            if once {
                 "Once (memory write)"
             } else {
                 "Engine (every frame)"
-            })
-            .dropdown_caret(true)
-            .xsmall()
-            .dropdown_menu(move |mut menu, _, _| {
-                for (value, title) in [
-                    (false, "Engine (every frame)"),
-                    (true, "Once (memory write)"),
-                ] {
-                    let weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(title).checked(value == once).on_click(
-                        move |_, _, cx| {
-                            storage::set("cheatsView.mode", if value { "once" } else { "engine" });
-                            let _ = weak.update(cx, |this, cx| {
-                                this.once = value;
-                                cx.notify();
-                            });
-                        },
-                    ));
-                }
-                menu
-            });
+            },
+        )
+        .dropdown_menu(move |mut menu, _, _| {
+            for (value, title) in [
+                (false, "Engine (every frame)"),
+                (true, "Once (memory write)"),
+            ] {
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(title).checked(value == once).on_click(
+                    move |_, _, cx| {
+                        storage::set("cheatsView.mode", if value { "once" } else { "engine" });
+                        let _ = weak.update(cx, |this, cx| {
+                            this.once = value;
+                            cx.notify();
+                        });
+                    },
+                ));
+            }
+            menu
+        });
         let mut out = div()
             .id("cheats-view")
             .track_focus(&self.focus)
@@ -243,20 +218,33 @@ impl Render for CheatsPanel {
                         tool(
                             "cheats-compile",
                             icons::SYMBOL_EVENT,
-                            Some(if busy { "Compiling…" } else { "Compile" }),
+                            Some((if busy { "Compiling…" } else { "Compile" }).into()),
                             has_text && !busy,
+                            false,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.compile(None, cx))),
                     )
                     .child(
-                        tool("cheats-add", icons::ADD, Some("Add to List"), has_text).on_click(
-                            cx.listener(|this, _, window, cx| this.add_to_list(window, cx)),
-                        ),
+                        tool(
+                            "cheats-add",
+                            icons::ADD,
+                            Some("Add to List".into()),
+                            has_text,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.add_to_list(window, cx))),
                     )
                     .child(
-                        tool("cheats-manager", icons::SPARKLE, Some("Manager"), true).on_click(
-                            |_, window, cx| commands::execute("console.cheatManager", window, cx),
-                        ),
+                        tool(
+                            "cheats-manager",
+                            icons::SPARKLE,
+                            Some("Manager".into()),
+                            true,
+                            false,
+                        )
+                        .on_click(|_, window, cx| {
+                            commands::execute("console.cheatManager", window, cx)
+                        }),
                     ),
             )
             .child(
@@ -270,8 +258,9 @@ impl Render for CheatsPanel {
                         tool(
                             "cheats-send",
                             icons::PLAY,
-                            Some("Send"),
+                            Some("Send".into()),
                             connected && has_text && !busy,
+                            true,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if connected {
@@ -280,7 +269,7 @@ impl Render for CheatsPanel {
                         })),
                     )
                     .child(
-                        tool("cheats-stop", icons::DEBUG_STOP, None, connected).on_click(
+                        tool("cheats-stop", icons::DEBUG_STOP, None, connected, false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 cheats::remove_from_engine(cx, PANEL_CHEAT.into());
                                 this.message = Some((

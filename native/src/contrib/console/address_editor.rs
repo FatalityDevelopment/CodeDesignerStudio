@@ -20,13 +20,13 @@ use super::{
     disasm_search as search,
     disassembly::{
         c, cd_tab, edit_bytes_text, has_capability, operand_tokens, panel_border, parse_edit_bytes,
-        tool, widget_bg,
+        widget_bg,
     },
     label_sets,
     labels::{self, label_address, label_text},
     memory_dump, snapshots, target,
 };
-use crate::{base::icons, platform::code_colors, theme};
+use crate::{base::icons, platform::code_colors, theme, workbench::page::tool};
 
 /// References whose instructions are read, at most.
 const REFS_SHOWN: usize = 500;
@@ -726,11 +726,24 @@ impl AddressEditor {
                     .justify_end()
                     .gap(px(6.))
                     .child(
-                        tool("address-editor-cancel", None, "Cancel", false, true)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),
+                        tool(
+                            "address-editor-cancel",
+                            icons::CLOSE,
+                            Some("Cancel".into()),
+                            true,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),
                     )
                     .child(
-                        tool("address-editor-save", None, "Save", true, true).on_click(
+                        tool(
+                            "address-editor-save",
+                            icons::SAVE,
+                            Some("Save".into()),
+                            true,
+                            true,
+                        )
+                        .on_click(
                             cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx)),
                         ),
                     ),

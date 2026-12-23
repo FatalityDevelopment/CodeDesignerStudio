@@ -26,6 +26,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={root}/consoledbg");
     println!("cargo:rerun-if-changed={root}/ps2debug");
     let files = protox::compile(CDP, [root])?;
+    // The tests' debug server (contrib/console/fake.rs), in a file of its own that the program does not include.
+    let servers = std::path::Path::new(&std::env::var("OUT_DIR")?).join("servers");
+    std::fs::create_dir_all(&servers)?;
+    tonic_prost_build::configure()
+        .build_client(false)
+        .out_dir(servers)
+        .compile_fds(files.clone())?;
     tonic_prost_build::configure()
         .build_server(false)
         .compile_fds(files)?;

@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use super::{
     cdp::{self, pb},
+    cheat_groups::{self, Removed},
     launch, target,
 };
 use crate::{
@@ -626,6 +627,9 @@ pub struct Lists {
     pub active: String,
     /// Compiles by source (and console), so unchanged cheats are not compiled again.
     compiled: HashMap<String, CdsResult>,
+    /// The codes the engine took, by emulator (its address) and name: the PS2's engine lists what it holds without
+    /// the codes.
+    sent: HashMap<(String, String), Vec<Code>>,
     loaded_for: Option<(String, Option<PathBuf>)>,
 }
 
@@ -807,21 +811,16 @@ pub fn loaded_game(cx: &App) -> String {
         .unwrap_or_default()
 }
 
-/// Puts a deleted cheat back where it was; false when its game's lists are not the ones loaded now.
-pub fn restore_cheat(cx: &mut App, game: &str, file: &str, index: usize, cheat: Cheat) -> bool {
+/// Puts a deleted cheat back (`cheat_groups::put_back` says where); its place, or None when its game's lists are not
+/// the ones loaded now.
+pub fn restore_cheat(cx: &mut App, game: &str, file: &str, removed: Removed) -> Option<usize> {
     if loaded_game(cx) != game {
-        return false;
+        return None;
     }
-    let Some(mut list) = lists(cx)
-        .iter()
-        .find(|l| l.file == file)
-        .map(|l| l.list.clone())
-    else {
-        return false;
-    };
-    list.cheats.insert(index.min(list.cheats.len()), cheat);
+    let mut list = lists(cx).iter().find(|l| l.file == file)?.list.clone();
+    let at = cheat_groups::put_back(&mut list.cheats, removed);
     put_list(cx, file, list);
-    true
+    Some(at)
 }
 
 pub fn create_list(cx: &mut App, title: &str) -> String {
@@ -954,10 +953,9 @@ pub fn compile(cx: &mut App, source: String, done: impl FnOnce(CdsResult, &mut A
     }
     if !is_script(cx, &source) {
         let console = console_id(cx);
-        done(
-            compile_plain_in(&console_formats(cx, &console), &engine_format(cx), &source),
-            cx,
-        );
+        let result = compile_plain_in(&console_formats(cx, &console), &engine_format(cx), &source);
+        remember(cx, key, result.clone());
+        done(result, cx);
         return;
     }
     let console = super::consoles::script_console(&source, Some(&console_id(cx))).to_owned();
@@ -1043,6 +1041,9 @@ pub fn send_to_engine(
     };
     let format = engine_format(cx);
     let count = codes.len();
+    let sent = (emulator(cx), name.clone());
+    // Until the engine answers, nothing is known of what it holds.
+    cx.default_global::<Lists>().sent.remove(&sent);
     let code = codes.iter().map(code_text).collect::<Vec<_>>().join("\n");
     let task = cdp::run(async move {
         let mut client = cdp.cheats_client();
@@ -1050,7 +1051,7 @@ pub fn send_to_engine(
             .remove(pb::RemoveCheatRequest { id: name.clone() })
             .await;
         if count == 0 {
-            return Ok(tonic::Response::new(()));
+            return Ok(true);
         }
         client
             .add(pb::AddCheatRequest {
@@ -1063,11 +1064,15 @@ pub fn send_to_engine(
                 }),
             })
             .await
-            .map(|_| tonic::Response::new(()))
+            .map(|r| r.into_inner().errors.is_empty())
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
         let result = task.await;
         cx.update(|cx| {
+            // Only what it took whole.
+            if count > 0 && matches!(result, Ok(Ok(true))) {
+                cx.default_global::<Lists>().sent.insert(sent, codes);
+            }
             done(
                 match result {
                     Ok(Ok(_)) if count == 0 => {
@@ -1165,24 +1170,91 @@ pub fn send_once(
     .detach();
 }
 
-/// Whether the engine holds `name` now; `done` gets the answer (false when it cannot say).
-pub fn engine_holds(cx: &mut App, name: String, done: impl FnOnce(bool, &mut App) + 'static) {
+/// The codes the engine applies under `name` now; `done` gets None when it applies none (or cannot say).
+///
+/// An emulator that lists its cheats without their codes (the PS2's) is taken to hold what Studio sent it under that
+/// name; no codes at all when something else sent them, as which they are is not known then.
+pub fn engine_codes(
+    cx: &mut App,
+    name: String,
+    done: impl FnOnce(Option<Vec<Code>>, &mut App) + 'static,
+) {
     let Some(cdp) = target::connection(cx) else {
-        done(false, cx);
+        // After the caller's update, as the answer of an emulator comes.
+        cx.defer(move |cx| done(None, cx));
         return;
     };
     let task = cdp::run(async move { cdp.cheats_client().list(pb::ListCheatsRequest {}).await });
+    let sent = (emulator(cx), name.clone());
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let result = task.await;
-        let holds = matches!(&result, Ok(Ok(r)) if r.get_ref().cheats.iter().any(|c| c.id == name && c.enabled));
-        cx.update(|cx| done(holds, cx));
+        let codes: Option<Vec<Code>> = match task.await {
+            Ok(Ok(r)) => r
+                .into_inner()
+                .cheats
+                .into_iter()
+                .find(|c| c.id == name && c.enabled)
+                .map(|c| codes_of(&c.code).into_iter().map(|(c, _)| c).collect()),
+            _ => None,
+        };
+        cx.update(|cx| {
+            let codes = codes.map(|codes| known_codes(codes, cx.default_global(), &sent));
+            done(codes, cx)
+        });
     })
     .detach();
+}
+
+/// The connected emulator, for what is remembered of it.
+fn emulator(cx: &App) -> String {
+    target::console(cx)
+        .and_then(|c| c.address.clone())
+        .unwrap_or_default()
+}
+
+/// The codes an engine lists, else those it took from Studio.
+fn known_codes(listed: Vec<Code>, lists: &Lists, sent: &(String, String)) -> Vec<Code> {
+    if listed.is_empty() {
+        lists.sent.get(sent).cloned().unwrap_or_default()
+    } else {
+        listed
+    }
+}
+
+/// Whether the engine applies a cheat's codes: they are among those it holds, one after the other.
+pub fn holds(engine: &[Code], cheat: &[Code]) -> bool {
+    !cheat.is_empty() && engine.windows(cheat.len()).any(|w| w == cheat)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_engine_that_lists_no_codes_holds_what_was_sent() {
+        let code = |code| Code { code, value: 1 };
+        let key = |a: &str| (a.to_owned(), "list: Any".to_owned());
+        let mut lists = Lists::default();
+        lists.sent.insert(key("one"), vec![code(1)]);
+        assert_eq!(known_codes(vec![], &lists, &key("one")), [code(1)]);
+        // What it lists itself is the truth.
+        assert_eq!(known_codes(vec![code(2)], &lists, &key("one")), [code(2)]);
+        // Another emulator, or sent by another program.
+        assert!(known_codes(vec![], &lists, &key("two")).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn says_what_no_engine_holds_after_the_callers_update(cx: &mut gpui_kit::TestAppContext) {
+        let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = answered.clone();
+        cx.update(|cx| {
+            engine_codes(cx, "list: Any".into(), move |codes, _| {
+                assert!(codes.is_none());
+                seen.set(true)
+            });
+            assert!(!answered.get());
+        });
+        assert!(answered.get());
+    }
 
     #[gpui_kit::test]
     fn answers_a_compile_after_the_callers_update(cx: &mut gpui_kit::TestAppContext) {
@@ -1253,6 +1325,25 @@ mod tests {
             codes_binary(&codes[..1]),
             [0, 0, 0x10, 0x20, 0x44, 0x33, 0x22, 0x11]
         );
+    }
+
+    #[test]
+    fn knows_which_cheats_the_engine_holds() {
+        let codes =
+            |text: &str| -> Vec<Code> { codes_of(text).into_iter().map(|(c, _)| c).collect() };
+        let engine = codes("20100000 00000001\n20100004 00000002\n20100008 00000003");
+        assert!(holds(
+            &engine,
+            &codes("20100004 00000002\n20100008 00000003")
+        ));
+        // Changed since, in another order, or a cheat without codes.
+        assert!(!holds(&engine, &codes("20100004 00000009")));
+        assert!(!holds(
+            &engine,
+            &codes("20100008 00000003\n20100004 00000002")
+        ));
+        assert!(!holds(&engine, &[]));
+        assert!(!holds(&[], &codes("20100000 00000001")));
     }
 
     #[test]

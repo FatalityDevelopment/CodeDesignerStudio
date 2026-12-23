@@ -36,6 +36,19 @@ fn is_log(b: &pb::Breakpoint) -> bool {
     b.action == pb::BreakpointAction::Log as i32
 }
 
+/// What the side bar says beside a breakpoint's address: its label, the CPU when there are several, and its kind
+/// unless it is a plain one ("sceCdRead · ee", "ee write").
+pub(super) fn about(name: Option<&str>, cpu: Option<&str>, kind: &str) -> String {
+    let kind = Some(kind).filter(|k| *k != "execute" && !k.is_empty());
+    let place: Vec<&str> = cpu.into_iter().chain(kind).collect();
+    let place = place.join(" ");
+    [name.unwrap_or_default(), &place]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// What a breakpoint does besides stopping every time: "if a0 == 1 · hit 10 · logs".
 pub fn details(b: &pb::Breakpoint) -> String {
     let mut parts = Vec::new();
@@ -407,6 +420,17 @@ pub fn follow_game(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_only_what_a_breakpoint_row_does_not_show() {
+        assert_eq!(about(None, None, "execute"), "");
+        assert_eq!(about(None, Some("ee"), "execute"), "ee");
+        assert_eq!(
+            about(Some("sceCdRead"), Some("ee"), "execute"),
+            "sceCdRead · ee"
+        );
+        assert_eq!(about(None, Some("ee"), "write"), "ee write");
+    }
 
     fn at(address: u64) -> pb::Breakpoint {
         pb::Breakpoint {

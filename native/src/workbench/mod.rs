@@ -3,7 +3,9 @@
 //! [`read`] (the web build's `layout()` / `editorService`).
 
 pub mod editors;
+pub mod full_screen;
 pub mod notifications;
+pub mod page;
 pub mod parts;
 pub mod quick_input;
 pub mod title_bar;
@@ -53,12 +55,14 @@ pub struct Workbench {
     pub panel_container: &'static str,
     pub sidebar_width: f32,
     pub panel_height: f32,
-    /// Panes the user collapsed or expanded, by view id (registered defaults otherwise).
-    pub collapsed: HashMap<&'static str, bool>,
+    /// Panes the user collapsed or expanded, by view id (registered defaults otherwise); remembered.
+    pub collapsed: HashMap<String, bool>,
     /// Editor groups side by side; always at least one.
     pub groups: Vec<EditorGroup>,
     pub active_group: usize,
     pub quick_input: Option<QuickInput>,
+    /// The view of the editor that fills the screen (`full_screen.rs`).
+    pub full_screen: Option<gpui_kit::EntityId>,
     pub dragging: Option<Sash>,
     /// Where the title bar's command center was drawn last frame: the quick input opens over it, as VS Code's.
     pub command_center: Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
@@ -131,10 +135,13 @@ impl Workbench {
             panel_container,
             sidebar_width: storage::get_f32("layout.sideBarWidth", 300.),
             panel_height: storage::get_f32("layout.panelHeight", 250.),
-            collapsed: HashMap::new(),
+            collapsed: storage::get("layout.collapsedViews")
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
             groups: vec![EditorGroup::default()],
             active_group: 0,
             quick_input: None,
+            full_screen: None,
             dragging: None,
             editor_area: Rc::default(),
             menu_bar,
@@ -164,6 +171,7 @@ impl Workbench {
             ("layout.panelContainer", self.panel_container.into()),
             ("layout.sideBarWidth", f64::from(self.sidebar_width).into()),
             ("layout.panelHeight", f64::from(self.panel_height).into()),
+            ("layout.collapsedViews", serde_json::json!(self.collapsed)),
         ]);
     }
 
@@ -273,6 +281,9 @@ impl Focusable for Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(full_screen) = full_screen::render(self, window, cx) {
+            return full_screen;
+        }
         let dragging = self.dragging;
         let mut main = div().flex_1().flex().flex_col().min_w_0().min_h_0();
         if !(self.panel_visible && self.panel_maximized) {
@@ -352,6 +363,7 @@ impl Render for Workbench {
             .when_some(self.quick_input.as_ref(), |d, q| {
                 d.child(q.render(self.command_center.get(), window, cx))
             })
+            .into_any_element()
     }
 }
 
