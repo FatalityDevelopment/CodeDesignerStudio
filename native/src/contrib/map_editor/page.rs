@@ -807,6 +807,17 @@ impl MapPage {
                 Box::new(move |v, _| v.marks = !marks),
             ));
             type Of = fn(&mut Viewport) -> &mut bool;
+            let has = |region: bool| {
+                let notes = v.map.read(cx).notes.as_ref();
+                notes.is_some_and(|n| n.outlines.iter().any(|o| o.is_region == region))
+            };
+            let outlines: [(&str, bool, bool, Of); 2] = [
+                ("Paths", has(false), v.paths, |v| &mut v.paths),
+                ("Regions", has(true), v.regions, |v| &mut v.regions),
+            ];
+            for (name, _, on, of) in outlines.into_iter().filter(|o| o.1) {
+                menu = menu.item(item(name.into(), on, Box::new(move |v, _| *of(v) = !on)));
+            }
             let crowd: [(&str, bool, Of); 3] = [
                 ("Characters at Their Starts", v.people, |v| &mut v.people),
                 ("Character Gear", v.gear, |v| &mut v.gear),

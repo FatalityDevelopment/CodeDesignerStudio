@@ -154,7 +154,8 @@ The same split as `web/src`:
   with a click. Undo and redo, Save (the original stays once as .bak), Save to a Copy, and Save as Memory Card Pack.
   Its MCP server, map-editor, is listed on MCP Servers and in every chat while the pack is enabled: Claude opens a
   map, reads what it places, edits it, looks at it from anywhere (assets_view) and saves it, on the same map and with
-  the same undo as the page. What it has yet to take over is in `docs/map-editor-plan.md`.
+  the same undo as the page. It also opens the maps and models of SOCOM, SOCOM 3, Combined Assault, the Fireteam
+  Bravos and Star Wars: Battlefront, with fewer edits, and exports their models to SOCOM II. What it has yet to take over is in `docs/map-editor-plan.md`.
   Shift and drag (or Shift+click) works on several things at once: moved, turned, scaled, lined up, stood on the
   ground, hidden, copied to another map or kept as a prefab. Drags keep to a grid, the ground or corners as the Snap
   menu says. A model is placed with a click (P) or painted with a brush (B). The panels on the right have what is

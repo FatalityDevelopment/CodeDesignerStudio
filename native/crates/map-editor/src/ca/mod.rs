@@ -3,7 +3,7 @@
 
 mod clips;
 mod edits;
-mod ge;
+pub(crate) mod ge;
 mod library;
 mod missions;
 pub mod names;

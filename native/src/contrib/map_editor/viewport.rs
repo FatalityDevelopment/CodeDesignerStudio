@@ -13,6 +13,7 @@ use gpui_kit::{
 use map_editor::{
     arrange::{self, Chance},
     gizmo::{self, Gizmo, Handle, Steps, Tool},
+    guest::Outline,
     matrix::{Matrix, Vec3, axes_of, compose, multiply, position_of},
     render::{Camera, Light, Line, Shading, View},
     scene::{Layer, Mesh, Scene, Target},
@@ -100,6 +101,9 @@ pub struct Viewport {
     pub walking: bool,
     /// The marks of actions and objectives.
     pub marks: bool,
+    /// The lines of paths and regions.
+    pub paths: bool,
+    pub regions: bool,
     /// Whether the characters are drawn at their starts, with what they wear and hold.
     pub people: bool,
     pub gear: bool,
@@ -154,6 +158,8 @@ impl Viewport {
             light: Light::Baked,
             walking: false,
             marks: true,
+            paths: true,
+            regions: true,
             people: true,
             gear: true,
             weapons: true,
@@ -490,6 +496,7 @@ impl Viewport {
             .map(|(g, ..)| g.lines(active))
             .unwrap_or_default();
         lines.extend(self.mode_lines());
+        lines.extend(self.outlines(cx));
         for l in &mut lines {
             l.width = (l.width * self.screen.line_scale(full)).max(1.);
         }
@@ -552,7 +559,32 @@ impl Viewport {
         }
     }
 
-    /// What is about to be placed, and what the brush has painted.
+    fn outlines(&self, cx: &App) -> Vec<Line> {
+        let Some(notes) = &self.map.read(cx).notes else {
+            return Vec::new();
+        };
+        let shown = |o: &&Outline| {
+            if o.is_region {
+                self.regions
+            } else {
+                self.paths
+            }
+        };
+        let mut out = Vec::new();
+        for o in notes.outlines.iter().filter(shown) {
+            for line in &o.lines {
+                out.extend(line.windows(2).map(|w| Line {
+                    from: w[0],
+                    to: w[1],
+                    color: o.color,
+                    width: 1.5,
+                    on_top: false,
+                }));
+            }
+        }
+        out
+    }
+
     /// The characters at the points, which go along when their point is dragged.
     fn crowd(&self, moved: &HashMap<usize, Matrix>, cx: &App) -> Vec<(usize, Arc<Mesh>, Matrix)> {
         let map = self.map.read(cx);
@@ -588,6 +620,7 @@ impl Viewport {
         out
     }
 
+    /// What is about to be placed, and what the brush has painted.
     fn ghosts(&self) -> Vec<(Arc<map_editor::scene::Mesh>, Matrix)> {
         let model = match &self.mode {
             Mode::Place(Placing::Model(m)) | Mode::Brush(m) => m,

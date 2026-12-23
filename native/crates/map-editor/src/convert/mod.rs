@@ -56,10 +56,10 @@ fn plain(name: &str) -> String {
 pub fn options(p: &Package, m: &Model, args: &Value) -> Options {
     let text = |key: &str| args[key].as_str().map(str::trim).filter(|t| !t.is_empty());
     let id = ca::names::hash(&format!("{}/{}", m.archive, m.name)) & 0xF_FFFF;
-    let start = if is_for_socom2(p) { "ca_" } else { "s2_" };
+    let start = p.guest.as_ref().map_or("s2", |g| g.short());
     let name = text("name").map_or_else(
         || {
-            format!("{start}{}", plain(&m.name))
+            format!("{start}_{}", plain(&m.name))
                 .chars()
                 .take(31)
                 .collect()

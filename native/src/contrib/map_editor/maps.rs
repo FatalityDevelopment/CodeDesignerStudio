@@ -10,6 +10,7 @@ use gpui_kit::{App, AppContext, Context, Entity, Global};
 use map_editor::{
     actions, arrange,
     crowd::Crowd,
+    guest::Outline,
     radar::{self, Blip, Plan},
     scene::Scene,
     session::Session,
@@ -32,6 +33,8 @@ pub struct Notes {
     pub crowd: Crowd,
     /// What is wrong with how it is laid out.
     pub layout: Vec<Value>,
+    /// The paths and regions of a map that has any.
+    pub outlines: Vec<Outline>,
 }
 
 impl Notes {
@@ -55,6 +58,7 @@ impl Notes {
             // The world is not edited here, so its picture from above stays.
             plan: before.map_or_else(|| Arc::new(Plan::of(p, scene)), |b| b.plan.clone()),
             layout: arrange::check(scene),
+            outlines: p.guest.as_ref().map_or(Vec::new(), |g| g.outlines()),
             crowd: Crowd::of(p, &tables, scene, before.map(|b| &b.crowd)),
             actions,
             tables,

@@ -324,8 +324,8 @@ fn pick_folder(title: &'static str, cx: &mut App) -> impl Future<Output = Option
 
 fn package_types() -> [FileType; 1] {
     [FileType {
-        name: "SOCOM map".into(),
-        extensions: vec!["zdb".into(), "cdb".into(), "zar".into()],
+        name: "Maps".into(),
+        extensions: ["zdb", "cdb", "zar", "ssg", "lvl"].map(Into::into).to_vec(),
     }]
 }
 
@@ -401,7 +401,10 @@ pub fn activate(cx: &mut App) {
                     return show_assets(Path::new(path.as_ref()), window, cx);
                 }
                 let types = [
-                    FileType::new("Discs and packages", &["iso", "zdb", "cdb", "zar", "zed"]),
+                    FileType::new(
+                        "Discs and packages",
+                        &["iso", "zdb", "cdb", "zar", "zed", "ssg", "lvl"],
+                    ),
                     FileType::new("Every file", &["*"]),
                 ];
                 let picked = dialogs::open_file(window, cx, "Open Disc or Asset File", &types);

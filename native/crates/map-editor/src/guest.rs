@@ -15,7 +15,7 @@ use crate::{
         Made,
         socom2::{Options, Templates},
     },
-    matrix::{Matrix, inverse},
+    matrix::{Matrix, Vec3, inverse},
     zipper::{
         character::Skeleton,
         edits::Changed,
@@ -55,8 +55,22 @@ pub struct Written {
     pub data: Vec<u8>,
 }
 
+/// A path or a region of a map, to look at.
+pub struct Outline {
+    pub name: String,
+    /// What it is for, and of what.
+    pub about: String,
+    pub is_region: bool,
+    pub color: [u8; 3],
+    pub lines: Vec<Vec<Vec3>>,
+}
+
 pub trait Guest: Send + Sync {
     fn game(&self) -> &'static str;
+    /// What the names of its models start with in other games.
+    fn short(&self) -> &'static str {
+        "ca"
+    }
 
     /// The file it is all in, when that is not the path it was opened by.
     fn source(&self) -> Option<&Path> {
@@ -75,6 +89,10 @@ pub trait Guest: Send + Sync {
         0
     }
 
+    /// Whether textures of one name differ by the namespace of the model.
+    fn by_namespace(&self) -> bool {
+        false
+    }
     fn textures(&self) -> Vec<Listed>;
     fn texture(&self, name: &str, prefer: Option<&str>) -> Res<Texture>;
     fn has_texture(&self, name: &str) -> bool {
@@ -90,6 +108,10 @@ pub trait Guest: Send + Sync {
     /// What the map places; none for a package without a map.
     fn instances(&self) -> Res<Vec<Instance>>;
     fn points(&self) -> Vec<Point>;
+    /// The paths and regions the map has.
+    fn outlines(&self) -> Vec<Outline> {
+        Vec::new()
+    }
     /// What the map's tables say, as `mission::tables` has it.
     fn tables(&self) -> Value {
         json!({ "hasReader": false })

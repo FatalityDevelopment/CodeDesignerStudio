@@ -687,7 +687,7 @@ fn solid(p: &Package) -> Vec<Mesh> {
 }
 
 /// `f` of each, on every processor; the answers in order.
-fn in_parallel<T: Sync, R: Send>(list: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn in_parallel<T: Sync, R: Send>(list: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = Mutex::new(list.iter().enumerate());
     let done = Mutex::new(Vec::new());
     std::thread::scope(|s| {
