@@ -4,6 +4,7 @@
 
 pub mod editors;
 pub mod notifications;
+pub mod page;
 pub mod parts;
 pub mod quick_input;
 pub mod title_bar;

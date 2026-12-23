@@ -19,13 +19,17 @@ use gpui_kit::{
 
 use super::{
     cdp::{self, pb},
+    no_emulator,
     saved_addresses::{self, Saved},
     target,
 };
 use crate::{
-    base::icons::{self, Glyph, icon},
+    base::icons::{self, icon},
     theme,
-    workbench::quick_input,
+    workbench::{
+        page::{muted, tool},
+        quick_input,
+    },
 };
 
 pub const SCANNER: &str = "console.scanner";
@@ -946,47 +950,6 @@ impl Focusable for Scanner {
     }
 }
 
-fn tool(
-    id: impl Into<SharedString>,
-    glyph: Glyph,
-    label: Option<String>,
-    enabled: bool,
-    active: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(gpui_kit::ElementId::Name(id.into()))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .h(px(24.))
-        .px(px(7.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if active {
-            theme::focus_border()
-        } else {
-            theme::input_border()
-        })
-        .bg(if active {
-            theme::button_bg()
-        } else {
-            theme::input_bg()
-        })
-        .when(active, |d| d.text_color(theme::button_fg()))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::dropdown_border()))
-        })
-        .child(icon(glyph, px(14.)).when(active, |i| i.text_color(theme::button_fg())))
-        .children(label)
-}
-
-fn muted(text: impl Into<SharedString>) -> gpui_kit::Div {
-    div()
-        .text_color(theme::description_foreground())
-        .child(text.into())
-}
-
 impl Render for Scanner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = target::is_connected(cx);
@@ -998,9 +961,9 @@ impl Render for Scanner {
             .bg(theme::editor_bg());
         if !connected {
             return page
-                .child(div().p(px(16.)).child(muted(
-                    "No emulator is connected. Start one from Run and Debug to scan its memory.",
-                )))
+                .child(no_emulator::page(
+                    "The Cheat Scanner finds a value in the game's memory. Start an emulator to scan it.",
+                ))
                 .into_any_element();
         }
         if !target::has_capability(cx, "search") {

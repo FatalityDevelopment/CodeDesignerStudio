@@ -51,6 +51,7 @@ mod memory_dump;
 mod memory_edits;
 mod mod_menu;
 mod mod_menu_builder;
+mod no_emulator;
 mod run_info;
 mod saved_addresses;
 mod scanner;
