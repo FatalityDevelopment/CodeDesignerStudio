@@ -307,6 +307,57 @@ impl Zed {
     }
 }
 
+/// Whether the bytes, of which the first are enough, start as one of these files does.
+pub fn is_zed(d: &[u8]) -> bool {
+    let z = |at| u32(d, at).unwrap_or(0);
+    d.len() >= HEADER
+        && z(0x0C) == 0x1000_0000
+        && (1..=4_000_000).contains(&z(4))
+        && matches!(z(0x10), 1..=0x10000)
+}
+
+/// A record in the table of a file that is not read whole.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub name: String,
+    /// Where its data is in the file.
+    pub at: u64,
+    pub size: u64,
+}
+
+/// The records of a file with `len` bytes, of which `read` answers parts: where one starts and how long it is.
+pub fn records(len: u64, read: impl Fn(u64, usize) -> Res<Vec<u8>>) -> Res<Vec<Record>> {
+    let head = read(0, HEADER)?;
+    if !is_zed(&head) {
+        return Err("This is not a ZED or ZAR file.".into());
+    }
+    let z = |at| u32(&head, at).map(|v| v as usize);
+    let (count, strings) = (z(4)? - 1, z(8)?);
+    let table = strings + 0x10 + count * RECORD;
+    if (HEADER + table) as u64 > len {
+        return Err("Its records are cut off.".into());
+    }
+    let d = read(HEADER as u64, table)?;
+    let end = HEADER + table;
+    let body = match z(0x54)? as u64 {
+        0 => align(end, z(0x10)?.max(ALIGNMENT)) as u64,
+        size => len.checked_sub(size).ok_or("Its body is too large.")?,
+    };
+    let (names, all) = d.split_at_checked(strings).ok_or("It is cut off.")?;
+    let all = slice(all, 0x10, count * RECORD)?.as_chunks::<RECORD>().0;
+    all.iter()
+        .map(|r| {
+            let name = u32(r, 0)?.wrapping_sub(u32(&head, 0x0C)?) as usize;
+            let name = names.get(name..).map(latin1);
+            Ok(Record {
+                name: name.ok_or("A record's name is outside the string table.")?,
+                at: body + u64::from(u32(r, 4)?),
+                size: u64::from(u32(r, 8)?),
+            })
+        })
+        .collect()
+}
+
 /// Changes one record's data in a file and leaves every other byte as it was. Data that needs more room moves what
 /// comes after it by whole alignment units.
 pub fn splice(file: &[u8], index: usize, data: &[u8]) -> Res<Vec<u8>> {

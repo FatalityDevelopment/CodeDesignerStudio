@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::{
     Res,
     matrix::{IDENTITY, Matrix, compose, inverse, multiply, position_of, yaw_of},
-    models, people,
+    models, people, records,
     zipper::{
         collision::{self, Face, Profile},
         edits::{self, Changed},
@@ -365,6 +365,9 @@ pub fn make(p: &Package, op: &Value) -> Res<(String, Changed, Value)> {
         Ok(vec![(file.name.clone(), f(&file.data)?)])
     };
     people::guard(p, op)?;
+    if let Some(made) = records::make(p, op) {
+        return made;
+    }
     match text(op, "op")? {
         "moveClutter" => {
             let i = index(op, "clutterIndex")?;
