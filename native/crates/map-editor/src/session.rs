@@ -95,6 +95,12 @@ impl Session {
         self.redo.last().map(|s| s.label.as_str())
     }
 
+    /// Every edit in order, those taken back after the others, and how many are made.
+    pub fn steps(&self) -> (Vec<&str>, usize) {
+        let all = self.undo.iter().chain(self.redo.iter().rev());
+        (all.map(|s| s.label.as_str()).collect(), self.undo.len())
+    }
+
     fn swap(package: &mut Package, step: &Step) -> Res<Step> {
         let files = step
             .files

@@ -2,15 +2,16 @@
 //! edit keeps the models and textures it has.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
 use crate::{
     Res,
-    matrix::{Matrix, Vec3, compose},
+    matrix::{Matrix, Vec3, apply, compose, scale_of},
     zipper::{
-        geo::{Instance, Kind, is_sky, is_sky_part},
+        collision,
+        geo::{self, Instance, Kind, is_sky, is_sky_part},
         model::Chunk,
         package::{Model, Package},
         points::{self, Point},
@@ -25,15 +26,18 @@ pub enum Layer {
     Clutter,
     Sky,
     Points,
+    /// What the game treats as solid.
+    Collision,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 5] = [
+    pub const ALL: [Layer; 6] = [
         Layer::World,
         Layer::Props,
         Layer::Clutter,
         Layer::Sky,
         Layer::Points,
+        Layer::Collision,
     ];
 
     pub fn name(self) -> &'static str {
@@ -43,6 +47,7 @@ impl Layer {
             Layer::Clutter => "Clutter",
             Layer::Sky => "Sky",
             Layer::Points => "Points",
+            Layer::Collision => "Collision",
         }
     }
 
@@ -161,12 +166,14 @@ pub struct Mesh {
 }
 
 /// What a thing in the scene is.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Target {
     /// By its place in [`Scene::instances`].
     Instance(usize),
     /// By its place in [`Scene::points`].
     Point(usize),
+    /// What is solid: nothing to pick.
+    Solid,
 }
 
 pub struct Item {
@@ -252,6 +259,14 @@ impl Scene {
                 target: Target::Point(n),
             });
         }
+        for mesh in solid(p) {
+            items.push(Item {
+                mesh: Arc::new(mesh),
+                matrix: compose([0.; 3], 0., 1.),
+                layer: Layer::Collision,
+                target: Target::Solid,
+            });
+        }
         Ok(Self {
             items,
             instances,
@@ -263,9 +278,166 @@ impl Scene {
         })
     }
 
+    /// What a model draws, whether the map places it or not.
+    pub fn mesh(&self, p: &Package, m: &Model) -> Option<Arc<Mesh>> {
+        if let Some(known) = self.meshes.get(&(m.archive.clone(), m.index)) {
+            return known.clone();
+        }
+        let chunks = p.mesh(m).ok()?;
+        Some(Arc::new(mesh_of(p, m, chunks, &self.pictures)))
+    }
+
+    /// A model by itself.
+    pub fn of_model(p: &Package, m: &Model) -> Res<Self> {
+        let pictures = Arc::<Pictures>::default();
+        let mesh = Arc::new(mesh_of(p, m, p.mesh(m)?, &pictures));
+        let (min, max) = (mesh.min, mesh.max);
+        Ok(Self {
+            items: vec![Item {
+                mesh,
+                matrix: compose([0.; 3], 0., 1.),
+                layer: Layer::Props,
+                target: Target::Instance(0),
+            }],
+            instances: Vec::new(),
+            points: Vec::new(),
+            min,
+            max,
+            meshes: HashMap::new(),
+            pictures,
+        })
+    }
+
     pub fn item(&self, target: &Target) -> Option<usize> {
         self.items.iter().position(|i| i.target == *target)
     }
+}
+
+/// Where something is met going down.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ground {
+    pub y: f32,
+    /// Up, 1 long.
+    pub normal: Vec3,
+    pub item: usize,
+}
+
+impl Scene {
+    /// The first surface of the world and the props under a place, without the items in `skip`.
+    pub fn ground(&self, at: Vec3, skip: &HashSet<usize>) -> Option<Ground> {
+        let mut best: Option<Ground> = None;
+        for (n_item, item) in self.items.iter().enumerate() {
+            if !matches!(item.layer, Layer::World | Layer::Props) || skip.contains(&n_item) {
+                continue;
+            }
+            for part in item.mesh.parts.iter().filter(|p| !p.sky) {
+                let c = apply(&item.matrix, part.center);
+                let r = part.radius * largest_scale(&item.matrix);
+                if (c[0] - at[0]).hypot(c[2] - at[2]) > r || c[1] - r > at[1] {
+                    continue;
+                }
+                let place = |i: u16| apply(&item.matrix, part.vertices[i as usize].position);
+                for t in &part.triangles {
+                    let [a, b, c] = t.corners.map(place);
+                    let Some(y) = height_on([a, b, c], at[0], at[2]) else {
+                        continue;
+                    };
+                    if y > at[1] || best.is_some_and(|b| b.y >= y) {
+                        continue;
+                    }
+                    let n = cross(sub(b, a), sub(c, a));
+                    let long = length(n).copysign(n[1]);
+                    best = Some(Ground {
+                        y,
+                        normal: n.map(|v| v / long),
+                        item: n_item,
+                    });
+                }
+            }
+        }
+        best
+    }
+}
+
+/// How high a triangle is over a place; none beside it, or when it stands upright.
+fn height_on([a, b, c]: [Vec3; 3], x: f32, z: f32) -> Option<f32> {
+    let side = |p: Vec3, q: Vec3| (q[0] - p[0]) * (z - p[2]) - (q[2] - p[2]) * (x - p[0]);
+    let (u, v, w) = (side(b, c), side(c, a), side(a, b));
+    let area = u + v + w;
+    let inside = (u >= 0. && v >= 0. && w >= 0.) || (u <= 0. && v <= 0. && w <= 0.);
+    (inside && area.abs() > 1e-6).then(|| (u * a[1] + v * b[1] + w * c[1]) / area)
+}
+
+pub fn largest_scale(m: &Matrix) -> f32 {
+    [0, 4, 8]
+        .map(|k| length([m[k], m[k + 1], m[k + 2]]))
+        .into_iter()
+        .fold(scale_of(m), f32::max)
+}
+
+/// What the game treats as solid, a little off the surfaces it is on: floors green, walls orange.
+fn solid(p: &Package) -> Vec<Mesh> {
+    let Some(z) = p.map_file().ok().and_then(|f| f.zed().ok()) else {
+        return Vec::new();
+    };
+    let faces = collision::world_faces(&geo::Scene::new(z));
+    let empty = || Part {
+        vertices: Vec::new(),
+        triangles: Vec::new(),
+        picture: None,
+        blend: true,
+        alpha_test: 0.,
+        sky: false,
+        center: [0.; 3],
+        radius: 0.,
+    };
+    // Shared out by place, so that what is not in sight is passed over.
+    let mut parts: HashMap<[i32; 2], Vec<Part>> = HashMap::new();
+    for (_, f) in faces {
+        let Some(first) = f.points.first() else {
+            continue;
+        };
+        let n = f.normal();
+        let n = n.map(|v| v / length(n).max(1e-12));
+        let [r, g, b] = if f.is_up() {
+            [0.2, 0.8, 0.35]
+        } else {
+            [1., 0.55, 0.15]
+        };
+        let list = parts
+            .entry([first[0], first[2]].map(|v| (v / 256.).floor() as i32))
+            .or_default();
+        if list
+            .last()
+            .is_none_or(|p| p.vertices.len() + f.points.len() > 60_000)
+        {
+            list.push(empty());
+        }
+        let Some(part) = list.last_mut() else {
+            continue;
+        };
+        let at = part.vertices.len() as u16;
+        part.vertices.extend(f.points.iter().map(|p| Vertex {
+            position: std::array::from_fn(|k| p[k] + n[k] * 0.08),
+            uv: [0.; 2],
+            color: [r, g, b, 0.45],
+        }));
+        for i in 1..f.points.len().saturating_sub(1) as u16 {
+            part.triangles.push(Triangle {
+                corners: [at, at + i, at + i + 1],
+                front_only: false,
+            });
+        }
+    }
+    let mut meshes = Vec::new();
+    for mut part in parts.into_values().flatten() {
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        grow(&mut min, &mut max, &part.vertices);
+        part.center = std::array::from_fn(|k| (min[k] + max[k]) / 2.);
+        part.radius = length(sub(max, part.center));
+        meshes.push(mesh_from(vec![part]));
+    }
+    meshes
 }
 
 /// `f` of each, on every processor; the answers in order.
@@ -539,7 +711,9 @@ mod tests {
         use Layer::*;
         assert_eq!(
             layers,
-            [World, Props, Props, Clutter, Clutter, Points, Points]
+            [
+                World, Props, Props, Clutter, Clutter, Points, Points, Collision
+            ]
         );
         assert_eq!((a.min[0], a.max[0]), (-100., 100.));
         assert!(a.items[0].mesh.parts[0].picture.is_some());

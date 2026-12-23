@@ -20,15 +20,18 @@ use gpui_kit::{
 };
 use map_editor::{
     gizmo::Tool,
-    matrix::{compose, position_of, scale_of, yaw_of},
+    render::{Light, Shading},
     scene::{Layer, Scene, Target},
     zipper::geo::At,
 };
 use serde_json::{Value, json};
 
 use super::{
+    fields::Fields,
     maps::{self, Map},
-    viewport::{CHANNEL, Pick, Viewport, move_op},
+    minimap::Minimap,
+    things::{Pick, Pivot, Placing, Snap},
+    viewport::{CHANNEL, Go, Mode, Viewport},
 };
 use crate::{
     base::{
@@ -70,30 +73,20 @@ enum Goes {
     Place(String),
 }
 
-/// The numbers and names on the right.
+/// The panels on the right.
 #[derive(Clone, Copy, PartialEq)]
-enum Field {
-    At(usize),
-    Yaw,
-    Scale,
-    Name,
-    Team,
+pub enum Beside {
+    Item,
+    Place,
+    Actions,
+    Mission,
+    History,
 }
-
-const FIELDS: [(Field, &str); 7] = [
-    (Field::At(0), "X"),
-    (Field::At(1), "Y"),
-    (Field::At(2), "Z"),
-    (Field::Yaw, "Yaw"),
-    (Field::Scale, "Scale"),
-    (Field::Name, "Name"),
-    (Field::Team, "Team"),
-];
 
 pub struct MapPage {
     path: PathBuf,
     focus: FocusHandle,
-    open: Option<(Entity<Map>, Entity<Viewport>)>,
+    pub open: Option<(Entity<Map>, Entity<Viewport>)>,
     problem: Option<String>,
     tab: Tab,
     query: Entity<InputState>,
@@ -101,9 +94,17 @@ pub struct MapPage {
     /// What the rows were made of.
     rows_of: Option<(u64, Tab, String)>,
     list: UniformListScrollHandle,
-    fields: Vec<Entity<InputState>>,
-    /// What the fields were filled with: the selected thing, at a revision.
-    filled: Option<(Pick, u64)>,
+    pub fields: Fields,
+    pub beside: Beside,
+    /// The prefabs there are, once they were listed.
+    pub prefabs: Option<Value>,
+    /// The row of the action that is open, and what was selected when it was last looked for.
+    pub action: Option<usize>,
+    pub acted: Option<Pick>,
+    /// What is open of the mission.
+    pub unfolded: Option<String>,
+    minimap: Entity<Minimap>,
+    mode: Mode,
     list_width: f32,
     sizing: Option<(f32, f32)>,
     watching: Vec<Subscription>,
@@ -112,22 +113,11 @@ pub struct MapPage {
 impl MapPage {
     pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-        let mut watching = vec![cx.subscribe(&query, |_, _, e, cx| {
+        let watching = vec![cx.subscribe(&query, |_, _, e, cx| {
             if matches!(e, InputEvent::Change) {
                 cx.notify();
             }
         })];
-        let fields: Vec<_> = FIELDS
-            .iter()
-            .map(|_| cx.new(|cx| InputState::new(window, cx)))
-            .collect();
-        for (state, (field, _)) in fields.iter().zip(FIELDS) {
-            watching.push(cx.subscribe(state, move |this: &mut Self, _, e, cx| {
-                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.enter(field, cx);
-                }
-            }));
-        }
         cx.on_release(|this, cx| {
             if let Some((map, _)) = this.open.take() {
                 map.update(cx, |m, _| m.pages -= 1);
@@ -155,8 +145,14 @@ impl MapPage {
             rows: Vec::new(),
             rows_of: None,
             list: UniformListScrollHandle::new(),
-            fields,
-            filled: None,
+            fields: Fields::default(),
+            beside: Beside::Item,
+            prefabs: None,
+            action: None,
+            acted: None,
+            unfolded: None,
+            minimap: cx.new(|_| Minimap::default()),
+            mode: Mode::Select,
             list_width: storage::get_f32(LIST_KEY, LIST_WIDTH),
             sizing: None,
             watching,
@@ -169,8 +165,30 @@ impl MapPage {
                 map.update(cx, |m, _| m.pages += 1);
                 let view = cx.new(|cx| Viewport::new(map.clone(), cx));
                 self.watching.push(cx.observe(&map, |_, _, cx| cx.notify()));
-                self.watching
-                    .push(cx.observe(&view, |_, _, cx| cx.notify()));
+                self.watching.push(cx.observe(&view, |this, view, cx| {
+                    let drawn = view.read(cx).mode.clone();
+                    // What is about to be placed is set beside.
+                    if drawn != this.mode {
+                        if matches!(drawn, Mode::Place(_) | Mode::Brush(_)) {
+                            this.beside = Beside::Place;
+                        } else if this.beside == Beside::Place {
+                            this.beside = Beside::Item;
+                        }
+                        this.mode = drawn;
+                    }
+                    cx.notify();
+                }));
+                self.watching.push(cx.subscribe(&view, |this, _, go, cx| {
+                    match go {
+                        Go::Action(row) => {
+                            this.action = Some(*row);
+                            this.beside = Beside::Actions;
+                        }
+                        Go::Mission => this.beside = Beside::Mission,
+                    }
+                    cx.notify();
+                }));
+                self.minimap.update(cx, |m, cx| m.watch(&map, &view, cx));
                 self.open = Some((map, view));
             }
             Err(e) => self.problem = Some(e),
@@ -207,6 +225,45 @@ impl MapPage {
             Err(e) => notifications::error(cx, e, CHANNEL),
         }
         cx.notify();
+    }
+
+    /// The keys that are the page's; the 3D view has its own.
+    fn key_down(
+        &mut self,
+        e: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (m, Some((_, view))) = (&e.keystroke.modifiers, self.open.clone()) else {
+            return;
+        };
+        if m.modified() || !view.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "n" => self.minimap.update(cx, |m, cx| m.toggle(cx)),
+            // The model of the panel, or of what is selected.
+            key @ ("p" | "b") => {
+                let v = view.read(cx);
+                let model = match (&v.mode, v.selected.last()) {
+                    (Mode::Place(Placing::Model(m)) | Mode::Brush(m), _) => Some(m.clone()),
+                    (_, Some(Pick::Placed { model, .. })) => Some(model.clone()),
+                    _ => None,
+                };
+                let Some(model) = model else {
+                    self.tab = Tab::Models;
+                    self.beside = Beside::Place;
+                    return cx.notify();
+                };
+                let to = match key {
+                    "p" => Mode::Place(Placing::Model(model)),
+                    _ => Mode::Brush(model),
+                };
+                view.update(cx, |v, cx| v.set_mode(to, cx));
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     fn save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -282,191 +339,6 @@ impl MapPage {
         }
     }
 
-    // ── What is selected ─────────────────────────────────────────────────────
-
-    /// The value a field shows for what is selected; none where it has no such thing.
-    fn value(scene: &Scene, target: Target, field: Field) -> Option<String> {
-        let m = scene.items[scene.item(&target)?].matrix;
-        let number = |v: f32| {
-            let text = format!("{v:.3}");
-            let text = text.trim_end_matches('0').trim_end_matches('.');
-            if text == "-0" { "0" } else { text }.to_owned()
-        };
-        match (field, target) {
-            // A point's height is the floor's.
-            (Field::At(1) | Field::Yaw | Field::Scale, Target::Point(_)) => None,
-            (Field::Name | Field::Team, Target::Instance(_)) => None,
-            (Field::At(k), Target::Point(i)) => {
-                let p = &scene.points[i];
-                Some(number(if k == 0 { p.x } else { p.z }))
-            }
-            (Field::At(k), _) => Some(number(position_of(&m)[k])),
-            (Field::Yaw, _) => Some(number(yaw_of(&m))),
-            (Field::Scale, _) => Some(number(scale_of(&m))),
-            (Field::Name, Target::Point(i)) => Some(scene.points[i].name.clone()),
-            (Field::Team, Target::Point(i)) => Some(scene.points[i].team.to_string()),
-        }
-    }
-
-    /// Makes the edit a field was given.
-    fn enter(&mut self, field: Field, cx: &mut Context<Self>) {
-        let Some((map, view)) = self.open.clone() else {
-            return;
-        };
-        let i = FIELDS.iter().position(|(f, _)| *f == field).unwrap_or(0);
-        let text = self.fields[i].read(cx).value().trim().to_owned();
-        // The fields show another thing, or as it was before an edit: not what was typed for this one.
-        let (Some(pick), Some(scene)) =
-            (view.read(cx).selected.clone(), map.read(cx).scene.clone())
-        else {
-            return;
-        };
-        if self.filled != Some((pick.clone(), map.read(cx).session.revision)) {
-            return;
-        }
-        let Some(target) = pick.target(&scene) else {
-            return;
-        };
-        let before = Self::value(&scene, target, field);
-        if before.is_none() || before.as_deref() == Some(&text) {
-            return;
-        }
-        // Whatever comes of it, the fields show what is so then.
-        self.filled = None;
-        cx.notify();
-        let mut next = pick.clone();
-        let op = match (&pick, field) {
-            (Pick::Point(name), Field::Name) => {
-                next = Pick::Point(text.clone());
-                json!({ "op": "setPoint", "name": name, "newName": text })
-            }
-            (Pick::Point(name), Field::Team) => match text.parse::<u8>() {
-                Ok(team) => json!({ "op": "setPoint", "name": name, "team": team }),
-                Err(_) => return notifications::error(cx, "A team is a number.", CHANNEL),
-            },
-            _ => {
-                let Ok(v) = text.parse::<f32>() else {
-                    let text = format!("\"{text}\" is not a number.");
-                    return notifications::error(cx, text, CHANNEL);
-                };
-                let Some(item) = scene.item(&target) else {
-                    return;
-                };
-                let mut m = scene.items[item].matrix;
-                match field {
-                    Field::At(k) => m[12 + k] = v,
-                    Field::Yaw => {
-                        let at = position_of(&m);
-                        let turn = compose([0.; 3], v - yaw_of(&m), 1.);
-                        m = map_editor::matrix::multiply(&turn, &m);
-                        m[12..15].copy_from_slice(&at);
-                    }
-                    _ if v > 0. => {
-                        let by = v / scale_of(&m).max(1e-6);
-                        for axis in [0, 4, 8] {
-                            for n in &mut m[axis..axis + 3] {
-                                *n *= by;
-                            }
-                        }
-                    }
-                    _ => return notifications::error(cx, "A scale is more than 0.", CHANNEL),
-                }
-                move_op(&pick, &m, !matches!(field, Field::At(_)))
-            }
-        };
-        view.update(cx, |v, cx| {
-            if v.edit(&op, cx).is_some() && next != pick {
-                v.select(Some(next), cx);
-            }
-        });
-    }
-
-    /// Fills the fields for another selection, or after an edit, but not while one is being typed in.
-    fn fill(
-        &mut self,
-        scene: &Scene,
-        now: (Pick, u64),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.filled.as_ref() == Some(&now) {
-            return;
-        }
-        let Some(target) = now.0.target(scene) else {
-            return;
-        };
-        for (state, (field, _)) in self.fields.iter().zip(FIELDS) {
-            let value = Self::value(scene, target, field).unwrap_or_default();
-            if state.read(cx).value() != value {
-                state.update(cx, |s, cx| s.set_value(value, window, cx));
-            }
-        }
-        self.filled = Some(now);
-    }
-
-    fn inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (map, view) = self.open.clone()?;
-        let pick = view.read(cx).selected.clone()?;
-        let m = map.read(cx);
-        let (scene, revision, current) = (m.scene.clone()?, m.session.revision, m.is_current());
-        let target = pick.target(&scene)?;
-        if current {
-            self.fill(&scene, (pick, revision), window, cx);
-        }
-        let (title, about) = match target {
-            Target::Instance(i) => {
-                let i = &scene.instances[i];
-                let kind = match i.at {
-                    At::Geo(n) => format!("Prop, record {n}"),
-                    At::Clutter(n) => format!("Clutter {n}"),
-                };
-                let mut about = vec![kind, format!("Model: {}", i.model)];
-                if !i.resolved {
-                    about.push("The package does not have this model.".into());
-                }
-                if !i.path.is_empty() {
-                    about.push(i.path.clone());
-                }
-                (i.name.clone(), about)
-            }
-            Target::Point(i) => {
-                let p = &scene.points[i];
-                let cell = format!("Cell {}, {}", p.cell[0], p.cell[1]);
-                (p.name.clone(), vec![p.kind.name().to_owned(), cell])
-            }
-        };
-        let fields = self
-            .fields
-            .iter()
-            .zip(FIELDS)
-            .filter(|(_, (field, _))| Self::value(&scene, target, *field).is_some())
-            .map(|(state, (_, label))| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().w(px(42.)).flex_none().child(page::muted(label)))
-                    .child(div().flex_1().child(Input::new(state).small()))
-            });
-        Some(
-            div()
-                .id("map-inspector")
-                .w(px(220.))
-                .flex_none()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .p(px(12.))
-                .border_l_1()
-                .border_color(theme::widget_border())
-                .child(page::section_title(title))
-                .children(about.into_iter().map(page::muted))
-                .children(fields)
-                .into_any_element(),
-        )
-    }
-
     // ── The list ─────────────────────────────────────────────────────────────
 
     fn make_rows(&self, m: &Map, words: &str) -> Vec<Row> {
@@ -492,16 +364,16 @@ impl MapPage {
                         } else {
                             i.model.clone().into()
                         },
-                        goes: Goes::To(Pick::of(scene, Target::Instance(n))),
+                        goes: Pick::of(scene, Target::Instance(n)).map_or(Goes::Nowhere, Goes::To),
                     });
                 }
-                for (n, p) in scene.points.iter().enumerate() {
+                for p in &scene.points {
                     rows.push(Row {
                         icon: icons::TARGET,
                         color: None,
                         text: p.name.clone().into(),
                         detail: p.kind.name().into(),
-                        goes: Goes::To(Pick::of(scene, Target::Point(n))),
+                        goes: Goes::To(Pick::Point(p.name.clone())),
                     });
                 }
             }
@@ -525,7 +397,9 @@ impl MapPage {
             }
             (Tab::Problems, scene) => {
                 let found = m.session.validate(None);
-                for p in found["problems"].as_array().into_iter().flatten() {
+                let layout = m.notes.iter().flat_map(|n| &n.layout);
+                let found = found["problems"].as_array().into_iter().flatten();
+                for p in found.chain(layout) {
                     rows.push(problem_row(p, scene.as_deref()));
                 }
             }
@@ -549,12 +423,12 @@ impl MapPage {
                 self.rows_of = Some(of);
             }
         }
-        let on = {
+        let on: Vec<Goes> = {
             let v = view.read(cx);
-            v.placing
-                .clone()
-                .map(Goes::Place)
-                .or(v.selected.clone().map(Goes::To))
+            match &v.mode {
+                Mode::Place(Placing::Model(m)) | Mode::Brush(m) => vec![Goes::Place(m.clone())],
+                _ => v.selected.iter().cloned().map(Goes::To).collect(),
+            }
         };
         let tab = |this: &Self, tab: Tab, label: &'static str| {
             let on = this.tab == tab;
@@ -599,7 +473,7 @@ impl MapPage {
             range
                 .map(|i| {
                     let row = rows[i].clone();
-                    let selected = row.goes != Goes::Nowhere && on.as_ref() == Some(&row.goes);
+                    let selected = row.goes != Goes::Nowhere && on.contains(&row.goes);
                     let (weak, goes) = (weak.clone(), row.goes);
                     let whole = row.text.clone();
                     div()
@@ -620,9 +494,15 @@ impl MapPage {
                         .child(div().flex_1().min_w_0().truncate().child(row.text))
                         .child(page::muted(row.detail).flex_none().text_size(px(11.)))
                         .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
-                        .on_click(move |e, _, cx| {
+                        .on_click(move |e, window, cx| {
                             let twice = e.click_count() == 2;
-                            let _ = weak.update(cx, |this, cx| this.go(goes.clone(), twice, cx));
+                            let m = e.modifiers();
+                            let more = m.shift || m.control;
+                            let _ = weak.update(cx, |this, cx| {
+                                this.go(goes.clone(), twice, more, cx);
+                                // The keys work on what was picked.
+                                this.focus_handle(cx).focus(window, cx);
+                            });
                         })
                 })
                 .collect()
@@ -650,19 +530,28 @@ impl MapPage {
     }
 
     /// A row was clicked: selects its thing (twice: goes to it), or picks its model up.
-    fn go(&mut self, goes: Goes, twice: bool, cx: &mut Context<Self>) {
+    fn go(&mut self, goes: Goes, twice: bool, more: bool, cx: &mut Context<Self>) {
         self.with_view(cx, |v, cx| match goes {
             Goes::Nowhere => {}
             Goes::To(pick) => {
-                v.placing = None;
-                v.select(Some(pick), cx);
+                v.set_mode(Mode::Select, cx);
+                match more {
+                    true => v.toggle(pick, cx),
+                    false => v.select(vec![pick], cx),
+                }
                 if twice {
                     v.frame_selected(cx);
                 }
             }
             Goes::Place(model) => {
-                v.placing = (twice || v.placing.as_ref() != Some(&model)).then_some(model);
-                v.select(None, cx);
+                let on = Mode::Place(Placing::Model(model));
+                let to = if v.mode == on && !twice {
+                    Mode::Select
+                } else {
+                    on
+                };
+                v.set_mode(to, cx);
+                v.select(Vec::new(), cx);
             }
         });
     }
@@ -683,7 +572,7 @@ impl MapPage {
         };
         let mut bar = page::toolbar();
         for (tool, glyph, name, key) in tools {
-            let on = v.tool == tool && v.placing.is_none();
+            let on = v.tool == tool && v.mode == Mode::Select;
             let button = page::tool(
                 format!("map-tool-{name}"),
                 glyph,
@@ -697,9 +586,24 @@ impl MapPage {
                 )),
             );
         }
+        let measuring = matches!(v.mode, Mode::Measure(_));
+        let measure = page::tool("map-measure", icons::ARROW_SWAP, None, true, measuring);
+        bar = bar.child(
+            tip(measure, "Measure between two places (M)".into()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let to = if measuring {
+                        Mode::Select
+                    } else {
+                        Mode::Measure(Vec::new())
+                    };
+                    this.with_view(cx, |v, cx| v.set_mode(to, cx))
+                },
+            )),
+        );
+        bar = bar.child(self.snaps(view, cx));
         let undo = m.session.undo_label().map(str::to_owned);
         let redo = m.session.redo_label().map(str::to_owned);
-        let any = v.selected.is_some();
+        let any = !v.selected.is_empty();
         let button = |id: &'static str, glyph, enabled, text: String| {
             tip(page::tool(id, glyph, None, enabled, false), text)
         };
@@ -758,19 +662,6 @@ impl MapPage {
                 ),
             )
             .child(page::separator());
-        let layers = view.clone();
-        bar = bar.child(page::picker("map-layers", "Show").dropdown_menu(
-            move |mut menu, _, cx| {
-                for layer in Layer::ALL {
-                    let shown = !layers.read(cx).hidden.contains(&layer);
-                    let view = layers.clone();
-                    menu = menu.item(PopupMenuItem::new(layer.name()).checked(shown).on_click(
-                        move |_, _, cx| view.update(cx, |v, cx| v.toggle_layer(layer, cx)),
-                    ));
-                }
-                menu
-            },
-        ));
         let dirty = !m.dirty.is_empty();
         let save = page::tool("map-save", icons::SAVE, Some("Save".into()), dirty, false);
         let text = if dirty {
@@ -780,6 +671,7 @@ impl MapPage {
         };
         let weak = cx.entity().downgrade();
         bar = bar
+            .child(self.shows(view, cx))
             .child(tip(save, text).when(dirty, |d| {
                 d.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
             }))
@@ -800,6 +692,242 @@ impl MapPage {
     }
 }
 
+impl MapPage {
+    /// What a drag keeps to and turns about.
+    fn snaps(&self, view: &Entity<Viewport>, cx: &App) -> impl IntoElement + use<> {
+        let view = view.clone();
+        let on = match view.read(cx).snap {
+            Snap::Off => "Free",
+            Snap::Grid => "Grid",
+            Snap::Surface => "Surface",
+            Snap::Corner => "Corners",
+        };
+        page::picker("map-snap", format!("Snap: {on}")).dropdown_menu(move |mut menu, _, cx| {
+            let v = view.read(cx);
+            let (snap, grid, angle, pivot, local) = (v.snap, v.grid, v.angle, v.pivoting, v.local);
+            let item = |name: String, on: bool, f: Box<dyn Fn(&mut Viewport)>| {
+                let view = view.clone();
+                PopupMenuItem::new(name)
+                    .checked(on)
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |v, cx| {
+                            f(v);
+                            v.redraw(cx);
+                        })
+                    })
+            };
+            for (to, name) in [
+                (Snap::Off, "Free"),
+                (Snap::Grid, "To the Grid"),
+                (Snap::Surface, "To the Surface Under It"),
+                (Snap::Corner, "To the Nearest Corner"),
+            ] {
+                menu = menu.item(item(
+                    name.into(),
+                    snap == to,
+                    Box::new(move |v| v.snap = to),
+                ));
+            }
+            menu = menu.separator();
+            for by in [1., 2., 4., 8., 16., 32.] {
+                let name = format!("Grid of {by}");
+                menu = menu.item(item(name, grid == by, Box::new(move |v| v.grid = by)));
+            }
+            menu = menu.separator();
+            for by in [5., 15., 45., 90.] {
+                let name = format!("Turns of {by} Degrees");
+                menu = menu.item(item(name, angle == by, Box::new(move |v| v.angle = by)));
+            }
+            menu = menu.separator();
+            for (to, name) in [
+                (Pivot::Middle, "About the Middle"),
+                (Pivot::Own, "Each About Itself"),
+                (Pivot::First, "About the First"),
+            ] {
+                menu = menu.item(item(
+                    name.into(),
+                    pivot == to,
+                    Box::new(move |v| v.pivoting = to),
+                ));
+            }
+            menu.separator().item(item(
+                "Along Its Own Axes".into(),
+                local,
+                Box::new(move |v| v.local = !local),
+            ))
+        })
+    }
+
+    /// What is drawn, how, and from where.
+    fn shows(&self, view: &Entity<Viewport>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (view, minimap) = (view.clone(), self.minimap.clone());
+        let map = self.path.display().to_string();
+        let weak = cx.entity().downgrade();
+        page::picker("map-layers", "View").dropdown_menu(move |mut menu, window, cx| {
+            type Do = Box<dyn Fn(&mut Viewport, &mut Context<Viewport>)>;
+            let item = |name: String, on: bool, f: Do| {
+                let view = view.clone();
+                PopupMenuItem::new(name)
+                    .checked(on)
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |v, cx| {
+                            f(v, cx);
+                            v.redraw(cx);
+                        })
+                    })
+            };
+            let v = view.read(cx);
+            for layer in Layer::ALL {
+                let on = !v.hidden.contains(&layer);
+                menu = menu.item(item(
+                    layer.name().into(),
+                    on,
+                    Box::new(move |v, cx| v.toggle_layer(layer, cx)),
+                ));
+            }
+            let marks = v.marks;
+            menu = menu.item(item(
+                "Marks of Actions and Objectives".into(),
+                marks,
+                Box::new(move |v, _| v.marks = !marks),
+            ));
+            let round = minimap.clone();
+            menu = menu.item(
+                PopupMenuItem::new("Minimap (N)")
+                    .checked(minimap.read(cx).on)
+                    .on_click(move |_, _, cx| {
+                        round.update(cx, |m, cx| m.toggle(cx));
+                    }),
+            );
+            let (shading, light, locked, walking) =
+                (v.shading, v.light, v.locked.clone(), v.walking);
+            let hidden = v.unseen.len();
+            menu = menu.separator();
+            for (to, name) in Shading::ALL {
+                menu = menu.item(item(
+                    name.into(),
+                    shading == to,
+                    Box::new(move |v, _| v.shading = to),
+                ));
+            }
+            menu = menu.separator();
+            for (to, name) in Light::ALL {
+                menu = menu.item(item(
+                    format!("{name} Light"),
+                    light == to,
+                    Box::new(move |v, _| v.light = to),
+                ));
+            }
+            menu = menu.separator();
+            menu = menu.submenu("Lock", window, cx, {
+                let view = view.clone();
+                move |mut menu, _, _| {
+                    for layer in [Layer::Props, Layer::Clutter, Layer::Points] {
+                        let (view, on) = (view.clone(), locked.contains(&layer));
+                        menu = menu.item(PopupMenuItem::new(layer.name()).checked(on).on_click(
+                            move |_, _, cx| {
+                                view.update(cx, |v, cx| {
+                                    match on {
+                                        true => v.locked.retain(|l| *l != layer),
+                                        false => v.locked.push(layer),
+                                    }
+                                    cx.notify();
+                                })
+                            },
+                        ));
+                    }
+                    menu
+                }
+            });
+            menu = menu.submenu("Look From", window, cx, {
+                let view = view.clone();
+                move |mut menu, _, _| {
+                    for (name, yaw, pitch) in [
+                        ("Above", 0., -89.),
+                        ("The South", 0., 0.),
+                        ("The North", 180., 0.),
+                        ("The East", 90., 0.),
+                        ("The West", 270., 0.),
+                    ] {
+                        let view = view.clone();
+                        menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _, cx| {
+                            view.update(cx, |v, cx| v.look_from(yaw, pitch, cx));
+                        }));
+                    }
+                    menu
+                }
+            });
+            let marks = bookmarks(&map);
+            menu = menu.submenu("Bookmarks", window, cx, {
+                let (view, map, weak) = (view.clone(), map.clone(), weak.clone());
+                move |mut menu, _, _| {
+                    let new = weak.clone();
+                    menu = menu.item(PopupMenuItem::new("Bookmark This View…").on_click(
+                        move |_, window, cx| {
+                            let _ = new.update(cx, |this, cx| this.add_bookmark(window, cx));
+                        },
+                    ));
+                    for (name, at) in &marks {
+                        let (view, at) = (view.clone(), *at);
+                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                            move |_, _, cx| {
+                                view.update(cx, |v, cx| {
+                                    v.camera.eye = [at[0], at[1], at[2]];
+                                    (v.camera.yaw, v.camera.pitch) = (at[3], at[4]);
+                                    v.redraw(cx);
+                                })
+                            },
+                        ));
+                    }
+                    if !marks.is_empty() {
+                        let map = map.clone();
+                        menu = menu.separator().item(
+                            PopupMenuItem::new("Forget All of Them").on_click(move |_, _, _| {
+                                storage::set(&bookmark_key(&map), Value::Null)
+                            }),
+                        );
+                    }
+                    menu
+                }
+            });
+            menu = menu.item(item(
+                "Walk (Shift+F)".into(),
+                walking,
+                Box::new(move |v, cx| v.walk(!walking, cx)),
+            ));
+            if hidden > 0 {
+                let name = format!("Show the {hidden} Hidden (Alt+H)");
+                menu = menu.item(item(name, false, Box::new(|v, cx| v.show_all(cx))));
+            }
+            menu
+        })
+    }
+
+    fn add_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, view)) = &self.open else { return };
+        let c = view.read(cx).camera;
+        let map = self.path.display().to_string();
+        let ask = move |name: String, _: &mut Window, _: &mut App| {
+            let mut all = bookmarks(&map);
+            all.retain(|(n, _)| *n != name);
+            all.push((name.clone(), [c.eye[0], c.eye[1], c.eye[2], c.yaw, c.pitch]));
+            storage::set(&bookmark_key(&map), json!(all));
+        };
+        quick_input::prompt("The bookmark's name", ask, window, cx);
+    }
+}
+
+fn bookmark_key(map: &str) -> String {
+    format!("mapEditor.bookmarks.{map}")
+}
+
+/// The places kept for a map: where the camera is, its yaw and its pitch.
+fn bookmarks(map: &str) -> Vec<(String, [f32; 5])> {
+    storage::get(&bookmark_key(map))
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
 /// A problem as a row that goes to what it is about.
 fn problem_row(p: &Value, scene: Option<&Scene>) -> Row {
     let (glyph, color) = match p["severity"].as_str() {
@@ -814,7 +942,7 @@ fn problem_row(p: &Value, scene: Option<&Scene>) -> Row {
     let pick = scene.and_then(|s| match (at, p["point"].as_str()) {
         (Some(at), _) => {
             let i = s.instances.iter().position(|i| i.at == at)?;
-            Some(Pick::of(s, Target::Instance(i)))
+            Pick::of(s, Target::Instance(i))
         }
         (_, Some(name)) => Some(Pick::Point(name.to_owned())),
         _ => None,
@@ -841,6 +969,9 @@ impl Render for MapPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
+                this.key_down(e, window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -868,6 +999,7 @@ impl Render for MapPage {
             };
             return root.child(page::empty(icons::GLOBE, text, None));
         };
+        let wide = view.read(cx).size()[0] > 480;
         let sizing = self.sizing.is_some();
         let sash = parts::page_sash(
             "map-list-sash",
@@ -913,8 +1045,16 @@ impl Render for MapPage {
                 })
                 .children(self.list(cx))
                 .child(sash)
-                .child(div().flex_1().min_w_0().h_full().child(view))
-                .children(self.inspector(window, cx)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .relative()
+                        .child(view)
+                        .children(wide.then(|| self.minimap.clone())),
+                )
+                .children(self.side(window, cx)),
         )
     }
 }

@@ -66,6 +66,45 @@ pub fn yaw_of(m: &Matrix) -> f32 {
     (-m[2]).atan2(m[0]) * 180. / std::f32::consts::PI
 }
 
+/// A turn about a direction (its length is 1), counter-clockwise seen from its tip.
+pub fn turn(axis: Vec3, degrees: f32) -> Matrix {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let [x, y, z] = axis;
+    let t = 1. - cos;
+    [
+        t * x * x + cos,
+        t * x * y + sin * z,
+        t * x * z - sin * y,
+        0.,
+        t * x * y - sin * z,
+        t * y * y + cos,
+        t * y * z + sin * x,
+        0.,
+        t * x * z + sin * y,
+        t * y * z - sin * x,
+        t * z * z + cos,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+    ]
+}
+
+/// `by` with a place staying where it is.
+pub fn about(at: Vec3, by: &Matrix) -> Matrix {
+    let to = compose(at, 0., 1.);
+    multiply(&to, &multiply(by, &compose(at.map(|v| -v), 0., 1.)))
+}
+
+/// The directions of a matrix's axes, each 1 long.
+pub fn axes_of(m: &Matrix) -> [Vec3; 3] {
+    [0, 4, 8].map(|k| {
+        let long = length(m, k).max(f32::MIN_POSITIVE);
+        [m[k] / long, m[k + 1] / long, m[k + 2] / long]
+    })
+}
+
 /// None for a matrix that flattens space.
 pub fn inverse(m: &Matrix) -> Option<Matrix> {
     let (a, b, c) = (m[0], m[4], m[8]);

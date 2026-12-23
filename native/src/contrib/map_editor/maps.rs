@@ -7,8 +7,56 @@ use std::{
 };
 
 use gpui_kit::{App, AppContext, Context, Entity, Global};
-use map_editor::{scene::Scene, session::Session};
+use map_editor::{
+    actions, arrange,
+    radar::{self, Blip, Plan},
+    scene::Scene,
+    session::Session,
+    zipper::{mission, package::Package},
+};
 use serde_json::Value;
+
+/// What a map's own tables say, read when it changed.
+pub struct Notes {
+    /// As `mission::actions` gives them.
+    pub actions: Value,
+    /// As `mission::tables` gives them.
+    pub tables: Value,
+    pub action_marks: Vec<(actions::Kind, String, [f32; 3], usize)>,
+    /// The objectives with a place, and how high the ground is there.
+    pub objectives: Vec<(Blip, f32)>,
+    pub blips: Vec<Blip>,
+    pub plan: Arc<Plan>,
+    /// What is wrong with how it is laid out.
+    pub layout: Vec<Value>,
+}
+
+impl Notes {
+    fn of(p: &Package, scene: &Scene, before: Option<&Notes>) -> Self {
+        let actions = mission::actions(p).unwrap_or_default();
+        let tables = mission::tables(p).unwrap_or_default();
+        let ground = |b: &Blip| {
+            let g = scene.ground([b.x, 1e5, b.z], &Default::default());
+            g.map_or(0., |g| g.y)
+        };
+        Self {
+            action_marks: radar::action_marks(&actions),
+            objectives: radar::objectives(&tables)
+                .into_iter()
+                .map(|b| {
+                    let y = ground(&b);
+                    (b, y)
+                })
+                .collect(),
+            blips: radar::blips(scene, &tables, &actions),
+            // The world is not edited here, so its picture from above stays.
+            plan: before.map_or_else(|| Arc::new(Plan::of(p, scene)), |b| b.plan.clone()),
+            layout: arrange::check(scene),
+            actions,
+            tables,
+        }
+    }
+}
 
 pub struct Map {
     /// What tools call it: map1, map2…
@@ -16,6 +64,7 @@ pub struct Map {
     pub session: Session,
     /// It ready to draw; a moment behind an edit.
     pub scene: Option<Arc<Scene>>,
+    pub notes: Option<Arc<Notes>>,
     /// Why there is no scene.
     pub problem: Option<String>,
     /// The files with unsaved edits.
@@ -117,6 +166,7 @@ fn add(mut session: Session, cx: &mut App) -> Entity<Map> {
             id,
             session,
             scene: None,
+            notes: None,
             problem: None,
             dirty: Vec::new(),
             pages: 0,
@@ -160,6 +210,18 @@ impl Map {
         Ok(label)
     }
 
+    /// Undoes or makes again until as many edits are made.
+    pub fn go_to_step(&mut self, step: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        while self.session.steps().1 > step {
+            self.session.undo()?;
+        }
+        while self.session.steps().1 < step {
+            self.session.redo()?;
+        }
+        self.changed(cx);
+        Ok(())
+    }
+
     pub fn save(
         &mut self,
         to: Option<&Path>,
@@ -189,18 +251,22 @@ impl Map {
         }
         self.building = true;
         let (package, before) = (self.session.package.clone(), self.scene.clone());
+        let notes = self.notes.clone();
         let revision = self.session.revision;
-        let made = cx
-            .background_executor()
-            .spawn(async move { Scene::build(&package, before.as_deref()) });
+        let made = cx.background_executor().spawn(async move {
+            let scene = Scene::build(&package, before.as_deref())?;
+            let notes = Notes::of(&package, &scene, notes.as_deref());
+            Ok::<_, String>((scene, notes))
+        });
         cx.spawn(async move |this, cx| {
             let made = made.await;
             let _ = this.update(cx, |this, cx| {
                 this.building = false;
                 this.built = Some(revision);
                 match made {
-                    Ok(scene) => {
+                    Ok((scene, notes)) => {
                         this.scene = Some(Arc::new(scene));
+                        this.notes = Some(Arc::new(notes));
                         this.problem = None;
                     }
                     Err(e) => {

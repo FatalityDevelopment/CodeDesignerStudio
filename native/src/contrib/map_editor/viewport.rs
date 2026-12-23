@@ -12,19 +12,22 @@ use std::{
 use gpui_kit::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled,
-    StyledImage, Window, canvas, div, img, prelude::FluentBuilder, px, rgba,
+    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent,
+    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img,
+    prelude::FluentBuilder, px, rgba,
 };
 use map_editor::{
-    gizmo::{self, Gizmo, Handle, Tool},
-    matrix::{Matrix, Vec3, position_of, scale_of, yaw_of},
-    render::{self, Camera, Frame, View},
+    arrange::{self, Chance},
+    gizmo::{self, Gizmo, Handle, Steps, Tool},
+    matrix::{Matrix, Vec3, axes_of, compose, multiply, position_of},
+    render::{self, Camera, Frame, Light, Line, Shading, View},
     scene::{Layer, Scene, Target},
-    zipper::geo::At,
 };
-use serde_json::{Value, json};
 
-use super::maps::Map;
+use super::{
+    maps::Map,
+    things::{Options, Pick, Pivot, Placing, Snap, Stroke},
+};
 use crate::{
     platform::{configuration, notifications},
     theme,
@@ -41,75 +44,37 @@ const TICK: Duration = Duration::from_millis(16);
 const CLICK: f32 = 4.;
 const LABELS: usize = 150;
 
-/// What is selected, known again after an edit has moved everything along.
-#[derive(Clone, PartialEq, Debug)]
-pub enum Pick {
-    Placed { at: At, model: String },
-    Point(String),
-}
-
-impl Pick {
-    pub fn of(scene: &Scene, target: Target) -> Self {
-        match target {
-            Target::Instance(i) => Self::Placed {
-                at: scene.instances[i].at,
-                model: scene.instances[i].model.clone(),
-            },
-            Target::Point(i) => Self::Point(scene.points[i].name.clone()),
-        }
-    }
-
-    pub fn target(&self, scene: &Scene) -> Option<Target> {
-        match self {
-            Self::Placed { at, model } => scene
-                .instances
-                .iter()
-                .position(|i| i.at == *at && i.model == *model)
-                .map(Target::Instance),
-            Self::Point(name) => scene
-                .points
-                .iter()
-                .position(|p| p.name == *name)
-                .map(Target::Point),
-        }
-    }
-}
-
-/// The edit that puts a thing where `m` says. `turned`: not only its place changed.
-pub fn move_op(pick: &Pick, m: &Matrix, turned: bool) -> Value {
-    let position = position_of(m);
-    match pick {
-        Pick::Point(name) => json!({ "op": "movePoint", "name": name, "position": position }),
-        Pick::Placed { at: At::Geo(i), .. } if turned => {
-            json!({ "op": "moveInstance", "geoIndex": i, "matrix": m })
-        }
-        Pick::Placed { at: At::Geo(i), .. } => {
-            json!({ "op": "moveInstance", "geoIndex": i, "position": position })
-        }
-        Pick::Placed {
-            at: At::Clutter(i), ..
-        } => {
-            let mut op = json!({ "op": "moveClutter", "clutterIndex": i, "position": position });
-            if turned {
-                op["yaw"] = json!(yaw_of(m));
-                op["scale"] = json!(scale_of(m));
-            }
-            op
-        }
-    }
-}
-
 enum Drag {
     Orbit(Vec3),
     Look,
     Pan(f32),
+    /// A rectangle that selects.
+    Box,
     Handle {
         handle: Handle,
-        item: usize,
-        start: Matrix,
-        now: Matrix,
+        frame: gizmo::Frame,
+        /// What is dragged, and where each was.
+        things: Things,
+        now: Vec<Matrix>,
     },
+    Paint(String),
 }
+
+/// What the mouse does instead of selecting.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Mode {
+    Select,
+    Place(Placing),
+    Brush(String),
+    /// The places measured between: up to two.
+    Measure(Vec<Vec3>),
+}
+
+/// Things with their items and where they stand.
+type Things = Vec<(Pick, usize, Matrix)>;
+
+/// How high above the ground somebody's eyes are.
+const EYES: f32 = 16.;
 
 struct Press {
     drag: Drag,
@@ -119,19 +84,42 @@ struct Press {
 }
 
 pub struct Viewport {
-    map: Entity<Map>,
+    pub map: Entity<Map>,
     focus: FocusHandle,
     pub camera: Camera,
     framed: bool,
     pub tool: Tool,
     pub hidden: Vec<Layer>,
-    pub selected: Option<Pick>,
-    /// The model the next click puts on what is under the mouse.
-    pub placing: Option<String>,
+    /// Layers the mouse passes over.
+    pub locked: Vec<Layer>,
+    pub selected: Vec<Pick>,
+    /// What an edit made, by model or name and place, to select once the scene has it.
+    pub wanted: Vec<(String, Vec3)>,
+    /// What is not drawn.
+    pub unseen: Vec<Pick>,
+    pub mode: Mode,
+    pub options: Options,
+    pub stroke: Option<Stroke>,
+    pub chance: Chance,
+    pub pivoting: Pivot,
+    /// The handles go along the thing's own axes.
+    pub local: bool,
+    pub snap: Snap,
+    pub grid: f32,
+    pub angle: f32,
+    pub shading: Shading,
+    pub light: Light,
+    /// On foot: the camera stays above the ground.
+    pub walking: bool,
+    /// The marks of actions and objectives.
+    pub marks: bool,
+    /// Where the mouse is over the map, and the way up there.
+    under: Option<(Vec3, Vec3)>,
+    ghost: Option<(String, Arc<map_editor::scene::Mesh>)>,
     press: Option<Press>,
-    hover: Option<Handle>,
-    /// Where a dragged thing was let go, until the scene has it there.
-    settling: Option<(usize, Matrix)>,
+    pub hover: Option<Handle>,
+    /// Where dragged things were let go, until the scene has them there.
+    pub settling: HashMap<usize, Matrix>,
     keys: HashSet<String>,
     fast: bool,
     flying: bool,
@@ -150,15 +138,15 @@ impl Viewport {
     pub fn new(map: Entity<Map>, cx: &mut Context<Self>) -> Self {
         cx.observe(&map, |this, map, cx| {
             if map.read(cx).is_current() {
-                this.settling = None;
+                this.settling.clear();
             }
             this.frame_once(cx);
             // What is selected may be gone. A new thing is not in the scene yet.
             let m = map.read(cx);
-            if let (true, Some(scene), Some(pick)) = (m.is_current(), &m.scene, &this.selected)
-                && pick.target(scene).is_none()
-            {
-                this.selected = None;
+            if let (true, Some(scene)) = (m.is_current(), &m.scene) {
+                this.find_wanted(scene);
+                this.selected.retain(|p| p.target(scene).is_some());
+                this.unseen.retain(|p| p.target(scene).is_some());
             }
             this.redraw(cx);
         })
@@ -175,12 +163,29 @@ impl Viewport {
             camera: Camera::framing([-50.; 3], [50.; 3]),
             framed: false,
             tool: Tool::Move,
-            hidden: vec![Layer::Sky],
-            selected: None,
-            placing: None,
+            hidden: vec![Layer::Sky, Layer::Collision],
+            locked: Vec::new(),
+            selected: Vec::new(),
+            wanted: Vec::new(),
+            unseen: Vec::new(),
+            mode: Mode::Select,
+            options: Options::default(),
+            stroke: None,
+            chance: Chance(0x9E37_79B9_7F4A_7C15),
+            pivoting: Pivot::Middle,
+            local: false,
+            snap: Snap::Off,
+            grid: 4.,
+            angle: 15.,
+            shading: Shading::Textured,
+            light: Light::Baked,
+            walking: false,
+            marks: true,
+            under: None,
+            ghost: None,
             press: None,
             hover: None,
-            settling: None,
+            settling: HashMap::new(),
             keys: HashSet::new(),
             fast: false,
             flying: false,
@@ -207,16 +212,12 @@ impl Viewport {
         }
     }
 
-    fn scene(&self, cx: &App) -> Option<Arc<Scene>> {
+    pub fn scene(&self, cx: &App) -> Option<Arc<Scene>> {
         self.map.read(cx).scene.clone()
     }
 
-    pub fn target(&self, cx: &App) -> Option<Target> {
-        self.selected.as_ref()?.target(self.scene(cx)?.as_ref())
-    }
-
     /// The view's size in points: what the mouse and the handles are measured in.
-    fn size(&self) -> [usize; 2] {
+    pub fn size(&self) -> [usize; 2] {
         self.bounds.get().map_or([1, 1], |b| {
             [b.size.width, b.size.height].map(|v| f32::from(v).max(1.) as usize)
         })
@@ -238,15 +239,16 @@ impl Viewport {
         Some((frame, [x * fw as f32 / w as f32, y * fh as f32 / h as f32]))
     }
 
-    pub fn select(&mut self, pick: Option<Pick>, cx: &mut Context<Self>) {
-        self.selected = pick;
-        self.hover = None;
-        self.redraw(cx);
-    }
-
     pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tool = tool;
-        self.placing = None;
+        self.set_mode(Mode::Select, cx);
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.stroke = None;
+        }
         self.hover = None;
         self.redraw(cx);
     }
@@ -264,14 +266,63 @@ impl Viewport {
     /// Shows what is selected from near, or the whole map.
     pub fn frame_selected(&mut self, cx: &mut Context<Self>) {
         let Some(scene) = self.scene(cx) else { return };
-        match self.target(cx).and_then(|t| scene.item(&t)) {
-            Some(i) => {
-                let at = position_of(&scene.items[i].matrix);
-                self.camera.frame(at.map(|v| v - 6.), at.map(|v| v + 6.));
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for (_, i, _) in self.chosen(&scene) {
+            let [low, high] = arrange::bounds(&scene, i);
+            for k in 0..3 {
+                min[k] = min[k].min(low[k] - 3.);
+                max[k] = max[k].max(high[k] + 3.);
             }
-            None => self.camera.frame(scene.min, scene.max),
+        }
+        if min[0] > max[0] {
+            return self.frame_all(cx);
+        }
+        self.camera.frame(min, max);
+        self.redraw(cx);
+    }
+
+    pub fn frame_all(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene(cx) else { return };
+        self.camera.frame(scene.min, scene.max);
+        self.redraw(cx);
+    }
+
+    /// Looks at what it looks at from a side.
+    pub fn look_from(&mut self, yaw: f32, pitch: f32, cx: &mut Context<Self>) {
+        let [w, h] = self.size().map(|v| v as f32 / 2.);
+        let around = self.around([w, h]);
+        let by = [yaw - self.camera.yaw, pitch - self.camera.pitch];
+        self.camera.orbit(around, by[0], by[1]);
+        self.redraw(cx);
+    }
+
+    /// Goes to a place, looking the way it does.
+    pub fn go_to(&mut self, x: f32, z: f32, cx: &mut Context<Self>) {
+        (self.camera.eye[0], self.camera.eye[2]) = (x, z);
+        self.redraw(cx);
+    }
+
+    pub fn walk(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.walking = on;
+        if on {
+            self.camera.pitch = 0.;
+            self.stand(cx);
         }
         self.redraw(cx);
+    }
+
+    /// Puts the camera at the height of eyes over the ground under it.
+    fn stand(&mut self, cx: &App) {
+        let Some(scene) = self.scene(cx) else { return };
+        let mut from = self.camera.eye;
+        // A step up is taken, a wall is not.
+        from[1] -= EYES - 8.;
+        let below = scene.ground(from, &HashSet::new());
+        let [x, _, z] = from;
+        let ground = below.or_else(|| scene.ground([x, 1e5, z], &HashSet::new()));
+        if let Some(g) = ground {
+            self.camera.eye[1] = g.y + EYES;
+        }
     }
 
     /// Where a place in the world is in the window.
@@ -285,141 +336,45 @@ impl Viewport {
     /// How long the arrows on a thing there are.
     #[cfg(test)]
     pub fn arrow(&self, at: Vec3) -> f32 {
-        let m = map_editor::matrix::compose(at, 0., 1.);
-        let g = Gizmo::new(Tool::Move, &self.camera, self.size(), &m, false).expect("in sight");
+        let frame = gizmo::Frame::world(at);
+        let kind = gizmo::Kind::Free;
+        let g = Gizmo::new(Tool::Move, &self.camera, self.size(), frame, kind).expect("in sight");
         g.length()
-    }
-
-    // ── Edits ────────────────────────────────────────────────────────────────
-
-    /// Makes an edit; what goes wrong is said in a notification.
-    pub fn edit(&mut self, op: &Value, cx: &mut Context<Self>) -> Option<Value> {
-        match self.map.update(cx, |m, cx| m.edit(op, cx)) {
-            Ok(answer) => Some(answer),
-            Err(e) => {
-                self.settling = None;
-                notifications::error(cx, e, CHANNEL);
-                None
-            }
-        }
-    }
-
-    pub fn delete(&mut self, cx: &mut Context<Self>) {
-        let op = match &self.selected {
-            Some(Pick::Placed { at: At::Geo(i), .. }) => {
-                json!({ "op": "deleteInstance", "geoIndex": i })
-            }
-            Some(Pick::Placed {
-                at: At::Clutter(i), ..
-            }) => {
-                json!({ "op": "deleteClutter", "clutterIndex": i })
-            }
-            Some(Pick::Point(name)) => json!({ "op": "removePoint", "name": name }),
-            None => return,
-        };
-        if self.edit(&op, cx).is_some() {
-            self.select(None, cx);
-        }
-    }
-
-    /// Copies what is selected to beside it, and selects the copy.
-    pub fn duplicate(&mut self, cx: &mut Context<Self>) {
-        let (Some(scene), Some(pick)) = (self.scene(cx), self.selected.clone()) else {
-            return;
-        };
-        let Some(item) = pick.target(&scene).and_then(|t| scene.item(&t)) else {
-            return;
-        };
-        let m = scene.items[item].matrix;
-        let mut to = position_of(&m);
-        to[0] += 2.;
-        match pick {
-            Pick::Placed {
-                at: At::Geo(i),
-                model,
-            } => {
-                let op = json!({ "op": "duplicateInstance", "geoIndex": i, "position": to });
-                self.make(&op, model, cx);
-            }
-            Pick::Placed { model, .. } => {
-                let op = json!({ "op": "addClutter", "model": model, "position": to,
-                    "yaw": yaw_of(&m), "scale": scale_of(&m) });
-                self.make(&op, model, cx);
-            }
-            Pick::Point(name) => {
-                let Some(p) = scene.points.iter().find(|p| p.name == name) else {
-                    return;
-                };
-                let taken = |n: &str| scene.points.iter().any(|p| p.name.eq_ignore_ascii_case(n));
-                let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
-                let new = (1..10_000)
-                    .map(|n| format!("{stem}{n}"))
-                    .find(|n| !taken(n))
-                    .unwrap_or_default();
-                let op = json!({ "op": "addPoint", "name": new, "kind": p.kind.name(),
-                    "team": p.team, "position": to });
-                if self.edit(&op, cx).is_some() {
-                    self.select(Some(Pick::Point(new)), cx);
-                }
-            }
-        }
-    }
-
-    /// Makes an edit that adds something, and selects that.
-    fn make(&mut self, op: &Value, model: String, cx: &mut Context<Self>) {
-        let Some(answer) = self.edit(op, cx) else {
-            return;
-        };
-        let index = |key: &str| answer[key].as_u64().map(|i| i as usize);
-        let at = index("newGeoIndex")
-            .map(At::Geo)
-            .or(index("newClutterIndex").map(At::Clutter));
-        if let Some(at) = at {
-            self.select(Some(Pick::Placed { at, model }), cx);
-        }
-    }
-
-    fn place(&mut self, model: String, position: Vec3, cx: &mut Context<Self>) {
-        // What the map scatters already is scattered; the rest are props.
-        let clutter = self.scene(cx).is_some_and(|s| {
-            s.instances
-                .iter()
-                .any(|i| matches!(i.at, At::Clutter(_)) && i.model == model)
-        });
-        let op = if clutter {
-            "addClutter"
-        } else {
-            "placeInstance"
-        };
-        let op = json!({ "op": op, "model": model, "position": position });
-        self.make(&op, model, cx);
     }
 
     // ── The mouse and the keys ───────────────────────────────────────────────
 
-    fn gizmo(&self, cx: &App) -> Option<(Gizmo, usize, Matrix)> {
+    fn gizmo(&self, cx: &App) -> Option<(Gizmo, gizmo::Frame, Things)> {
+        if self.mode != Mode::Select {
+            return None;
+        }
         let scene = self.scene(cx)?;
-        let target = self.target(cx)?;
-        let item = scene.item(&target)?;
-        let mut m = scene.items[item].matrix;
+        let mut things = self.chosen(&scene);
         if let Some(Press {
             drag: Drag::Handle { now, .. },
             ..
         }) = &self.press
         {
-            m = *now;
-        } else if let Some((i, now)) = &self.settling
-            && *i == item
-        {
-            m = *now;
+            for ((_, _, m), now) in things.iter_mut().zip(now) {
+                *m = *now;
+            }
         }
-        let flat = matches!(target, Target::Point(_));
-        let g = Gizmo::new(self.tool, &self.camera, self.size(), &m, flat)?;
-        Some((g, item, m))
+        let at = self.pivot(&things)?;
+        let kind = Self::kind(&things);
+        let mut frame = gizmo::Frame::world(at);
+        // A stretch is along what is stretched.
+        if things.len() == 1
+            && kind == gizmo::Kind::Free
+            && (self.local || self.tool == Tool::Scale)
+        {
+            frame.axes = axes_of(&things[0].2);
+        }
+        let g = Gizmo::new(self.tool, &self.camera, self.size(), frame, kind)?;
+        Some((g, frame, things))
     }
 
     /// What the camera goes round: what is under the mouse, else a place ahead.
-    fn pivot(&self, at: [f32; 2]) -> Vec3 {
+    fn around(&self, at: [f32; 2]) -> Vec3 {
         self.in_frame(at)
             .and_then(|(f, [x, y])| f.place_at(x, y))
             .unwrap_or_else(|| {
@@ -436,20 +391,31 @@ impl Viewport {
         self.focus.focus(window, cx);
         let at = self.at(e.position);
         let drag = match e.button {
+            MouseButton::Left if e.modifiers.alt => Drag::Orbit(self.around(at)),
+            MouseButton::Left if let Mode::Brush(model) = &self.mode => {
+                let model = model.clone();
+                self.start_stroke(&model, cx);
+                self.brush(&model, at, e.modifiers.control, cx);
+                Drag::Paint(model)
+            }
             MouseButton::Left => {
-                let hit = self.gizmo(cx).and_then(|(g, item, m)| {
+                let hit = self.gizmo(cx).and_then(|(g, frame, things)| {
                     let handle = g.hit(&self.camera, self.size(), at[0], at[1])?;
+                    let now = things.iter().map(|t| t.2).collect();
                     Some(Drag::Handle {
                         handle,
-                        item,
-                        start: m,
-                        now: m,
+                        frame,
+                        things,
+                        now,
                     })
                 });
-                hit.unwrap_or_else(|| Drag::Orbit(self.pivot(at)))
+                hit.unwrap_or_else(|| match e.modifiers.shift && self.mode == Mode::Select {
+                    true => Drag::Box,
+                    false => Drag::Orbit(self.around(at)),
+                })
             }
             MouseButton::Right => Drag::Look,
-            MouseButton::Middle => Drag::Pan(self.far(self.pivot(at))),
+            MouseButton::Middle => Drag::Pan(self.far(self.around(at))),
             _ => return,
         };
         self.press = Some(Press {
@@ -468,8 +434,13 @@ impl Viewport {
             let hover = self
                 .gizmo(cx)
                 .and_then(|(g, ..)| g.hit(&self.camera, size, at[0], at[1]));
-            if hover != self.hover {
+            let under = match self.mode {
+                Mode::Select => None,
+                _ => self.under_mouse(at, cx),
+            };
+            if hover != self.hover || under != self.under {
                 self.hover = hover;
+                self.under = under;
                 self.redraw(cx);
             }
             return;
@@ -495,11 +466,26 @@ impl Viewport {
                     *eye += up * dy * pixel;
                 }
             }
+            Drag::Box => {}
+            Drag::Paint(model) => {
+                let model = model.clone();
+                self.brush(&model, at, e.modifiers.control, cx);
+            }
             Drag::Handle {
-                handle, start, now, ..
+                handle,
+                frame,
+                things,
+                now,
             } => {
-                let step = e.modifiers.control;
-                *now = gizmo::drag(*handle, &self.camera, size, start, press.from, at, step);
+                *now = self.dragged(
+                    *handle,
+                    frame,
+                    things,
+                    press.from,
+                    at,
+                    e.modifiers.control,
+                    cx,
+                );
             }
         }
         press.last = at;
@@ -512,42 +498,142 @@ impl Viewport {
             return;
         };
         match press.drag {
-            Drag::Handle {
-                handle, item, now, ..
-            } => {
-                if press.moved
-                    && let Some(pick) = self.selected.clone()
-                {
-                    self.settling = Some((item, now));
-                    let turned = matches!(handle, Handle::Turn | Handle::Scale);
-                    self.edit(&move_op(&pick, &now, turned), cx);
+            Drag::Handle { things, now, .. } => {
+                if press.moved {
+                    let things = things.into_iter().zip(now).map(|((p, i, _), m)| (p, i, m));
+                    self.put("Move", things.collect(), cx);
                 }
             }
-            _ if !press.moved && e.button == MouseButton::Left => self.click(press.from, cx),
+            Drag::Box if press.moved => self.select_in(press.from, press.last, cx),
+            Drag::Paint(model) => self.end_stroke(&model, cx),
+            _ if !press.moved && e.button == MouseButton::Left => {
+                self.click(press.from, e.modifiers.shift || e.modifiers.control, cx)
+            }
             _ => {}
         }
         self.redraw(cx);
     }
 
-    fn click(&mut self, at: [f32; 2], cx: &mut Context<Self>) {
+    /// Where the dragged things go for the mouse at `at`.
+    #[allow(clippy::too_many_arguments)]
+    fn dragged(
+        &self,
+        handle: Handle,
+        frame: &gizmo::Frame,
+        things: &[(Pick, usize, Matrix)],
+        from: [f32; 2],
+        at: [f32; 2],
+        other: bool,
+        cx: &App,
+    ) -> Vec<Matrix> {
+        let size = self.size();
+        // Ctrl turns the steps on, or off when they are on.
+        let steps = match (self.snap == Snap::Grid) != other {
+            true => Steps {
+                grid: self.grid,
+                angle: self.angle,
+            },
+            false => Steps::default(),
+        };
+        let mut by = gizmo::drag(handle, &self.camera, size, frame, from, at, steps);
+        let moves = matches!(handle, Handle::Axis(_) | Handle::Ground);
+        let Some(scene) = self.scene(cx) else {
+            return things.iter().map(|t| t.2).collect();
+        };
+        let skip: HashSet<usize> = things.iter().map(|t| t.1).collect();
+        if moves && self.snap == Snap::Corner {
+            let corner = scene
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(i, item)| {
+                    let hidden = self.hidden.contains(&item.layer) || item.layer == Layer::Points;
+                    !hidden && !skip.contains(i)
+                })
+                .filter_map(|(i, _)| arrange::corner_at(&scene, i, &self.camera, size, at, 24.))
+                .min_by(|a, b| self.far(*a).total_cmp(&self.far(*b)));
+            if let Some(corner) = corner {
+                let to = std::array::from_fn(|k| corner[k] - frame.at[k]);
+                by = compose(to, 0., 1.);
+                if let Handle::Axis(i) = handle {
+                    let far = map_editor::scene::dot(to, frame.axes[i]);
+                    by = compose(frame.axes[i].map(|v| v * far), 0., 1.);
+                }
+            }
+        }
+        let mut now: Vec<Matrix> = things
+            .iter()
+            .map(|(_, _, m)| self.changed_by(&by, frame.at, m))
+            .collect();
+        if moves && self.snap == Snap::Surface && handle != Handle::Axis(1) {
+            for ((pick, i, start), m) in things.iter().zip(&mut now) {
+                if matches!(pick, Pick::Point(_)) {
+                    continue;
+                }
+                let [low, high] = arrange::bounds(&scene, *i);
+                let top = high[1].max(low[1] + 1.) + 40.;
+                if let Some(g) = scene.ground([m[12], top, m[14]], &skip) {
+                    m[13] = g.y + start[13] - low[1];
+                }
+            }
+        }
+        now
+    }
+
+    /// The place under the mouse and the way up there.
+    fn under_mouse(&self, at: [f32; 2], cx: &App) -> Option<(Vec3, Vec3)> {
+        let (frame, [x, y]) = self.in_frame(at)?;
+        let place = frame.place_at(x, y)?;
+        let from = [place[0], place[1] + 0.5, place[2]];
+        let ground = self.scene(cx)?.ground(from, &HashSet::new());
+        let near = ground.filter(|g| (g.y - place[1]).abs() < 1.);
+        Some((place, near.map_or([0., 1., 0.], |g| g.normal)))
+    }
+
+    fn brush(&mut self, model: &str, at: [f32; 2], other: bool, cx: &mut Context<Self>) {
+        self.under = self.under_mouse(at, cx);
+        if let Some((place, _)) = self.under {
+            let erase = self.options.erase != other;
+            self.paint(model, place, erase, cx);
+        }
+    }
+
+    fn click(&mut self, at: [f32; 2], more: bool, cx: &mut Context<Self>) {
         let Some((frame, [x, y])) = self.in_frame(at) else {
             return;
         };
         let (item, place) = (frame.item_at(x, y), frame.place_at(x, y));
-        if let Some(model) = self.placing.clone() {
-            match place {
-                Some(place) => self.place(model, place, cx),
-                None => notifications::info(cx, "Click on the map to place it there."),
+        match self.mode.clone() {
+            Mode::Select => {}
+            Mode::Brush(_) => return,
+            Mode::Place(what) => {
+                match self.under_mouse(at, cx) {
+                    Some((place, normal)) => self.place(what, place, normal, cx),
+                    None => notifications::info(cx, "Click on the map to place it there."),
+                }
+                return;
             }
-            return;
+            Mode::Measure(mut places) => {
+                if let Some(place) = place {
+                    if places.len() > 1 {
+                        places.clear();
+                    }
+                    places.push(place);
+                    self.mode = Mode::Measure(places);
+                }
+                return;
+            }
         }
         let Some(scene) = self.scene(cx) else { return };
-        // The map itself is not something to move.
         let pick = item
             .and_then(|i| scene.items.get(i))
-            .filter(|i| !matches!(i.layer, Layer::World | Layer::Sky))
-            .map(|i| Pick::of(&scene, i.target));
-        self.select(pick, cx);
+            .filter(|i| self.can_pick(i.layer))
+            .and_then(|i| Pick::of(&scene, i.target));
+        match (pick, more) {
+            (Some(pick), true) => self.toggle(pick, cx),
+            (None, true) => {}
+            (pick, false) => self.select(pick.into_iter().collect(), cx),
+        }
     }
 
     fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
@@ -555,7 +641,7 @@ impl Viewport {
             ScrollDelta::Lines(d) => d.y,
             ScrollDelta::Pixels(d) => f32::from(d.y) / 40.,
         };
-        let to = self.pivot(self.at(e.position));
+        let to = self.around(self.at(e.position));
         // Nearer to what is under the mouse, never through it.
         let part = 1. - 0.88f32.powf(lines);
         for (eye, to) in self.camera.eye.iter_mut().zip(to) {
@@ -568,6 +654,10 @@ impl Viewport {
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        if m.alt && key == "h" {
+            self.show_all(cx);
+            return cx.stop_propagation();
+        }
         if m.alt || m.platform {
             return;
         }
@@ -580,6 +670,18 @@ impl Viewport {
                     self.duplicate(cx);
                     Ok(String::new())
                 }
+                "c" => {
+                    self.copy(cx);
+                    Ok(String::new())
+                }
+                "v" => {
+                    self.paste(cx);
+                    Ok(String::new())
+                }
+                "a" if m.shift => {
+                    self.select_same(cx);
+                    Ok(String::new())
+                }
                 _ => return,
             };
             if let Err(e) = done {
@@ -589,16 +691,34 @@ impl Viewport {
         }
         self.fast = m.shift;
         match key {
-            "1" => self.set_tool(Tool::Select, cx),
-            "2" => self.set_tool(Tool::Move, cx),
-            "3" => self.set_tool(Tool::Turn, cx),
-            "4" => self.set_tool(Tool::Scale, cx),
+            "1" | "v" => self.set_tool(Tool::Select, cx),
+            "2" | "g" => self.set_tool(Tool::Move, cx),
+            "3" | "r" => self.set_tool(Tool::Turn, cx),
+            "4" | "t" => self.set_tool(Tool::Scale, cx),
+            "m" => self.set_mode(Mode::Measure(Vec::new()), cx),
+            "f" if m.shift => self.walk(!self.walking, cx),
             "f" => self.frame_selected(cx),
-            "delete" => self.delete(cx),
+            "home" => self.frame_all(cx),
+            "end" => self.drop_down(cx),
+            "h" if m.shift => self.isolate(cx),
+            "h" => self.hide(cx),
+            "z" => {
+                let all = Shading::ALL.map(|s| s.0);
+                let i = all.iter().position(|s| *s == self.shading).unwrap_or(0);
+                self.shading = all[(i + 1) % all.len()];
+                self.redraw(cx);
+            }
+            "delete" | "x" => self.delete(cx),
             "escape" => {
-                // A drag is taken back first, then the model to place, then the selection.
-                if self.press.take().is_none() && self.placing.take().is_none() {
-                    self.selected = None;
+                // A drag is taken back first, then the walk, then what the mouse does, then the selection.
+                if self.press.take().is_some() {
+                    self.stroke = None;
+                } else if self.walking {
+                    self.walking = false;
+                } else if self.mode != Mode::Select {
+                    self.mode = Mode::Select;
+                } else {
+                    self.selected.clear();
                 }
                 self.redraw(cx);
             }
@@ -642,10 +762,22 @@ impl Viewport {
                         s if s > 0. => s,
                         _ => 40.,
                     };
+                    let speed = if this.walking { 45. } else { speed };
                     let far = t * speed * if this.fast { 4. } else { 1. };
                     let (right, up, forward) = (held("d", "a"), held("e", "q"), held("w", "s"));
                     let (yaw, pitch) = (held("left", "right"), held("up", "down"));
-                    this.camera.go(right * far, up * far, forward * far);
+                    if this.walking {
+                        let level = Camera {
+                            pitch: 0.,
+                            ..this.camera
+                        };
+                        let mut next = level;
+                        next.go(right * far, 0., forward * far);
+                        this.camera.eye = next.eye;
+                        this.stand(cx);
+                    } else {
+                        this.camera.go(right * far, up * far, forward * far);
+                    }
                     this.camera.turn(yaw * t * 90., pitch * t * 90.);
                     this.redraw(cx);
                     true
@@ -671,38 +803,130 @@ impl Viewport {
     fn view(&self, full: bool, cx: &App) -> View {
         let side = self.size().map(|v| v as f32 * self.scale);
         let part = if full { 1. } else { 0.5 };
-        let mut moved = HashMap::new();
-        if let Some((item, m)) = self.settling {
-            moved.insert(item, m);
-        }
+        let mut moved = self.settling.clone();
         let mut active = self.hover;
         if let Some(Press {
-            drag: Drag::Handle {
-                handle, item, now, ..
-            },
+            drag:
+                Drag::Handle {
+                    handle,
+                    things,
+                    now,
+                    ..
+                },
             ..
         }) = &self.press
         {
-            moved.insert(*item, *now);
+            moved.extend(things.iter().zip(now).map(|(t, m)| (t.1, *m)));
             active = Some(*handle);
         }
         let mut lines = self
             .gizmo(cx)
             .map(|(g, ..)| g.lines(active))
             .unwrap_or_default();
+        lines.extend(self.mode_lines());
         for l in &mut lines {
             l.width = (l.width * self.scale * part).max(1.);
         }
+        let scene = self.scene(cx);
+        let targets = |s: &Arc<Scene>| -> Vec<Target> {
+            self.selected.iter().filter_map(|p| p.target(s)).collect()
+        };
         View {
             camera: self.camera,
             size: side.map(|v| ((v * part) as usize).clamp(1, 4096)),
             background: BACKGROUND,
             hidden: self.hidden.clone(),
-            selected: self.target(cx),
+            unseen: scene
+                .as_ref()
+                .map(|s| self.unseen_items(s))
+                .unwrap_or_default(),
+            shading: self.shading,
+            light: self.light,
+            edges: false,
+            selected: scene.as_ref().map(targets).unwrap_or_default(),
             outline: OUTLINE,
             moved,
             lines,
+            extra: self.ghosts(),
         }
+    }
+
+    /// The brush's ring and the measured line.
+    fn mode_lines(&self) -> Vec<Line> {
+        let line = |from, to, color| Line {
+            from,
+            to,
+            color,
+            width: 2.,
+            on_top: true,
+        };
+        match (&self.mode, self.under) {
+            (Mode::Brush(_), Some((at, _))) => {
+                let on = |i: usize| {
+                    let a = i as f32 / 40. * std::f32::consts::TAU;
+                    let r = self.options.brush.radius;
+                    [at[0] + r * a.cos(), at[1] + 0.5, at[2] + r * a.sin()]
+                };
+                let color = if self.options.erase {
+                    [0xE5, 0x4B, 0x4B]
+                } else {
+                    [0x6C, 0xC2, 0x4A]
+                };
+                (0..40).map(|i| line(on(i), on(i + 1), color)).collect()
+            }
+            (Mode::Measure(places), under) => {
+                let to = places.get(1).copied().or(under.map(|u| u.0));
+                match (places.first(), to) {
+                    (Some(from), Some(to)) => vec![line(*from, to, OUTLINE)],
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// What is about to be placed, and what the brush has painted.
+    fn ghosts(&self) -> Vec<(Arc<map_editor::scene::Mesh>, Matrix)> {
+        let model = match &self.mode {
+            Mode::Place(Placing::Model(m)) | Mode::Brush(m) => m,
+            _ => return Vec::new(),
+        };
+        let Some((_, mesh)) = self.ghost.as_ref().filter(|(m, _)| m == model) else {
+            return Vec::new();
+        };
+        let painted = self
+            .stroke
+            .iter()
+            .flat_map(|s| &s.new)
+            .map(|m| (mesh.clone(), *m));
+        let mut out: Vec<_> = painted.collect();
+        if let (Mode::Place(_), Some((at, normal)), None) = (&self.mode, self.under, &self.press) {
+            let o = self.options;
+            let mut m = compose([0.; 3], o.yaw, o.scale[0]);
+            if o.lean {
+                m = multiply(&arrange::lean(normal), &m);
+            }
+            m[12..15].copy_from_slice(&at);
+            out.push((mesh.clone(), m));
+        }
+        out
+    }
+
+    /// Has the mesh of the model about to be placed ready.
+    fn ready_ghost(&mut self, cx: &App) {
+        let model = match &self.mode {
+            Mode::Place(Placing::Model(m)) | Mode::Brush(m) => m,
+            _ => return,
+        };
+        if self.ghost.as_ref().is_some_and(|(m, _)| m == model) {
+            return;
+        }
+        let map = self.map.read(cx);
+        let p = &map.session.package;
+        let mesh = p.resolve(model).zip(map.scene.as_ref());
+        self.ghost = mesh
+            .and_then(|(m, s)| s.mesh(p, m))
+            .map(|mesh| (model.clone(), mesh));
     }
 
     /// Draws while there is something new to draw: small at first, in full when it has been still for a while.
@@ -730,6 +954,7 @@ impl Viewport {
         }
         self.stale = false;
         self.full = full;
+        self.ready_ghost(cx);
         let view = self.view(full, cx);
         let drawn = cx.background_executor().spawn(async move {
             let mut frame = render::draw(&scene, &view);
@@ -763,7 +988,6 @@ impl Viewport {
             return Vec::new();
         }
         let size = self.size();
-        let selected = self.target(cx);
         let mut out: Vec<_> = scene
             .items
             .iter()
@@ -775,14 +999,123 @@ impl Viewport {
                 at[1] += 2.5;
                 let [x, y, far] = self.camera.project(at, size)?;
                 let seen = x > 0. && y > 0. && x < size[0] as f32 && y < size[1] as f32;
-                let on = selected == Some(i.target);
-                (seen && (on || far < 160.))
-                    .then(|| (far, scene.points[p].name.clone(), [x, y], on))
+                let name = &scene.points[p].name;
+                let on = self
+                    .selected
+                    .iter()
+                    .any(|s| matches!(s, Pick::Point(n) if n == name));
+                (seen && (on || far < 160.)).then(|| (far, name.clone(), [x, y], on))
             })
             .collect();
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out.truncate(LABELS);
         out.into_iter().map(|(_, n, at, on)| (n, at, on)).collect()
+    }
+}
+
+/// What a mark stands for.
+enum Mark {
+    Action(usize),
+    Objective,
+}
+
+/// A mark was clicked: the page shows what it is of.
+pub enum Go {
+    Action(usize),
+    Mission,
+}
+
+impl gpui_kit::EventEmitter<Go> for Viewport {}
+
+impl Viewport {
+    /// What is under the mouse's keys now.
+    fn hint(&self) -> String {
+        let moved = match &self.press {
+            Some(Press {
+                drag:
+                    Drag::Handle {
+                        handle,
+                        things,
+                        now,
+                        ..
+                    },
+                moved: true,
+                ..
+            }) => things
+                .first()
+                .zip(now.first())
+                .map(|(t, m)| (handle, t.2, *m)),
+            _ => None,
+        };
+        if let Some((handle, a, b)) = moved {
+            let ([ax, ay, az, aw, sa], [bx, by, bz, bw, sb]) =
+                (Self::numbers(&a), Self::numbers(&b));
+            return match handle {
+                Handle::Turn(1) => format!(
+                    "Turned by {:.1} degrees",
+                    (bw - aw + 540.).rem_euclid(360.) - 180.
+                ),
+                Handle::Turn(_) => "Turned".into(),
+                Handle::Scale => format!("{:.2} times as large", sb / sa.max(1e-6)),
+                Handle::Stretch(_) => "Stretched".into(),
+                _ => format!("Moved by {:.1}, {:.1}, {:.1}", bx - ax, by - ay, bz - az),
+            };
+        }
+        match &self.mode {
+            Mode::Place(Placing::Model(what) | Placing::Prefab(what)) => {
+                format!("Click on the map to place {what}. Esc stops.")
+            }
+            Mode::Brush(what) => format!("Drag to paint {what}; Ctrl erases. Esc stops."),
+            Mode::Measure(places) => {
+                let to = places.get(1).copied().or(self.under.map(|u| u.0));
+                match (places.first(), to) {
+                    (Some(a), Some(b)) => {
+                        let (units, metres) = arrange::distance(*a, b);
+                        format!("{units:.1} units, about {metres:.1} m")
+                    }
+                    _ => "Click two places to measure between them. Esc stops.".into(),
+                }
+            }
+            Mode::Select if self.walking => {
+                "W A S D: walk · Shift: run · Right drag: look · Esc: stop".into()
+            }
+            Mode::Select => {
+                "Drag: go round · Shift+drag: select · Right: look · Middle: slide · W A S D Q E: fly".into()
+            }
+        }
+    }
+
+    /// The marks of actions and objectives in sight: a colour, a place, a label and what it stands for.
+    fn mark_labels(&self, cx: &App) -> Vec<(u32, [f32; 2], String, Mark)> {
+        let map = self.map.read(cx);
+        let (Some(notes), true) = (&map.notes, self.marks) else {
+            return Vec::new();
+        };
+        let size = self.size();
+        let on_screen = |p: Vec3| {
+            let [x, y, far] = self.camera.project(p, size)?;
+            let seen = x > 0. && y > 0. && x < size[0] as f32 && y < size[1] as f32;
+            (seen && far < 1500.).then_some([x, y])
+        };
+        let mut out: Vec<_> = notes
+            .action_marks
+            .iter()
+            .filter_map(|(kind, label, at, row)| {
+                Some((
+                    kind.color(),
+                    on_screen(*at)?,
+                    label.clone(),
+                    Mark::Action(*row),
+                ))
+            })
+            .take(LABELS)
+            .collect();
+        for (o, y) in &notes.objectives {
+            if let Some(at) = on_screen([o.x, y + 12., o.z]) {
+                out.push((o.color, at, o.label.clone(), Mark::Objective));
+            }
+        }
+        out
     }
 }
 
@@ -837,7 +1170,7 @@ impl Render for Viewport {
             .bg(gpui_kit::rgb(
                 (BACKGROUND[0] as u32) << 16 | (BACKGROUND[1] as u32) << 8 | BACKGROUND[2] as u32,
             ))
-            .when(self.placing.is_some(), |d| d.cursor_crosshair())
+            .when(self.mode != Mode::Select, |d| d.cursor_crosshair())
             .child(
                 canvas(
                     move |b, _, cx| {
@@ -885,11 +1218,54 @@ impl Render for Viewport {
                     .rounded(px(3.))
                     .text_size(px(11.))
                     .bg(rgba(0x00000070))
-                    .child(match &self.placing {
-                        Some(model) => format!("Click on the map to place {model}. Esc stops."),
-                        None => "Drag: go round · Right: look · Middle: slide · Wheel: nearer · W A S D Q E: fly".into(),
-                    }),
+                    .child(self.hint()),
             )
+            .children(match &self.press {
+                Some(Press {
+                    drag: Drag::Box,
+                    from,
+                    last,
+                    moved: true,
+                }) => Some(
+                    div()
+                        .absolute()
+                        .left(px(from[0].min(last[0])))
+                        .top(px(from[1].min(last[1])))
+                        .w(px((from[0] - last[0]).abs()))
+                        .h(px((from[1] - last[1]).abs()))
+                        .border_1()
+                        .border_color(theme::focus_border())
+                        .bg(rgba(0x3e8bff30)),
+                ),
+                _ => None,
+            })
+            .children(self.mark_labels(cx).into_iter().map(|m| {
+                let (color, [x, y], label, go) = m;
+                let weak = cx.entity().downgrade();
+                div()
+                    .id((
+                        "map-mark",
+                        x.to_bits() as usize ^ (y.to_bits() as usize) << 32,
+                    ))
+                    .absolute()
+                    .left(px(x - 7.))
+                    .top(px(y - 14.))
+                    .size(px(14.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgba(0x000000b0))
+                    .bg(gpui_kit::rgb(color))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |_, cx| match &go {
+                            Mark::Action(row) => cx.emit(Go::Action(*row)),
+                            Mark::Objective => cx.emit(Go::Mission),
+                        });
+                    })
+            }))
             .children(note.map(|n| {
                 div()
                     .absolute()
