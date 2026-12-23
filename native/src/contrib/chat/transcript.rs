@@ -352,6 +352,20 @@ impl Transcript {
         }
     }
 
+    /// Puts an item in right after another (at the end when that one is gone), or in its place when it is there.
+    pub fn put_after(&mut self, id: &str, item: ChatItem) {
+        let after = self.at.get(id).map(|i| i + 1);
+        match after.filter(|_| !self.at.contains_key(item.id())) {
+            Some(i) => {
+                self.items.insert(i, item);
+                for (i, item) in self.items.iter().enumerate().skip(i) {
+                    self.at.insert(item.id().to_owned(), i);
+                }
+            }
+            None => self.upsert(item),
+        }
+    }
+
     pub fn remove(&mut self, id: &str) {
         self.items.retain(|i| i.id() != id);
         self.at = self
@@ -910,5 +924,22 @@ mod tests {
         // Claude Code ended.
         t.settle();
         assert!(status(&t, "r2") == Answer::Denied);
+    }
+
+    #[test]
+    fn puts_a_card_under_its_call() {
+        let card = |id: &str| ChatItem::Other {
+            id: id.into(),
+            value: json!({}),
+        };
+        let mut t = Transcript::default();
+        t.upsert(card("a"));
+        t.upsert(card("b"));
+        t.put_after("a", card("p"));
+        t.put_after("b", card("p"));
+        t.put_after("gone", card("q"));
+        let ids: Vec<_> = t.items.iter().map(|i| i.id()).collect();
+        assert_eq!(ids, ["a", "p", "b", "q"]);
+        assert_eq!(t.get("b").unwrap().id(), "b");
     }
 }

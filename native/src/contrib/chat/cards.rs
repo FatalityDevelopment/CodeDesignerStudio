@@ -44,6 +44,14 @@ pub enum Card {
         labels: Vec<Label>,
         said: String,
     },
+    /// What a function calls.
+    Graph {
+        root: super::graph_card::Node,
+        cpu: Option<String>,
+        text: String,
+    },
+    /// A game object's fields.
+    Struct(super::struct_card::Object),
 }
 
 /// A Studio tool's own name (`mcp__studio__cheat_add` → cheat_add).
@@ -62,11 +70,21 @@ fn tight(listing: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// Whether a call's card stays in the chat when its neighbours fold to a line: what changed the game or its lists.
+/// Whether a call's card stays in the chat when its neighbours fold to a line: what changed the game or its lists, and what
+/// is there to go on using.
 pub fn keeps(name: &str) -> bool {
     matches!(
         studio_tool(name),
-        Some("cheat_add" | "cheat_edit" | "cheat_apply" | "label_add" | "label_add_batch")
+        Some(
+            "cheat_add"
+                | "cheat_edit"
+                | "cheat_apply"
+                | "label_add"
+                | "label_add_batch"
+                | "code_callgraph"
+                | "struct_show"
+                | "tool_struct_find"
+        )
     )
 }
 
@@ -131,6 +149,18 @@ pub fn card(name: &str, input: &Value, result: &str) -> Option<Card> {
         }
         Some("label_add") => labels(vec![input]),
         Some("label_add_batch") => labels(input.get("labels")?.as_array()?.iter().collect()),
+        Some("code_callgraph") => {
+            let depth = ai_tools::count(input, "depth", 2).clamp(1, 4) as usize;
+            Some(Card::Graph {
+                root: super::graph_card::parse(result, depth)?,
+                cpu: s("cpu"),
+                text: said(),
+            })
+        }
+        Some("struct_show") => super::struct_card::shown(input, result).map(Card::Struct),
+        Some("tool_struct_find") => {
+            super::struct_card::found(s("name"), address()?, result).map(Card::Struct)
+        }
         Some("code_listing") => Some(Card::Code {
             address: address(),
             text: tight(result),

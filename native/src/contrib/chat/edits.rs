@@ -14,8 +14,9 @@ pub const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 pub const SNAPSHOT_HOOK: &str = "cds-snapshot";
 
 /// Tools that change the running game, by the end of their name (any emulator's MCP server, or Studio's).
-const GAME_WRITES: [&str; 9] = [
+const GAME_WRITES: [&str; 10] = [
     "write_memory",
+    "memory_patch",
     "set_register",
     "cds_apply",
     "set_patch",

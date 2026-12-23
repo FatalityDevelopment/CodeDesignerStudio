@@ -4,6 +4,7 @@
 //! conversation itself is gone, Claude is given the saved chat as text instead of starting from nothing.
 
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
@@ -273,6 +274,37 @@ pub fn read_session(config: &Path, session: &str) -> Option<Transcript> {
     (!t.items.is_empty()).then_some(t)
 }
 
+/// Where a conversation is branched to ask one of its messages differently: the last thing in it before the
+/// message with this text that `later` others with the same text come after (an earlier part of the chat may have been
+/// in another conversation, so they are counted from the end). None when the message is not found or begins the conversation (or what is
+/// left of it after a compaction).
+pub fn branch_point(config: &Path, session: &str, text: &str, later: usize) -> Option<String> {
+    let file = std::fs::File::open(log_file(config, session)?).ok()?;
+    // Each line's kind and the one before it, by its id.
+    let mut lines: HashMap<String, (bool, Option<String>)> = HashMap::new();
+    let mut found = Vec::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        let Some(id) = s("uuid") else { continue };
+        if typed(&v).is_some_and(|t| t == text.trim()) {
+            found.push(s("parentUuid"));
+        }
+        let said = matches!(s("type").as_deref(), Some("assistant" | "user"));
+        lines.insert(id, (said, s("parentUuid")));
+    }
+    let nth = found.len().checked_sub(later + 1)?;
+    let mut at = found.swap_remove(nth)?;
+    loop {
+        match lines.remove(&at)? {
+            (true, _) => return Some(at),
+            (false, before) => at = before?,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +415,37 @@ mod tests {
         assert!(matches!(&t.items[2], ChatItem::Tool { result: Some(r), .. } if r == "a.txt"));
         assert!(matches!(&t.items[3], ChatItem::Text { text, .. } if text == "Found it."));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_where_to_branch() {
+        let config = config("branch");
+        let line = |kind: &str, id: &str, before: Option<&str>, text: &str| {
+            json!({"type": kind, "uuid": id, "parentUuid": before, "cwd": "/w",
+                "message": {"role": kind, "content": text}})
+        };
+        write(
+            &config,
+            "aaaa-1",
+            &[
+                line("user", "u1", None, "again"),
+                json!({"type": "attachment", "uuid": "x1", "parentUuid": "u1"}),
+                line("assistant", "a1", Some("x1"), "Yes."),
+                json!({"type": "attachment", "uuid": "x2", "parentUuid": "a1"}),
+                line(
+                    "user",
+                    "u2",
+                    Some("x2"),
+                    "again\n\n<studio-context>\nx\n</studio-context>",
+                ),
+                line("assistant", "a2", Some("u2"), "Yes."),
+            ],
+        );
+        let at = |text: &str, later| branch_point(&config, "aaaa-1", text, later);
+        assert_eq!(at("again", 0).as_deref(), Some("a1"));
+        assert_eq!(at("again", 1), None, "nothing is before it");
+        assert_eq!(at("again", 2), None);
+        assert_eq!(branch_point(&config, "bbbb-2", "again", 0), None);
+        std::fs::remove_dir_all(&config).unwrap();
     }
 }

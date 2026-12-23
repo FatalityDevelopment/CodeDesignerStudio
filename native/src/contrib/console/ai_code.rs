@@ -285,7 +285,7 @@ async fn read(cx: &mut AsyncApp, space: String, at: u64, length: u64) -> Result<
 }
 
 /// Runs an async tool body and answers with what it gives.
-fn spawn_tool(
+pub(super) fn spawn_tool(
     cx: &mut App,
     done: Done,
     body: impl AsyncFnOnce(&mut AsyncApp) -> Result<String, String> + 'static,
