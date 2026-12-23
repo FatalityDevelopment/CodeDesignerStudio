@@ -4,6 +4,7 @@
 //! get their own cards), and the input picks the model, effort and what Claude may do without asking.
 
 mod accounts;
+mod allowed;
 mod cards;
 mod claude_info;
 pub mod code;
@@ -11,14 +12,17 @@ mod code_actions;
 mod customizations;
 mod display;
 mod edits;
+mod graph_card;
 mod images;
 mod links;
 mod look;
 mod manager;
 mod mcp;
+mod patch_card;
 mod resume;
 mod session;
 mod stop_card;
+mod struct_card;
 pub mod studio;
 mod suggest;
 mod tab;
@@ -275,6 +279,45 @@ fn chat_in_side_bar(cx: &App) -> bool {
     .unwrap_or(false)
 }
 
+fn allowed_project(cx: &mut App) -> Option<PathBuf> {
+    session(cx)
+        .read(cx)
+        .project()
+        .or_else(|| crate::contrib::files::folder(cx))
+}
+
+/// What Claude may always do in the open project; picking one takes it away.
+fn manage_allowed(window: &mut Window, cx: &mut App) {
+    use crate::{
+        platform::commands::RunCommand,
+        workbench::quick_input::{self, QuickPickItem},
+    };
+    let Some(project) = allowed_project(cx) else {
+        return crate::platform::notifications::info(cx, "Open a folder first.");
+    };
+    let list = allowed::list(&project);
+    if list.is_empty() {
+        return crate::platform::notifications::info(
+            cx,
+            "Nothing is always allowed in this project. Choose Always in This Project when Claude asks.",
+        );
+    }
+    let items = list
+        .into_iter()
+        .map(|key| {
+            // Claude shapes these: one line, not a wall of text.
+            let title = allowed::title(&key).replace('\n', " ");
+            QuickPickItem {
+                label: title.into(),
+                keys: None,
+                keywords: Vec::new(),
+                run: RunCommand::with_arg("workbench.action.chat.askAgain", key),
+            }
+        })
+        .collect();
+    quick_input::show("Pick one for Claude to ask about again", items, window, cx);
+}
+
 /// Whether one of the chat's extras is on: its own setting, unless Classic view turns them all off.
 fn view_on(cx: &App, key: &str) -> bool {
     !configuration::get_bool(cx, "chat.view.classic") && configuration::get_bool(cx, key)
@@ -447,6 +490,8 @@ pub struct ChatView {
     find: Option<Entity<gpui_kit::component::input::InputState>>,
     /// The open folder's files, for @ (read when @ is typed, again after a while).
     files: Option<(Instant, Vec<String>)>,
+    /// The message being asked differently: what is sent next begins a branch of the chat before it.
+    editing: Option<String>,
     /// Busy at the last draw, to tell when a turn ends.
     was_busy: bool,
     _subscriptions: Vec<Subscription>,
@@ -490,6 +535,7 @@ impl ChatView {
             wide,
             find: None,
             files: None,
+            editing: None,
             was_busy: false,
             _subscriptions: vec![enter],
         };
@@ -506,6 +552,7 @@ impl ChatView {
         self.open.clear();
         self.choices.clear();
         self.agent = None;
+        self.editing = None;
         self.thinking.clear();
         self.tasks_closed = None;
         self.preview = None;
@@ -599,6 +646,19 @@ impl ChatView {
         let options = options(cx);
         let attachments = std::mem::take(&mut self.attachments);
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        if let Some(item) = self.editing.take() {
+            let config = accounts::config_dir(&options.auth);
+            if let Some(branch) = self.session.read(cx).branched(&item, &config) {
+                // This view changes to the branch, so once it is no longer being updated.
+                cx.defer(move |cx| {
+                    let branch = cx.new(|_| branch);
+                    open_session(branch.clone(), cx);
+                    branch.update(cx, |s, cx| s.send(text, attachments, options, cx));
+                });
+                self.scroll.scroll_to_bottom();
+                return;
+            }
+        }
         storage::set("chat.active", self.session.read(cx).id.as_str());
         self.session
             .update(cx, |s, cx| s.send(text, attachments, options, cx));
@@ -1274,6 +1334,41 @@ fn render_card(id: &str, card: &cards::Card, cx: &App) -> AnyElement {
                     )
                 })
         }
+        Card::Graph { root, cpu, text } => {
+            let list = vec![
+                graph_card::callers_button(id, root.address, cpu.clone()),
+                copy(text),
+            ];
+            frame
+                .child(
+                    head(icons::LIST_TREE, "Call graph".into(), root.name.clone())
+                        .child(actions(list)),
+                )
+                .child(graph_card::body(id, root, cpu))
+        }
+        Card::Struct(object) => {
+            let address = object.address;
+            let state = struct_card::state(object, cx);
+            let list = vec![
+                small_action(
+                    key("go"),
+                    "Memory",
+                    "Show this object in Memory",
+                    move |window, cx| links::show_memory(address, window, cx),
+                )
+                .into_any_element(),
+            ];
+            frame
+                .child(
+                    head(
+                        icons::SYMBOL_FIELD,
+                        object.name.clone(),
+                        format!("{address:08X} \u{b7} {state}"),
+                    )
+                    .child(actions(list)),
+                )
+                .child(struct_card::body(id, object, cx))
+        }
         Card::Labels { labels, said } => {
             const MAX: usize = 12;
             let more = labels.len().saturating_sub(MAX);
@@ -1398,7 +1493,7 @@ impl ChatView {
                         let id = item_id;
                         let restorable = self.session.read(cx).can_restore(&id);
                         let (copy, edit) = (text.clone(), text.clone());
-                        let restore_id = id.clone();
+                        let (restore_id, edit_id) = (id.clone(), id.clone());
                         d.child(
                             div()
                                 .flex()
@@ -1423,9 +1518,23 @@ impl ChatView {
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(theme::foreground()))
                                         .child("Edit")
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new("Ask this differently, in a branch of the chat from here")
+                                                .build(w, cx)
+                                        })
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, window, cx| {
                                                 let text = edit.clone();
+                                                let pictures = this
+                                                    .session
+                                                    .read(cx)
+                                                    .transcript
+                                                    .images
+                                                    .get(&edit_id)
+                                                    .cloned();
+                                                this.attachments = pictures.unwrap_or_default();
+                                                this.editing = Some(edit_id.clone());
+                                                cx.notify();
                                                 this.input.update(cx, |s, cx| {
                                                     s.set_value(text, window, cx);
                                                     s.focus(window, cx);
@@ -1695,6 +1804,11 @@ impl ChatView {
                 if value.get("kind").and_then(Value::as_str) == Some("edits") =>
             {
                 self.render_edits(value, cx)
+            }
+            ChatItem::Other { value, .. }
+                if value.get("kind").and_then(Value::as_str) == Some("patch") =>
+            {
+                return patch_card::render(value, self.session.clone(), cx);
             }
             ChatItem::Other { .. } => return None,
         })
@@ -2848,6 +2962,12 @@ impl ChatView {
     ) -> AnyElement {
         let d = describe_tool(tool, input);
         let (a, b, c) = (id.to_owned(), id.to_owned(), id.to_owned());
+        let project = self
+            .session
+            .read(cx)
+            .project()
+            .filter(|_| status == Answer::Pending)
+            .and_then(|p| Some((allowed::key(tool, input, &p)?, p, id.to_owned())));
         Self::permission_card(status)
             .child(
                 div()
@@ -2872,6 +2992,18 @@ impl ChatView {
                             .tooltip(|w, cx| Tooltip::new("Allow this (this command, or this tool) for the rest of the chat").build(w, cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(&b, Decision::Always, None, None, cx))),
                     )
+                    .children(project.map(|(key, folder, p)| {
+                        let tip = format!(
+                            "Allow this in every chat in {}: {}",
+                            folder.display(),
+                            allowed::title(&key)
+                        );
+                        button(format!("project-{p}"), "Always in This Project", false)
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.answer(&p, Decision::Project, None, None, cx)
+                            }))
+                    }))
                     .child(button(format!("deny-{c}"), "Deny", false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.answer(&c, Decision::Deny, None, None, cx)
                     })))
@@ -3888,7 +4020,10 @@ impl Render for ChatView {
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
-                    if this.preview.take().is_some() || this.find.take().is_some() {
+                    if this.preview.take().is_some()
+                        || this.find.take().is_some()
+                        || this.editing.take().is_some()
+                    {
                         cx.notify();
                     } else if this.session.read(cx).busy {
                         this.session.update(cx, |s, _| s.interrupt());
@@ -3923,6 +4058,7 @@ impl Render for ChatView {
             )
             .children(tasks)
             .children(stop)
+            .children(self.render_editing(wide, cx))
             .child(
                 div()
                     .w_full()
@@ -3934,6 +4070,44 @@ impl Render for ChatView {
 }
 
 impl ChatView {
+    /// Over the input while an earlier message is edited: what sending does, and a way out.
+    fn render_editing(&self, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.editing.as_ref()?;
+        Some(
+            div()
+                .w_full()
+                .when(wide, |d| d.max_w(px(COLUMN)).mx_auto())
+                .child(
+                    div()
+                        .mx(px(10.))
+                        .mt(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(colour::toolbar())
+                        .border_1()
+                        .border_color(colour::border())
+                        .text_size(px(12.))
+                        .child(icon(icons::GIT_BRANCH, px(14.)).text_color(colour::label()))
+                        .child(div().flex_1().min_w_0().child(
+                            "Sending begins a branch from this message. This chat stays as it is; files and the game do too.",
+                        ))
+                        .child(button("chat-edit-cancel", "Cancel", false).on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.editing = None;
+                                this.attachments.clear();
+                                this.input.update(cx, |s, cx| s.set_value("", window, cx));
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Under a chat whose last turn was cut off: Continue, or the message again when Claude had not begun.
     fn render_cut_off(&self, items: &[ChatItem], cx: &mut Context<Self>) -> AnyElement {
         let begun = !matches!(items.last(), Some(ChatItem::User { .. }));
@@ -4548,6 +4722,29 @@ pub fn activate(cx: &mut App) {
             })
             .category("Chat")
             .enabled(busy),
+            &[],
+        ),
+        (
+            Command::new(
+                "workbench.action.chat.manageAllowed",
+                "Always Allowed in This Project...",
+                manage_allowed,
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
+            Command::with_arg(
+                "workbench.action.chat.askAgain",
+                "Ask Again",
+                |key, _, cx| {
+                    if let (Some(key), Some(project)) = (key, allowed_project(cx)) {
+                        allowed::remove(&key, &project);
+                    }
+                },
+            )
+            .category("Chat")
+            .hidden(),
             &[],
         ),
         (

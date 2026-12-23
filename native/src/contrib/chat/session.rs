@@ -20,6 +20,8 @@ use futures::{
 use gpui_kit::{App, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use serde_json::{Value, json};
 
+use crate::contrib::console::patches;
+
 use super::transcript::{Answer, ChatItem, ToolStatus, Transcript};
 
 /// What a message is sent with: the chat's settings when it was sent.
@@ -86,7 +88,7 @@ fn stopped_by_user(result: &mut Value) {
 }
 
 /// The command-line arguments for a chat's Claude Code process.
-pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
+pub fn claude_args(options: &Options, resume: Option<&str>, fork: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -129,6 +131,11 @@ pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
     }
     if let Some(id) = resume {
         args.extend(["--resume".into(), id.to_owned()]);
+        // A copy of the conversation as far as this message, under an id of its own.
+        if let Some(at) = fork {
+            args.push("--fork-session".into());
+            args.extend(["--resume-session-at".into(), at.to_owned()]);
+        }
     }
     args
 }
@@ -333,6 +340,10 @@ pub struct ChatSession {
     runs: u64,
     stderr: Arc<Mutex<String>>,
     always_allow: HashSet<String>,
+    /// A branch not begun yet: where in the conversation it came from (still its session id) it branches off.
+    fork: Option<String>,
+    /// Calls that write the game's memory, running now: where, and what was there (None: the tool tells itself).
+    patches: HashMap<String, Option<(patches::Place, Vec<u8>)>>,
     /// Messages sent while a turn ran, waiting for it to end.
     queue: Vec<(String, String, Options)>,
     /// The message the turn now running was sent with: sent again in a new conversation when Claude Code no longer
@@ -519,6 +530,8 @@ impl ChatSession {
             runs: 0,
             stderr: Arc::new(Mutex::new(String::new())),
             always_allow: HashSet::new(),
+            fork: None,
+            patches: HashMap::new(),
             queue: Vec::new(),
             delivered: None,
             requests: 0,
@@ -605,6 +618,7 @@ impl ChatSession {
             .get("sessionId")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        session.fork = saved.get("fork").and_then(Value::as_str).map(str::to_owned);
         session.unsent = waiting
             .into_iter()
             .map(|(id, text)| {
@@ -624,6 +638,53 @@ impl ChatSession {
         session.folder = Some(from.folder.clone());
         agent_log(&session.transcript.items, &mut session.logged);
         Some(session)
+    }
+
+    /// This chat as it was before one of its messages, as a chat of its own (this one stays as it is). Claude goes on
+    /// with a copy of the conversation up to there; when there is none to copy, it is given the messages as text.
+    pub fn branched(&self, item_id: &str, config: &Path) -> Option<Self> {
+        let items = &self.transcript.items;
+        let at = items.iter().position(|i| i.id() == item_id)?;
+        let ChatItem::User { text, .. } = &items[at] else {
+            return None;
+        };
+        let same = |i: &&ChatItem| matches!(i, ChatItem::User { text: t, queued: false, .. } if t.trim() == text.trim());
+        let later = items[at + 1..].iter().filter(same).count();
+        let answered = super::resume::has_answer(&items[..at]);
+        // Itself not begun yet: it branches off the same conversation.
+        let fork = self
+            .transcript
+            .session_id
+            .as_deref()
+            .filter(|_| answered)
+            .and_then(|id| super::resume::branch_point(config, id, text, later));
+        let mut saved = self.to_saved();
+        if let Some(list) = saved.get_mut("items").and_then(Value::as_array_mut) {
+            list.truncate(at);
+        }
+        if fork.is_none() {
+            saved["sessionId"] = Value::Null;
+            saved["folder"] = Value::Null;
+        }
+        saved["fork"] = json!(fork);
+        saved["created"] = now_ms().into();
+        saved["updated"] = now_ms().into();
+        let mut branch = Self::from_saved(&new_id(), &saved);
+        let kept: HashSet<String> = branch
+            .transcript
+            .items
+            .iter()
+            .map(|i| i.id().to_owned())
+            .collect();
+        branch.transcript.images.retain(|id, _| kept.contains(id));
+        branch.unsent.clear();
+        branch.title = if at == 0 {
+            // Named by what it asks.
+            "New Chat".into()
+        } else {
+            format!("{} (branch)", self.title.trim_end_matches(" (branch)"))
+        };
+        Some(branch)
     }
 
     /// Not saved again: its file was deleted.
@@ -668,6 +729,7 @@ impl ChatSession {
         json!({
             "id": self.id, "title": self.title, "created": self.created, "updated": self.updated,
             "sessionId": self.transcript.session_id,
+            "fork": self.fork,
             "items": self.transcript.items.iter().map(ChatItem::to_json).collect::<Vec<_>>(),
             "account": self.account,
             "folder": self.folder,
@@ -740,6 +802,7 @@ impl ChatSession {
             && conversation_store(&self.account) != conversation_store(&account)
         {
             self.transcript.session_id = None;
+            self.fork = None;
             self.folder = None;
             self.notice(
                 false,
@@ -770,7 +833,11 @@ impl ChatSession {
         self.folder = Some(cwd.clone());
         let mut command = Command::new(&path);
         command
-            .args(claude_args(options, self.transcript.session_id.as_deref()))
+            .args(claude_args(
+                options,
+                self.transcript.session_id.as_deref(),
+                self.fork.as_deref(),
+            ))
             .current_dir(&cwd)
             .env("CLAUDE_CODE_ENTRYPOINT", "code-designer")
             // The subscription login is used only when no key is in the environment.
@@ -893,10 +960,7 @@ impl ChatSession {
         self.waiting.clear();
         self.transcript.settle();
         // Older versions of Claude Code say so here only, not as a result.
-        let lost = self
-            .stderr
-            .lock()
-            .is_ok_and(|e| e.contains(NO_CONVERSATION));
+        let lost = self.stderr.lock().is_ok_and(|e| is_lost(&e));
         if lost && self.transcript.session_id.is_some() {
             self.conversation_lost(cx);
             return;
@@ -943,6 +1007,7 @@ impl ChatSession {
     fn conversation_lost(&mut self, cx: &mut Context<Self>) {
         self.stop();
         self.transcript.session_id = None;
+        self.fork = None;
         self.folder = None;
         if super::resume::has_answer(&self.transcript.items) {
             self.notice(
@@ -1042,8 +1107,14 @@ impl ChatSession {
         {
             stopped_by_user(&mut line);
         }
+        let resumed = self.transcript.session_id.clone();
         self.transcript.ingest(&line);
+        if self.transcript.session_id != resumed {
+            // The branch has its own conversation now.
+            self.fork = None;
+        }
         self.track_edits();
+        self.track_patches(cx);
         self.log_agents(cx);
         let kind = |k: &str| line.get(k).and_then(Value::as_str);
         // Now the conversation can be gone on with: kept at once, not only when the turn ends.
@@ -1071,6 +1142,11 @@ impl ChatSession {
             .and_then(|p| p.fingerprint.cwd.clone())
     }
 
+    /// The folder Claude works in, when it is a project and not merely the user's own folder.
+    pub fn project(&self) -> Option<PathBuf> {
+        self.cwd().filter(|c| !super::edits::same(c, &home()))
+    }
+
     /// Before a file edit or a change to the game runs (the snapshot hook): the file is saved, or the game's state
     /// (once a turn); then the tool may run.
     fn before_tool(&mut self, request_id: String, input: Value, cx: &mut Context<Self>) {
@@ -1083,6 +1159,32 @@ impl ChatSession {
         if let Some(path) = super::edits::edited_path(&tool, &tool_input, self.cwd().as_deref()) {
             self.edits.snapshot(&path);
         }
+        let call = input
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(call) = call {
+            if patches::tells(&tool) {
+                self.patches.insert(call, None);
+            } else if let Some(place) = patches::place(&tool, &tool_input, cx) {
+                cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                    let before = patches::read(&place, cx).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(before) = before {
+                            this.patches.insert(call, Some((place, before)));
+                        }
+                        this.keep_state(request_id, tool, cx);
+                    });
+                })
+                .detach();
+                return;
+            }
+        }
+        self.keep_state(request_id, tool, cx);
+    }
+
+    /// Keeps the game's state before the turn's first change to it; then the tool may run.
+    fn keep_state(&mut self, request_id: String, tool: String, cx: &mut Context<Self>) {
         let needs_state = super::edits::writes_game(&tool)
             && self.edits.current().is_some_and(|t| t.state.is_none());
         if !needs_state {
@@ -1103,6 +1205,130 @@ impl ChatSession {
                 });
             }),
         );
+    }
+
+    /// Writes to the game that ran: each gets a card with what it changed.
+    fn track_patches(&mut self, cx: &mut Context<Self>) {
+        if self.patches.is_empty() {
+            return;
+        }
+        let ended: Vec<(String, bool, String)> = self
+            .transcript
+            .items
+            .iter()
+            .rev()
+            .filter_map(|i| match i {
+                ChatItem::Tool {
+                    id, status, result, ..
+                } if *status != ToolStatus::Running && self.patches.contains_key(id) => Some((
+                    id.clone(),
+                    *status == ToolStatus::Done,
+                    result.clone().unwrap_or_default(),
+                )),
+                _ => None,
+            })
+            .collect();
+        for (call, ran, result) in ended {
+            let before = self.patches.remove(&call).flatten();
+            if !ran {
+                continue;
+            }
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let (place, before, after) = match before {
+                    Some((place, before)) => {
+                        let after = patches::read(&place, cx).await?;
+                        (place, before, after)
+                    }
+                    None => patches::told(&result)?,
+                };
+                let value = patches::record(place, before, after, cx).await?;
+                this.update(cx, |this, cx| this.put_patch(&call, value, cx))
+                    .ok()
+            })
+            .detach();
+        }
+    }
+
+    fn put_patch(&mut self, call: &str, mut value: Value, cx: &mut Context<Self>) {
+        let id = format!("patch:{call}");
+        value["id"] = id.clone().into();
+        self.transcript
+            .put_after(call, ChatItem::Other { id, value });
+        self.save();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Puts back what a patch changed, or (undone) applies it again. Memory something else wrote since is left as it
+    /// is unless `force`.
+    pub fn switch_patch(&mut self, id: &str, force: bool, cx: &mut Context<Self>) {
+        let Some(ChatItem::Other { value, .. }) = self.transcript.get(id).cloned() else {
+            return;
+        };
+        let bytes = |k: &str| value.get(k)?.as_str().and_then(patches::bytes_of);
+        let (Some(before), Some(after), Some(address), Some(space)) = (
+            bytes("before"),
+            bytes("after"),
+            value.get("address").and_then(Value::as_u64),
+            value.get("space").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        let place = patches::Place {
+            space: space.to_owned(),
+            address,
+            length: before.len(),
+        };
+        let undone = value.get("undone").and_then(Value::as_bool) == Some(true);
+        let (expected, want) = if undone {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        let game = value.get("game").and_then(Value::as_str);
+        if game.is_some() && patches::game(cx).as_deref() != game {
+            let game = game.unwrap_or_default();
+            crate::platform::notifications::info(
+                cx,
+                format!("This patch is for {game}, which is not running."),
+            );
+            return;
+        }
+        let id = id.to_owned();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let done = patches::put(&place, &expected, want, force, cx).await;
+            let _ = this.update(cx, |this, cx| match done {
+                Ok(()) => {
+                    let Some(ChatItem::Other { mut value, .. }) = this.transcript.get(&id).cloned()
+                    else {
+                        return;
+                    };
+                    value["undone"] = json!(!undone);
+                    this.transcript.upsert(ChatItem::Other { id, value });
+                    this.save();
+                    cx.emit(Changed);
+                    cx.notify();
+                }
+                Err(patches::Problem::Changed) => {
+                    let weak = cx.entity().downgrade();
+                    crate::platform::notifications::with_action(
+                        cx,
+                        format!(
+                            "{:08X} was changed again since, so it was left as it is.",
+                            place.address
+                        ),
+                        "Write It Anyway",
+                        move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| this.switch_patch(&id, true, cx));
+                        },
+                    );
+                }
+                Err(patches::Problem::Other(e)) => {
+                    crate::platform::notifications::info(cx, format!("Not changed: {e}"))
+                }
+            });
+        })
+        .detach();
     }
 
     /// Edits seen in the stream: saved as they start (when the hook did not run), listed once they ran.
@@ -1333,7 +1559,10 @@ impl ChatSession {
                     .unwrap_or("tool")
                     .to_owned();
                 let input = request.get("input").cloned().unwrap_or(json!({}));
-                if self.always_allow.contains(&permission_key(&tool, &input)) {
+                let in_project = self
+                    .project()
+                    .is_some_and(|p| super::allowed::has(&tool, &input, &p));
+                if in_project || self.always_allow.contains(&permission_key(&tool, &input)) {
                     self.respond(
                         &request_id,
                         json!({ "behavior": "allow", "updatedInput": input }),
@@ -1392,6 +1621,12 @@ impl ChatSession {
         } else {
             if decision == Decision::Always {
                 self.always_allow.insert(permission_key(&tool_name, &input));
+            }
+            if decision == Decision::Project
+                && let Some(project) = self.project()
+                && let Some(key) = super::allowed::key(&tool_name, &input, &project)
+            {
+                super::allowed::add(key, &project);
             }
             let mut updated = input.clone();
             if let (Some(answers), Some(obj)) = (answers, updated.as_object_mut())
@@ -1601,7 +1836,10 @@ impl Drop for ChatSession {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Decision {
     Allow,
+    /// For the rest of the chat.
     Always,
+    /// In every chat in this folder.
+    Project,
     Deny,
 }
 
@@ -1637,6 +1875,13 @@ fn is_builtin_command(text: &str) -> bool {
 /// What Claude Code says when the conversation to resume is gone.
 const NO_CONVERSATION: &str = "No conversation found";
 
+/// What it says when the message to branch at is not in it (compacted away).
+const NO_MESSAGE: &str = "No message found with message.uuid";
+
+fn is_lost(error: &str) -> bool {
+    error.contains(NO_CONVERSATION) || error.contains(NO_MESSAGE)
+}
+
 /// A failed result because the conversation to resume is gone ("No conversation found with session ID: …").
 fn lost_conversation(result: &Value) -> bool {
     result.get("is_error").and_then(Value::as_bool) == Some(true)
@@ -1646,7 +1891,7 @@ fn lost_conversation(result: &Value) -> bool {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .any(|e| e.contains(NO_CONVERSATION))
+            .any(is_lost)
 }
 
 #[cfg(test)]
@@ -1677,7 +1922,7 @@ mod tests {
             permission_mode: "plan".into(),
             ..Default::default()
         };
-        let args = claude_args(&options, Some("s1"));
+        let args = claude_args(&options, Some("s1"), None);
         assert_eq!(
             &args[..5],
             [
@@ -1704,7 +1949,7 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            !claude_args(&ask, None)
+            !claude_args(&ask, None, None)
                 .iter()
                 .any(|a| a == "--permission-mode")
         );
@@ -1857,7 +2102,7 @@ mod tests {
         assert_eq!(placed.cwd, Some(began.clone()));
         assert_eq!(placed.add_dir, Some(open.clone()));
         assert!(
-            claude_args(&placed, Some("s1"))
+            claude_args(&placed, Some("s1"), None)
                 .windows(2)
                 .any(|w| w[0] == "--add-dir" && Path::new(&w[1]) == open)
         );
@@ -1894,5 +2139,46 @@ mod tests {
         assert_eq!(text, "éé");
         keep_end(&mut text, 5);
         assert_eq!(text, "éé");
+    }
+
+    #[test]
+    fn a_branch_holds_what_came_before_the_message() {
+        let mut chat = ChatSession::new(new_id());
+        chat.title = "Jump".into();
+        chat.transcript.session_id = Some("s1".into());
+        let user = |id: &str, text: &str| json!({"kind": "user", "id": id, "text": text});
+        let items = [
+            user("u1", "Find it"),
+            json!({"kind": "text", "id": "x1", "text": "There."}),
+            user("u2", "Change it"),
+        ];
+        for i in items {
+            chat.transcript.upsert(ChatItem::from_json(&i).unwrap());
+        }
+        let config = Path::new("no-such-folder");
+        let branch = chat.branched("u2", config).unwrap();
+        let ids: Vec<_> = branch.transcript.items.iter().map(|i| i.id()).collect();
+        assert_eq!(ids, ["u1", "x1"]);
+        assert_eq!(branch.title, "Jump (branch)");
+        assert_ne!(branch.id, chat.id);
+        // No conversation of Claude Code's to copy: Claude is told what was said instead.
+        assert!(branch.transcript.session_id.is_none() && branch.fork.is_none());
+        assert_eq!(chat.transcript.items.len(), 3, "this one stays");
+        assert_eq!(chat.branched("u1", config).unwrap().title, "New Chat");
+        assert!(chat.branched("x1", config).is_none());
+
+        let args = claude_args(&Options::default(), Some("s1"), Some("m1"));
+        let at = args.iter().position(|a| a == "--resume").unwrap();
+        assert_eq!(
+            args[at..at + 5],
+            [
+                "--resume",
+                "s1",
+                "--fork-session",
+                "--resume-session-at",
+                "m1"
+            ]
+        );
+        assert!(is_lost("No message found with message.uuid of: m1"));
     }
 }

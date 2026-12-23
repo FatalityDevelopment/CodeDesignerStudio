@@ -651,6 +651,9 @@ pub fn register(cx: &mut App) {
                         }
                         out.push('\n');
                         out.push_str(&structs::c_struct(&name, base, size, &fields));
+                        if let Some(game) = cx.update(|cx| super::patches::game(cx)) {
+                            let _ = write!(out, "\nGame: {game}");
+                        }
                         out
                     });
                     cx.update(|cx| done(text, cx));

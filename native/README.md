@@ -148,6 +148,18 @@ The same split as `web/src`:
   flashes its taskbar button. Ask Claude is in the Cheat Manager, in Terminal (Ask Claude About Terminal Output) and in
   the Disassembly's and Memory's context menus: explain the function or the instruction, what the bytes are or how
   they are laid out, or a question you type, sent with the code or the selected bytes as they are now (`console/ask.rs`).
+- Edit on a message asks it differently in a branch: a chat of its own with what came before, going on in a copy of
+  Claude Code's conversation (`--fork-session`, from the message before it; `resume::branch_point`), or told what was
+  said when there is none. The first chat stays, and files and the game are not put back.
+- An approval offers Always in This Project too: a command exactly as it was, a site, a tool, or edits of files inside
+  the folder (not its `.git`, `.claude`, `.mcp.json` or `CLAUDE.md`). It is kept with the user's state, never in the
+  folder, which could else allow itself things (`chat/allowed.rs`). Chat > Always Allowed in This Project... takes
+  them back.
+- Cards for the game: a **patch** shows what a write to memory changed, before and after, as instructions where it is
+  code, with Undo and Apply Again; it asks first when something else wrote there since (`console/patches.rs`;
+  Studio's `memory_patch`, and Ps2Emulator's `write_memory` read around). A **call graph** opens and folds, reads
+  deeper when asked and lists callers (`chat/graph_card.rs`). A **struct** (`struct_show`, `tool_struct_find`) shows
+  its fields' values as the game runs, read only while it is on screen (`console/live_struct.rs`).
 - When the game stops at a breakpoint, watchpoint or exception, a card over the chat's input shows why, the code
   there, the registers that code uses (changed ones marked) and who called it, with Ask Claude Why, Ask… (your own
   question), Continue and the steps. It follows steps, goes when the game runs, folds and closes, and
