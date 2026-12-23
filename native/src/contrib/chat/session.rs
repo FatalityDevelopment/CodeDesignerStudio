@@ -64,6 +64,27 @@ impl Default for Options {
     }
 }
 
+/// What Claude is told of where its replies show, so it writes them for it. One line, without quotes: it goes on the
+/// command line.
+const REPLIES: &str = "Your replies show in the chat of Code Designer Studio, a debugger workbench for console games, as Markdown. \
+    Name the language of each code block: cds for Code Designer Script, mips, arm or x86 for assembly, listing for disassembly with its addresses, \
+    hexdump for memory, codes for raw cheat codes, registers for register values; they are coloured as in the Disassembly. \
+    A cds block that starts with an address line gets buttons that open it as a script and apply it to the running game. \
+    Write addresses as 0x00123450: they become links to the Disassembly. Link a file as [name](path:line) to open it in the editor. \
+    What the studio tools answer (listings, memory, cheats, labels) shows as a card under the call, so do not repeat it whole.";
+
+/// What ends a turn the user stopped.
+pub const STOPPED: &str = "You stopped Claude.";
+
+/// A stopped turn's result, which Claude Code reports as an error with its own diagnostics, as what it is.
+fn stopped_by_user(result: &mut Value) {
+    if result.get("is_error").and_then(Value::as_bool) == Some(true) {
+        result["subtype"] = Value::Null;
+        result["errors"] = Value::Null;
+        result["result"] = STOPPED.into();
+    }
+}
+
 /// The command-line arguments for a chat's Claude Code process.
 pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = [
@@ -99,6 +120,7 @@ pub fn claude_args(options: &Options, resume: Option<&str>) -> Vec<String> {
         args.push("--allowedTools".into());
         args.extend(options.allowed.iter().cloned());
     }
+    args.extend(["--append-system-prompt".into(), REPLIES.to_owned()]);
     if let Some(dir) = &options.add_dir {
         args.extend(["--add-dir".into(), dir.to_string_lossy().into_owned()]);
     }
@@ -299,11 +321,13 @@ pub struct ChatSession {
     pub busy: bool,
     account: Value,
     /// The folder the conversation began in: Claude Code goes on with it there.
-    folder: Option<PathBuf>,
+    pub folder: Option<PathBuf>,
     /// Messages a saved chat still had waiting in its queue, with their pictures: put back in the input.
     pub unsent: Vec<(String, Vec<String>)>,
     /// Deleted: not saved again.
     deleted: bool,
+    /// The user stopped this turn: its end is no error.
+    interrupted: bool,
     saved_at: Option<Instant>,
     process: Option<Process>,
     runs: u64,
@@ -489,6 +513,7 @@ impl ChatSession {
             folder: None,
             unsent: Vec::new(),
             deleted: false,
+            interrupted: false,
             saved_at: None,
             process: None,
             runs: 0,
@@ -948,6 +973,7 @@ impl ChatSession {
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         let changed = self.busy != busy;
         self.busy = busy;
+        self.interrupted &= !changed;
         cx.emit(Changed);
         cx.notify();
         if changed {
@@ -1009,6 +1035,12 @@ impl ChatSession {
                 return;
             }
             _ => {}
+        }
+        let mut line = line;
+        if line.get("type").and_then(Value::as_str) == Some("result")
+            && std::mem::take(&mut self.interrupted)
+        {
+            stopped_by_user(&mut line);
         }
         self.transcript.ingest(&line);
         self.track_edits();
@@ -1554,6 +1586,7 @@ impl ChatSession {
     pub fn interrupt(&mut self) {
         if self.process.is_some() && self.busy {
             let id = self.request_id();
+            self.interrupted = true;
             self.write(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }));
         }
     }
@@ -1619,6 +1652,22 @@ fn lost_conversation(result: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_the_user_stopped_is_not_an_error() {
+        let mut t = Transcript::default();
+        let mut line = json!({"type": "result", "is_error": true, "subtype": "error_during_execution",
+            "errors": ["[ede_diagnostic] result_type=user"]});
+        stopped_by_user(&mut line);
+        t.ingest(&line);
+        assert!(
+            matches!(t.items.last(), Some(ChatItem::Result { text: Some(x), .. }) if x == STOPPED)
+        );
+        // One that ended well just before stays as it is.
+        let mut line = json!({"type": "result", "is_error": false, "result": "done"});
+        stopped_by_user(&mut line);
+        assert_eq!(line["result"], "done");
+    }
 
     #[test]
     fn starts_claude_code_as_the_web_build_does() {
