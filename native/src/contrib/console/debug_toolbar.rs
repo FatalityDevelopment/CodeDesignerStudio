@@ -109,12 +109,25 @@ fn button(
         .into_any_element()
 }
 
+/// Whether the toolbar is on screen, docked or floating: other views then leave the run controls to it.
+pub fn shown(cx: &App) -> bool {
+    on_screen(
+        &configuration::get_string(cx, LOCATION),
+        target::console(cx).map(|c| c.state),
+    )
+}
+
+fn on_screen(location: &str, state: Option<State>) -> bool {
+    matches!(location, "docked" | "floating")
+        && matches!(state, Some(State::Connected | State::Launching))
+}
+
 /// The toolbar's buttons, while there is an emulator to control.
 fn buttons(cx: &App) -> Option<Vec<AnyElement>> {
-    let c = target::console(cx)?;
-    if !matches!(c.state, State::Connected | State::Launching) {
+    if !shown(cx) {
         return None;
     }
+    let c = target::console(cx)?;
     let paused = c.paused.is_some();
     let launched = c.launched;
     let ready = c.state == State::Connected && c.description.is_some();
@@ -271,4 +284,20 @@ pub fn render_floating(window: &mut Window, cx: &mut App) -> Option<AnyElement> 
             .children(buttons)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_on_screen_only_with_an_emulator_and_a_place() {
+        for location in ["docked", "floating"] {
+            assert!(on_screen(location, Some(State::Connected)));
+            assert!(on_screen(location, Some(State::Launching)));
+            assert!(!on_screen(location, Some(State::Exited)));
+            assert!(!on_screen(location, None));
+        }
+        assert!(!on_screen("hidden", Some(State::Connected)));
+    }
 }

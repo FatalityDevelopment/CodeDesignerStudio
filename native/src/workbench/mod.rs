@@ -54,8 +54,8 @@ pub struct Workbench {
     pub panel_container: &'static str,
     pub sidebar_width: f32,
     pub panel_height: f32,
-    /// Panes the user collapsed or expanded, by view id (registered defaults otherwise).
-    pub collapsed: HashMap<&'static str, bool>,
+    /// Panes the user collapsed or expanded, by view id (registered defaults otherwise); remembered.
+    pub collapsed: HashMap<String, bool>,
     /// Editor groups side by side; always at least one.
     pub groups: Vec<EditorGroup>,
     pub active_group: usize,
@@ -132,7 +132,9 @@ impl Workbench {
             panel_container,
             sidebar_width: storage::get_f32("layout.sideBarWidth", 300.),
             panel_height: storage::get_f32("layout.panelHeight", 250.),
-            collapsed: HashMap::new(),
+            collapsed: storage::get("layout.collapsedViews")
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
             groups: vec![EditorGroup::default()],
             active_group: 0,
             quick_input: None,
@@ -165,6 +167,7 @@ impl Workbench {
             ("layout.panelContainer", self.panel_container.into()),
             ("layout.sideBarWidth", f64::from(self.sidebar_width).into()),
             ("layout.panelHeight", f64::from(self.panel_height).into()),
+            ("layout.collapsedViews", serde_json::json!(self.collapsed)),
         ]);
     }
 
