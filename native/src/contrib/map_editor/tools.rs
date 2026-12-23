@@ -790,7 +790,7 @@ fn ready_view(args: &Value, m: &Map) -> Result<(Arc<Scene>, View), String> {
     let view = View {
         camera: camera(args, &scene)?,
         size: [side("width", 960), side("height", 600)],
-        background: super::viewport::BACKGROUND,
+        background: super::screen::BACKGROUND,
         hidden: [(Layer::Sky, "sky"), (Layer::Collision, "collision")]
             .into_iter()
             .filter(|(_, key)| flag(args, key) != Some(true))
@@ -801,7 +801,7 @@ fn ready_view(args: &Value, m: &Map) -> Result<(Arc<Scene>, View), String> {
             _ => Light::Baked,
         },
         selected: selected.into_iter().collect(),
-        outline: super::viewport::OUTLINE,
+        outline: super::screen::OUTLINE,
         ..View::default()
     };
     Ok((scene, view))

@@ -160,6 +160,11 @@ The same split as `web/src`:
   menu says. A model is placed with a click (P) or painted with a brush (B). The panels on the right have what is
   selected, the map's actions, its mission (objectives, actors, weapons, texts) and every edit made; the View menu
   has the layers, what is solid among them, shading, light, bookmarks and walking. M measures, N is the minimap.
+  Double-click a prop, or Map Editor: Open Models…, for the Model Editor: the package's models, their parts and
+  textures. 1 to 5 choose what a click takes (the model, a drawing, a batch, vertices, faces); it is moved, turned and
+  scaled as on the map, extruded, inset (I), copied, mirrored and added to with shapes or an OBJ. The UV editor is under
+  it. P paints the model's colours, T its texture; textures are replaced, added, imported and exported as PNG, and
+  palettes changed colour by colour. Models come from other packages and go out as OBJ. Undo and Save are the map's.
 - Controller (Run > Controller, or the Emulator view's controller button): the pack's controller picture, live.
   Click to press a button (Shift-click holds it), drag the sticks, and the keys bound in Console Setup work while it
   has the focus; what is sent lights up, and what the game reads is outlined once its pad word is known. The Joker

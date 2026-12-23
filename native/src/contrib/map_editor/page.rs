@@ -30,6 +30,7 @@ use super::{
     fields::Fields,
     maps::{self, Map},
     minimap::Minimap,
+    screen::Viewed,
     things::{Pick, Pivot, Placing, Snap},
     viewport::{CHANNEL, Go, Mode, Viewport},
 };
@@ -38,7 +39,7 @@ use crate::{
         icons::{self, Glyph, icon},
         storage,
     },
-    platform::{commands, configuration, dialogs, notifications},
+    platform::{configuration, dialogs, notifications},
     theme,
     workbench::{page, parts, quick_input},
 };
@@ -675,6 +676,16 @@ impl MapPage {
             .child(tip(save, text).when(dirty, |d| {
                 d.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
             }))
+            .child(
+                tip(
+                    page::tool("map-models", icons::LAYERS, None, true, false),
+                    "Edit the package's models and textures".into(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let path = this.path.clone();
+                    super::show_models(&path, None, window, cx);
+                })),
+            )
             .child(page::more("map-more").dropdown_menu(move |menu, _, _| {
                 let (copy, pack) = (weak.clone(), weak.clone());
                 menu.item(
@@ -872,8 +883,8 @@ impl MapPage {
                         menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
                             move |_, _, cx| {
                                 view.update(cx, |v, cx| {
-                                    v.camera.eye = [at[0], at[1], at[2]];
-                                    (v.camera.yaw, v.camera.pitch) = (at[3], at[4]);
+                                    v.screen.camera.eye = [at[0], at[1], at[2]];
+                                    (v.screen.camera.yaw, v.screen.camera.pitch) = (at[3], at[4]);
                                     v.redraw(cx);
                                 })
                             },
@@ -905,7 +916,7 @@ impl MapPage {
 
     fn add_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, view)) = &self.open else { return };
-        let c = view.read(cx).camera;
+        let c = view.read(cx).screen.camera;
         let map = self.path.display().to_string();
         let ask = move |name: String, _: &mut Window, _: &mut App| {
             let mut all = bookmarks(&map);
@@ -977,20 +988,7 @@ impl Render for MapPage {
             .flex_col()
             .text_size(px(13.));
         if !super::is_on(cx) {
-            let button = page::tool(
-                "map-packs",
-                icons::EXTENSIONS,
-                Some("Show Packs".into()),
-                true,
-                true,
-            )
-            .on_click(|_, window, cx| commands::execute("workbench.view.consoles", window, cx));
-            let text = "The Map Editor pack is disabled. Enable it to edit this map.";
-            return root.child(page::empty(
-                icons::GLOBE,
-                text,
-                Some(button.into_any_element()),
-            ));
+            return root.child(super::disabled());
         }
         let Some((_, view)) = self.open.clone() else {
             let text = match &self.problem {
@@ -999,7 +997,7 @@ impl Render for MapPage {
             };
             return root.child(page::empty(icons::GLOBE, text, None));
         };
-        let wide = view.read(cx).size()[0] > 480;
+        let wide = view.read(cx).screen.size()[0] > 480;
         let sizing = self.sizing.is_some();
         let sash = parts::page_sash(
             "map-list-sash",

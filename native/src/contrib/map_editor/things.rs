@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::{ClipboardItem, Context};
+use gpui_kit::{ClipboardItem, Context, Window};
 use map_editor::{
     arrange::{self, Align, Brush, Chance},
     gizmo::Kind,
@@ -12,7 +12,11 @@ use map_editor::{
 };
 use serde_json::{Value, json};
 
-use super::viewport::{CHANNEL, Viewport};
+use super::{
+    model_view::Named,
+    screen::Viewed,
+    viewport::{CHANNEL, Viewport},
+};
 use crate::platform::notifications;
 
 /// What is selected, known again after an edit has moved everything along.
@@ -207,7 +211,7 @@ impl Viewport {
     /// Adds what stands inside a rectangle of the view.
     pub fn select_in(&mut self, a: [f32; 2], b: [f32; 2], cx: &mut Context<Self>) {
         let Some(scene) = self.scene(cx) else { return };
-        let size = self.size();
+        let size = self.screen.size();
         let inside = |k: usize, v: f32| (a[k].min(b[k])..=a[k].max(b[k])).contains(&v);
         let mut picks = self.selected.clone();
         for (n, item) in scene.items.iter().enumerate() {
@@ -217,6 +221,7 @@ impl Viewport {
             let [low, high] = arrange::bounds(&scene, n);
             let middle = std::array::from_fn(|k| (low[k] + high[k]) / 2.);
             let on = self
+                .screen
                 .camera
                 .project(middle, size)
                 .is_some_and(|[x, y, _]| inside(0, x) && inside(1, y));
@@ -227,6 +232,22 @@ impl Viewport {
             }
         }
         self.select(picks, cx);
+    }
+
+    /// Opens the Model Editor on what is selected, when it is one prop.
+    pub fn open_model(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let map = self.map.read(cx);
+        let [Pick::Placed { model, .. }] = &self.selected[..] else {
+            return false;
+        };
+        let Some(model) = map.session.package.resolve(model) else {
+            return false;
+        };
+        let (named, path) = (Named::of(model), map.session.path().to_owned());
+        cx.defer_in(window, move |_, window, cx| {
+            super::show_models(&path, Some(named), window, cx);
+        });
+        true
     }
 
     /// Whether the mouse takes things of a layer: it is drawn, not locked, and not the map itself.

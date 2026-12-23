@@ -17,9 +17,10 @@ use map_editor::{
 use serde_json::{Value, json};
 
 use super::{
-    fields::{choice, labeled, number, row, section, tick, tip},
+    fields::{choice, labeled, number, panel, row, section, tabs, tick, tip},
     maps::{self, Map, Notes},
     page::{Beside, MapPage},
+    screen::Viewed,
     things::{Options, Pick, Placing},
     viewport::{CHANNEL, Mode, Viewport},
 };
@@ -58,7 +59,8 @@ fn typed(text: &str, was: &Value) -> Value {
     }
 }
 
-fn clickable(id: SharedString, on: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
+/// A line of a panel that is a button.
+pub fn clickable(id: SharedString, on: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
     let d = div()
         .id(gpui_kit::ElementId::Name(id))
         .flex()
@@ -80,70 +82,28 @@ impl MapPage {
     pub fn side(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (map, view) = self.open.clone()?;
         self.fields.begin();
-        let tab = |this: &Self, to: Beside, label: &'static str| {
-            let on = this.beside == to;
-            div()
-                .id(label)
-                .px(px(6.))
-                .py(px(4.))
-                .cursor_pointer()
-                .border_b_1()
-                .border_color(if on {
-                    theme::focus_border()
-                } else {
-                    gpui_kit::rgba(0)
-                })
-                .text_color(if on {
-                    theme::panel_title_active_fg()
-                } else {
-                    theme::panel_title_inactive_fg()
-                })
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.beside = to;
-                    cx.notify();
-                }))
-        };
-        let tabs = div()
-            .flex()
-            .flex_none()
-            .px(px(6.))
-            .child(tab(self, Beside::Item, "Item"))
-            .child(tab(self, Beside::Place, "Place"))
-            .child(tab(self, Beside::Actions, "Actions"))
-            .child(tab(self, Beside::Mission, "Mission"))
-            .child(tab(self, Beside::History, "History"));
+        let weak = cx.entity().downgrade();
+        let all = [
+            (Beside::Item, "Item"),
+            (Beside::Place, "Place"),
+            (Beside::Actions, "Actions"),
+            (Beside::Mission, "Mission"),
+            (Beside::History, "History"),
+        ];
+        let tabs = tabs(&all, self.beside, move |to, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.beside = to;
+                cx.notify();
+            });
+        });
         let body = match self.beside {
             Beside::Item => self.item_panel(&map, &view, window, cx),
             Beside::Place => self.place_panel(&map, &view, window, cx),
             Beside::Actions => self.actions_panel(&map, &view, window, cx),
             Beside::Mission => self.mission_panel(&map, &view, window, cx),
-            Beside::History => self.history_panel(&map, cx),
+            Beside::History => history(&map, cx),
         };
-        Some(
-            div()
-                .w(px(290.))
-                .flex_none()
-                .h_full()
-                .flex()
-                .flex_col()
-                .border_l_1()
-                .border_color(theme::widget_border())
-                .child(tabs)
-                .child(
-                    div()
-                        .id("map-side")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .p(px(12.))
-                        .children(body),
-                )
-                .into_any_element(),
-        )
+        Some(panel("map-side", tabs, body).into_any_element())
     }
 
     // ── What is selected ─────────────────────────────────────────────────────
@@ -260,6 +220,25 @@ impl MapPage {
                 out.push(page::section_title(i.name.clone()).into_any_element());
                 out.push(page::muted(kind).into_any_element());
                 out.push(page::muted(format!("Model: {}", i.model)).into_any_element());
+                if i.resolved {
+                    let view = view.clone();
+                    let button = page::tool(
+                        "map-edit-model",
+                        icons::LAYERS,
+                        Some("Edit Its Model".into()),
+                        true,
+                        false,
+                    );
+                    let button = tip(button, "Opens it in the Model Editor (double-click it)");
+                    out.push(
+                        div()
+                            .flex()
+                            .child(button.on_click(move |_, window, cx| {
+                                view.update(cx, |v, cx| v.open_model(window, cx));
+                            }))
+                            .into_any_element(),
+                    );
+                }
                 if !i.resolved {
                     let text = "The package does not have this model.";
                     out.push(
@@ -1385,46 +1364,46 @@ impl MapPage {
     }
 
     // ── The edits ────────────────────────────────────────────────────────────
+}
 
-    fn history_panel(&mut self, map: &Entity<Map>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let m = map.read(cx);
-        let (steps, done) = m.session.steps();
-        let mut out = vec![
-            page::muted(
-                m.session
-                    .path()
-                    .file_name()
-                    .map(Path::new)
-                    .unwrap_or(Path::new(""))
-                    .display()
-                    .to_string(),
-            )
+/// The edits made of a package; a click on one goes back or forward to it.
+pub fn history(map: &Entity<Map>, cx: &App) -> Vec<AnyElement> {
+    let m = map.read(cx);
+    let (steps, done) = m.session.steps();
+    let mut out = vec![
+        page::muted(
+            m.session
+                .path()
+                .file_name()
+                .map(Path::new)
+                .unwrap_or(Path::new(""))
+                .display()
+                .to_string(),
+        )
+        .into_any_element(),
+    ];
+    let first = std::iter::once("As it was opened");
+    for (i, step) in first.chain(steps).enumerate() {
+        let map = map.clone();
+        let line = clickable(format!("map-step-{i}").into(), i == done)
+            .child(icon(
+                if i == 0 {
+                    icons::FOLDER_OPENED
+                } else {
+                    icons::EDIT
+                },
+                px(12.),
+            ))
+            .child(div().flex_1().min_w_0().truncate().child(step.to_owned()));
+        let line = if i > done { line.opacity(0.5) } else { line };
+        out.push(
+            line.on_click(move |_, _, cx| {
+                if let Err(e) = map.update(cx, |m, cx| m.go_to_step(i, cx)) {
+                    notifications::error(cx, e, CHANNEL);
+                }
+            })
             .into_any_element(),
-        ];
-        let first = std::iter::once("As it was opened");
-        for (i, step) in first.chain(steps).enumerate() {
-            let map = map.clone();
-            let line = clickable(format!("map-step-{i}").into(), i == done)
-                .child(icon(
-                    if i == 0 {
-                        icons::FOLDER_OPENED
-                    } else {
-                        icons::EDIT
-                    },
-                    px(12.),
-                ))
-                .child(div().flex_1().min_w_0().truncate().child(step.to_owned()));
-            let line = if i > done { line.opacity(0.5) } else { line };
-            out.push(
-                line.on_click(cx.listener(move |_, _, _, cx| {
-                    if let Err(e) = map.update(cx, |m, cx| m.go_to_step(i, cx)) {
-                        notifications::error(cx, e, CHANNEL);
-                    }
-                    cx.notify();
-                }))
-                .into_any_element(),
-            );
-        }
-        out
+        );
     }
+    out
 }

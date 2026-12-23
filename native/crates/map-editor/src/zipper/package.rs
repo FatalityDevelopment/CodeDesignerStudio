@@ -473,20 +473,30 @@ impl Package {
         self.textures().any(|(n, ..)| n.eq_ignore_ascii_case(name))
     }
 
-    /// A texture as the game shows it, and its namespace; `prefer`'s when several files have the name.
-    pub fn texture(&self, name: &str, prefer: Option<&str>) -> Res<(Texture, &str)> {
+    /// A texture's data and its file; `prefer`'s when several files have the name.
+    pub fn texture_data(&self, name: &str, prefer: Option<&str>) -> Option<(&[u8], &File)> {
         let named: Vec<_> = self
             .textures()
             .filter(|(n, ..)| n.eq_ignore_ascii_case(name))
             .collect();
-        let (_, data, file) = named
+        let own = named
             .iter()
-            .find(|(.., f)| Some(f.namespace.as_str()) == prefer)
-            .or(named.first())
+            .find(|(.., f)| Some(f.namespace.as_str()) == prefer);
+        own.or(named.first()).map(|(_, data, f)| (*data, *f))
+    }
+
+    /// The colours a texture's data is drawn with.
+    pub fn colors_of(&self, data: &[u8], file: &File) -> Option<texture::Palette> {
+        let id = texture::parse_header(data).ok()?.palette?;
+        Some(self.palette(&file.namespace, id)?.0)
+    }
+
+    /// A texture as the game shows it, and its namespace.
+    pub fn texture(&self, name: &str, prefer: Option<&str>) -> Res<(Texture, &str)> {
+        let (data, file) = self
+            .texture_data(name, prefer)
             .ok_or_else(|| format!("The package has no texture {name}."))?;
-        let palette = texture::parse_header(data)?
-            .palette
-            .and_then(|id| Some(self.palette(&file.namespace, id)?.0));
+        let palette = self.colors_of(data, file);
         Ok((texture::decode(data, palette.as_ref())?, &file.namespace))
     }
 

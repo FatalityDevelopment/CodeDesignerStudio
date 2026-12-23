@@ -1,7 +1,7 @@
 //! The Map Editor: SOCOM II's maps in 3D, with everything they place in a list, moved, copied, placed and deleted
 //! with the mouse or by numbers, undone, and saved over the map, to a copy or as a memory card pack. The formats, the
 //! edits and the drawing are the `map-editor` crate's; this is their page, and the MCP server that gives Claude the
-//! same (tools.rs).
+//! same (tools.rs). Their models and textures have a page of their own (model_page.rs), on the same open package.
 //!
 //! It is the feature of the Map Editor extension pack (`packs/map-editor/extension.json`): while that is disabled,
 //! its commands, its editor and its server are not there.
@@ -9,15 +9,27 @@
 mod fields;
 mod maps;
 mod minimap;
+mod model_page;
+mod model_side;
+mod model_view;
 mod page;
+mod screen;
 mod side;
 mod things;
 mod tools;
+mod uv_view;
 mod viewport;
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
-use gpui_kit::{App, AppContext, Focusable, Window};
+use gpui_kit::{
+    App, AppContext, Focusable, Global, IntoElement, StatefulInteractiveElement, Window,
+};
+
+use model_view::Named;
 
 use crate::{
     base::icons,
@@ -28,11 +40,14 @@ use crate::{
         dialogs::{self, FileType},
         menus::{self, MenuEntry},
     },
-    workbench::editors,
+    workbench::{editors, page as page_parts, quick_input},
 };
 
 const FEATURE: &str = "map-editor";
 const EDITOR: &str = "mapEditor.map";
+const MODEL_EDITOR: &str = "mapEditor.model";
+const OPEN_MODELS: &str = "mapEditor.openModels";
+const CHOSEN: &str = "mapEditor.chosen";
 const OPEN: &str = "mapEditor.openMap";
 const OPEN_FOLDER: &str = "mapEditor.openMapFolder";
 
@@ -61,6 +76,82 @@ fn show(path: &Path, window: &mut Window, cx: &mut App) {
     editors::open_editor(input(path), true, window, cx);
 }
 
+fn model_input(path: &Path) -> EditorInput {
+    let of = input(path);
+    EditorInput {
+        type_id: MODEL_EDITOR,
+        title: format!("Models: {}", of.title).into(),
+        icon: icons::LAYERS,
+        ..of
+    }
+}
+
+/// Shows a package's models, and one of them when it is named.
+fn show_models(path: &Path, model: Option<Named>, window: &mut Window, cx: &mut App) {
+    if let Some(model) = model {
+        model_page::want(path, model, cx);
+    }
+    editors::open_editor(model_input(path), true, window, cx);
+}
+
+/// What a page shows while the pack is disabled.
+fn disabled() -> impl IntoElement {
+    let button = page_parts::tool(
+        "map-packs",
+        icons::EXTENSIONS,
+        Some("Show Packs".into()),
+        true,
+        true,
+    )
+    .on_click(|_, window, cx| commands::execute("workbench.view.consoles", window, cx));
+    let text = "The Map Editor pack is disabled. Enable it to edit this package.";
+    page_parts::empty(icons::GLOBE, text, Some(button.into_any_element()))
+}
+
+/// What the list that is shown does with the line that is picked.
+type Picked = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+#[derive(Default)]
+struct Choosing(Option<Picked>);
+impl Global for Choosing {}
+
+/// Has one of several lines, each with what it is of, picked at the top of the window.
+fn choose(
+    placeholder: &'static str,
+    lines: Vec<(String, String)>,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl Fn(usize, &mut Window, &mut App) + 'static,
+) {
+    cx.default_global::<Choosing>().0 = Some(Rc::new(then));
+    let item = |(i, (name, of)): (usize, (String, String))| quick_input::QuickPickItem {
+        label: name.into(),
+        keys: None,
+        keywords: vec![of.into()],
+        run: commands::RunCommand::with_arg(CHOSEN, i.to_string()),
+    };
+    let items = lines.into_iter().enumerate().map(item).collect();
+    quick_input::show(placeholder, items, window, cx);
+}
+
+/// Asks for a folder.
+fn pick_folder(title: &'static str, cx: &mut App) -> impl Future<Output = Option<PathBuf>> + use<> {
+    let picked = dialogs::prompt_for_paths(
+        cx,
+        gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(title.into()),
+        },
+    );
+    async move {
+        match picked.await {
+            Ok(Ok(Some(paths))) => paths.into_iter().next(),
+            _ => None,
+        }
+    }
+}
+
 fn package_types() -> [FileType; 1] {
     [FileType {
         name: "SOCOM II map".into(),
@@ -75,16 +166,31 @@ pub fn activate(cx: &mut App) {
         let view = cx.new(|cx| page::MapPage::new(path.into(), window, cx));
         let mut instance = EditorInstance::new(view.clone());
         let (dirty, save) = (view.clone(), view.clone());
-        instance.is_dirty = Some(std::rc::Rc::new(move |cx| dirty.read(cx).is_dirty(cx)));
-        instance.save = Some(std::rc::Rc::new(move |_, cx| {
+        instance.is_dirty = Some(Rc::new(move |cx| dirty.read(cx).is_dirty(cx)));
+        instance.save = Some(Rc::new(move |_, cx| {
             save.update(cx, |p, cx| p.save(cx));
         }));
-        instance.focus = Some(std::rc::Rc::new(move |window, cx| {
+        instance.focus = Some(Rc::new(move |window, cx| {
             view.read(cx).focus_handle(cx).focus(window, cx)
         }));
         instance
     });
     contributions::register_named_editor(cx, EDITOR, input);
+    contributions::register_editor_type(cx, MODEL_EDITOR, |input, window, cx| {
+        let path = input.resource.to_string();
+        let view = cx.new(|cx| model_page::ModelPage::new(path.into(), window, cx));
+        let mut instance = EditorInstance::new(view.clone());
+        let (dirty, save) = (view.clone(), view.clone());
+        instance.is_dirty = Some(Rc::new(move |cx| dirty.read(cx).is_dirty(cx)));
+        instance.save = Some(Rc::new(move |_, cx| {
+            save.update(cx, |p, cx| p.save(cx));
+        }));
+        instance.focus = Some(Rc::new(move |window, cx| {
+            view.read(cx).focus_handle(cx).focus(window, cx)
+        }));
+        instance
+    });
+    contributions::register_named_editor(cx, MODEL_EDITOR, model_input);
     commands::register(
         cx,
         Command::with_arg(OPEN, "Open Map…", |path, window, cx| {
@@ -106,27 +212,45 @@ pub fn activate(cx: &mut App) {
     commands::register(
         cx,
         Command::new(OPEN_FOLDER, "Open Map Folder…", |window, cx| {
-            let picked = dialogs::prompt_for_paths(
-                cx,
-                gpui_kit::PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some("Open Map Folder".into()),
-                },
-            );
+            let picked = pick_folder("Open Map Folder", cx);
             window
                 .spawn(cx, async move |cx| {
-                    if let Ok(Ok(Some(paths))) = picked.await
-                        && let Some(path) = paths.first()
-                    {
-                        let _ = cx.update(|window, cx| show(path, window, cx));
+                    if let Some(path) = picked.await {
+                        let _ = cx.update(|window, cx| show(&path, window, cx));
                     }
                 })
                 .detach();
         })
         .category("Map Editor")
         .enabled(is_on),
+    );
+    commands::register(
+        cx,
+        Command::with_arg(OPEN_MODELS, "Open Models…", |path, window, cx| {
+            if let Some(path) = path {
+                return show_models(Path::new(path.as_ref()), None, window, cx);
+            }
+            let picked = dialogs::open_file(window, cx, "Open Models", &package_types());
+            window
+                .spawn(cx, async move |cx| {
+                    if let Some(path) = picked.await {
+                        let _ = cx.update(|window, cx| show_models(&path, None, window, cx));
+                    }
+                })
+                .detach();
+        })
+        .category("Map Editor")
+        .enabled(is_on),
+    );
+    commands::register(
+        cx,
+        Command::with_arg(CHOSEN, "Choose", |line, window, cx| {
+            let then = cx.default_global::<Choosing>().0.take();
+            if let (Some(then), Some(Ok(i))) = (then, line.map(|l| l.parse())) {
+                then(i, window, cx);
+            }
+        })
+        .hidden(),
     );
     menus::register(cx, MenuEntry::new("file", "2_open", 5., OPEN));
     tools::activate(cx);
@@ -312,7 +436,7 @@ mod tests {
         };
         let before = places(cx);
         view.update(cx, |v, cx| {
-            let [w, h] = v.size().map(|s| s as f32);
+            let [w, h] = v.screen.size().map(|s| s as f32);
             v.select_in([0., 0.], [w, h], cx);
             // The points stay.
             v.selected
@@ -368,5 +492,155 @@ mod tests {
         map.update(cx, |m, cx| m.go_to_step(0, cx)).unwrap();
         rest(cx);
         assert!(!page.read_with(cx, |p, cx| p.is_dirty(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn a_model_is_changed_on_its_page(cx: &mut TestAppContext) {
+        use map_editor::sculpt::Level;
+        use model_view::Does;
+        use screen::Viewed;
+        start(cx);
+        let folder = Folder::new("studio-models");
+        let path = folder.zdb();
+        let (page, cx) =
+            cx.add_window_view(|window, cx| model_page::ModelPage::new(path.clone(), window, cx));
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        let rest = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        };
+        rest(cx);
+        // The page that is open shows the model that is asked for.
+        let map = cx.update(|_, cx| maps::list(cx)[0].clone());
+        let model = map.read_with(cx, |m, _| {
+            Named::of(m.session.package.resolve("crate").unwrap())
+        });
+        cx.update(|_, cx| model_page::want(&path, model.clone(), cx));
+        rest(cx);
+        let (_, view, uv) = page.read_with(cx, |p, _| p.open.clone().unwrap());
+        assert_eq!(
+            view.read_with(cx, |v, _| v.model.clone()),
+            Some(model.clone())
+        );
+        let corners = |cx: &mut VisualTestContext| {
+            map.read_with(cx, |m, _| {
+                let p = &m.session.package;
+                let mut all = p.mesh(model.find(p).unwrap()).unwrap();
+                let count: usize = all.iter().map(|c| c.triangles.len()).sum();
+                let c = all.remove(0);
+                (c.positions, c.uvs, count)
+            })
+        };
+        let before = corners(cx);
+        let screen_of = |cx: &mut VisualTestContext, at: [f32; 3]| {
+            view.read_with(cx, |v, _| {
+                let s = &v.screen;
+                let [x, y, _] = s.camera.project(at, s.size()).unwrap();
+                s.bounds.get().unwrap().origin + point(px(x), px(y))
+            })
+        };
+        let drag = |cx: &mut VisualTestContext, from, to| {
+            cx.simulate_mouse_move(from, None, Modifiers::default());
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            rest(cx);
+        };
+        // A click takes all of it, and its arrow moves it.
+        let middle = view.read_with(cx, |v, _| {
+            let w = v.work.as_ref().unwrap();
+            let all = w.all(Level::Object, &Default::default());
+            let [l, h] = w.bounds(&w.vertices(&all)).unwrap();
+            [0, 1, 2].map(|k| (l[k] + h[k]) / 2.)
+        });
+        let at = screen_of(cx, middle);
+        cx.simulate_click(at, Modifiers::default());
+        rest(cx);
+        let long = view.read_with(cx, |v, _| {
+            use map_editor::gizmo::*;
+            let (c, s) = (&v.screen.camera, v.screen.size());
+            Gizmo::new(Tool::Move, c, s, Frame::world(middle), Kind::Free)
+                .unwrap()
+                .length()
+        });
+        let on = |far: f32| [middle[0] + far, middle[1], middle[2]];
+        let (from, to) = (
+            screen_of(cx, on(long * 0.7)),
+            screen_of(cx, on(long * 0.7 + 1.)),
+        );
+        drag(cx, from, to);
+        let after = corners(cx);
+        for (a, b) in after.0.iter().zip(&before.0) {
+            assert!(
+                (a[0] - b[0] - 1.).abs() < 0.1 && a[1..] == b[1..],
+                "{a:?} {b:?}"
+            );
+        }
+        cx.simulate_keystrokes("ctrl-z");
+        rest(cx);
+        assert_eq!(corners(cx).0, before.0);
+        // A face pulled out has walls, and is what is selected after.
+        cx.simulate_keystrokes("5");
+        view.update(cx, |v, cx| v.select(Default::default(), cx));
+        cx.simulate_click(at, Modifiers::default());
+        rest(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.selected.faces.len()), 1);
+        view.update(cx, |v, cx| v.face_edit("extrudeFaces", Some(1.), cx));
+        rest(cx);
+        assert_eq!(corners(cx).2, before.2 + 6);
+        assert_eq!(view.read_with(cx, |v, _| v.selected.faces.len()), 1);
+        cx.simulate_keystrokes("delete");
+        rest(cx);
+        assert_eq!(corners(cx).2, before.2 + 5);
+        cx.simulate_keystrokes("ctrl-z ctrl-z");
+        rest(cx);
+        assert_eq!(corners(cx).2, before.2);
+        cx.simulate_click(at, Modifiers::default());
+        cx.simulate_keystrokes("i");
+        rest(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.selected.faces.len()), 1);
+        cx.simulate_keystrokes("ctrl-z");
+        rest(cx);
+        // The texture under a brush.
+        let texture = |cx: &mut VisualTestContext| {
+            let (name, p) = map.read_with(cx, |m, _| {
+                let p = &m.session.package;
+                let c = p.mesh(model.find(p).unwrap()).unwrap().remove(0);
+                (c.texture.unwrap(), p.clone())
+            });
+            p.texture(&name, None).unwrap().0.rgba
+        };
+        let plain = texture(cx);
+        view.update(cx, |v, cx| {
+            v.brush.color = [0, 255, 0];
+            v.brush.radius = 0.7;
+            v.brush.strength = 1.;
+            v.set_does(Does::Texture, cx);
+        });
+        drag(cx, at, at + point(px(12.), px(0.)));
+        assert_ne!(texture(cx), plain);
+        cx.simulate_keystrokes("ctrl-z q");
+        rest(cx);
+        assert_eq!(texture(cx), plain);
+        // The UV editor's own buttons work on all that is shown.
+        uv.update(cx, |u, cx| {
+            u.turn(|m, _| map_editor::uvs::Turn::Scale([-1., 1.], m), cx)
+        });
+        rest(cx);
+        let turned = corners(cx).1;
+        assert!(turned != before.1);
+        // Every panel draws.
+        use model_page::Beside::*;
+        for beside in [Item, Texture, Paint, Model, History] {
+            page.update(cx, |p, cx| {
+                p.beside = beside;
+                cx.notify();
+            });
+            rest(cx);
+        }
+        assert!(page.read_with(cx, |p, cx| p.is_dirty(cx)));
+        view.update(cx, |v, cx| v.redraw(cx));
+        rest(cx);
     }
 }

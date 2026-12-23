@@ -38,7 +38,7 @@ GPU drawing on Windows. The renderer is behind one function (`render::draw`), so
    the `assets_*` tools for maps.
 2. **The rest of the map** (done, but for characters at their start points, which need step 4): collision, map tables, action regions, mission scripts, zone paths, the minimap, texture
    animation, prefabs, the scatter brush, multiple selection, snapping, measuring.
-3. **Models and textures**: model editor (vertices, UVs, painting, materials, skin), import and export (OBJ, glTF, PNG),
+3. **Models and textures** (done, but for skin weights, which need step 4): model editor (vertices, UVs, painting, materials, skin), import and export (OBJ, PNG),
    conversion between games.
 4. **Animations and characters**: ZANIM, motion clips, rigs, weapons and characters libraries.
 5. **Other games**: SOCOM 1, SOCOM 3 and Combined Assault, Fireteam Bravo, GTA San Andreas, Star Wars Battlefront.

@@ -62,7 +62,7 @@ impl Minimap {
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<()> {
         let (map, view) = self.of.as_ref()?;
-        let camera = view.upgrade()?.read(cx).camera;
+        let camera = view.upgrade()?.read(cx).screen.camera;
         let notes = map.upgrade()?.read(cx).notes.clone()?;
         let nearest = || RANGES.iter().position(|r| *r >= notes.plan.reach());
         let i = *self
@@ -93,9 +93,9 @@ impl Minimap {
         let middle = b.center();
         let at = [e.position.x - middle.x, e.position.y - middle.y].map(f32::from);
         view.update(cx, |v, cx| {
-            let center = [v.camera.eye[0], v.camera.eye[2]];
+            let center = [v.screen.camera.eye[0], v.screen.camera.eye[2]];
             let scale = SIDE / 2. / RANGES[self.range.unwrap_or(0)];
-            let [x, z] = radar::to_world(at, center, v.camera.yaw, scale);
+            let [x, z] = radar::to_world(at, center, v.screen.camera.yaw, scale);
             v.go_to(x, z, cx);
         });
     }

@@ -1,53 +1,38 @@
-//! The map in 3D: drawn off the UI thread, at half its size while something moves and in full once it rests. The
-//! mouse selects, drags the handles on what is selected and moves the camera; the keys fly it.
+//! The map in 3D: the mouse selects, drags the handles on what is selected and moves the camera; the keys fly it.
 
 use std::{
-    cell::Cell,
     collections::{HashMap, HashSet},
-    rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
 };
 
 use gpui_kit::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img,
-    prelude::FluentBuilder, px, rgba,
+    App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgba,
 };
 use map_editor::{
     arrange::{self, Chance},
     gizmo::{self, Gizmo, Handle, Steps, Tool},
     matrix::{Matrix, Vec3, axes_of, compose, multiply, position_of},
-    render::{self, Camera, Frame, Light, Line, Shading, View},
+    render::{Camera, Light, Line, Shading, View},
     scene::{Layer, Scene, Target},
 };
 
 use super::{
     maps::Map,
+    screen::{self, CLICK, Glide, OUTLINE, Screen, Viewed},
     things::{Options, Pick, Pivot, Placing, Snap, Stroke},
 };
 use crate::{
     platform::{configuration, notifications},
     theme,
-    workbench::page,
 };
 
-pub const BACKGROUND: [u8; 3] = [0x26, 0x2B, 0x33];
-pub const OUTLINE: [u8; 3] = [0xFF, 0xB0, 0x30];
 pub const CHANNEL: &str = "Map Editor";
-/// After this long without a change it is drawn in full.
-const REST: Duration = Duration::from_millis(140);
-const TICK: Duration = Duration::from_millis(16);
-/// A press that moves less than this is a click.
-const CLICK: f32 = 4.;
 const LABELS: usize = 150;
 
 enum Drag {
-    Orbit(Vec3),
-    Look,
-    Pan(f32),
+    Glide(Glide),
     /// A rectangle that selects.
     Box,
     Handle {
@@ -73,6 +58,8 @@ pub enum Mode {
 /// Things with their items and where they stand.
 type Things = Vec<(Pick, usize, Matrix)>;
 
+/// How far ahead the camera turns about when it looks at the sky.
+const AHEAD: f32 = 60.;
 /// How high above the ground somebody's eyes are.
 const EYES: f32 = 16.;
 
@@ -85,8 +72,7 @@ struct Press {
 
 pub struct Viewport {
     pub map: Entity<Map>,
-    focus: FocusHandle,
-    pub camera: Camera,
+    pub screen: Screen,
     framed: bool,
     pub tool: Tool,
     pub hidden: Vec<Layer>,
@@ -120,18 +106,6 @@ pub struct Viewport {
     pub hover: Option<Handle>,
     /// Where dragged things were let go, until the scene has them there.
     pub settling: HashMap<usize, Matrix>,
-    keys: HashSet<String>,
-    fast: bool,
-    flying: bool,
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    scale: f32,
-    frame: Option<Frame>,
-    image: Option<Arc<RenderImage>>,
-    drawing: bool,
-    stale: bool,
-    changed: Instant,
-    /// The last picture was a full one.
-    full: bool,
 }
 
 impl Viewport {
@@ -151,16 +125,10 @@ impl Viewport {
             this.redraw(cx);
         })
         .detach();
-        cx.on_release(|this, cx| {
-            if let Some(image) = this.image.take() {
-                cx.drop_image(image, None);
-            }
-        })
-        .detach();
+        screen::watch(cx);
         let mut this = Self {
             map,
-            focus: cx.focus_handle(),
-            camera: Camera::framing([-50.; 3], [50.; 3]),
+            screen: Screen::new(cx),
             framed: false,
             tool: Tool::Move,
             hidden: vec![Layer::Sky, Layer::Collision],
@@ -186,17 +154,6 @@ impl Viewport {
             press: None,
             hover: None,
             settling: HashMap::new(),
-            keys: HashSet::new(),
-            fast: false,
-            flying: false,
-            bounds: Rc::default(),
-            scale: 1.,
-            frame: None,
-            image: None,
-            drawing: false,
-            stale: true,
-            changed: Instant::now(),
-            full: false,
         };
         this.frame_once(cx);
         this
@@ -207,36 +164,13 @@ impl Viewport {
         if !self.framed
             && let Some(scene) = &self.map.read(cx).scene
         {
-            self.camera = Camera::framing(scene.min, scene.max);
+            self.screen.camera = Camera::framing(scene.min, scene.max);
             self.framed = true;
         }
     }
 
     pub fn scene(&self, cx: &App) -> Option<Arc<Scene>> {
         self.map.read(cx).scene.clone()
-    }
-
-    /// The view's size in points: what the mouse and the handles are measured in.
-    pub fn size(&self) -> [usize; 2] {
-        self.bounds.get().map_or([1, 1], |b| {
-            [b.size.width, b.size.height].map(|v| f32::from(v).max(1.) as usize)
-        })
-    }
-
-    fn at(&self, p: Point<Pixels>) -> [f32; 2] {
-        let o = self
-            .bounds
-            .get()
-            .map_or_else(Default::default, |b| b.origin);
-        [f32::from(p.x - o.x), f32::from(p.y - o.y)]
-    }
-
-    /// A place in the view as one in the last picture.
-    fn in_frame(&self, [x, y]: [f32; 2]) -> Option<(&Frame, [f32; 2])> {
-        let frame = self.frame.as_ref()?;
-        let [w, h] = self.size();
-        let [fw, fh] = frame.size;
-        Some((frame, [x * fw as f32 / w as f32, y * fh as f32 / h as f32]))
     }
 
     pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
@@ -277,35 +211,38 @@ impl Viewport {
         if min[0] > max[0] {
             return self.frame_all(cx);
         }
-        self.camera.frame(min, max);
+        self.screen.camera.frame(min, max);
         self.redraw(cx);
     }
 
     pub fn frame_all(&mut self, cx: &mut Context<Self>) {
         let Some(scene) = self.scene(cx) else { return };
-        self.camera.frame(scene.min, scene.max);
+        self.screen.camera.frame(scene.min, scene.max);
         self.redraw(cx);
     }
 
     /// Looks at what it looks at from a side.
     pub fn look_from(&mut self, yaw: f32, pitch: f32, cx: &mut Context<Self>) {
-        let [w, h] = self.size().map(|v| v as f32 / 2.);
-        let around = self.around([w, h]);
-        let by = [yaw - self.camera.yaw, pitch - self.camera.pitch];
-        self.camera.orbit(around, by[0], by[1]);
+        let [w, h] = self.screen.size().map(|v| v as f32 / 2.);
+        let around = self.screen.around([w, h], AHEAD);
+        let by = [
+            yaw - self.screen.camera.yaw,
+            pitch - self.screen.camera.pitch,
+        ];
+        self.screen.camera.orbit(around, by[0], by[1]);
         self.redraw(cx);
     }
 
     /// Goes to a place, looking the way it does.
     pub fn go_to(&mut self, x: f32, z: f32, cx: &mut Context<Self>) {
-        (self.camera.eye[0], self.camera.eye[2]) = (x, z);
+        (self.screen.camera.eye[0], self.screen.camera.eye[2]) = (x, z);
         self.redraw(cx);
     }
 
     pub fn walk(&mut self, on: bool, cx: &mut Context<Self>) {
         self.walking = on;
         if on {
-            self.camera.pitch = 0.;
+            self.screen.camera.pitch = 0.;
             self.stand(cx);
         }
         self.redraw(cx);
@@ -314,22 +251,26 @@ impl Viewport {
     /// Puts the camera at the height of eyes over the ground under it.
     fn stand(&mut self, cx: &App) {
         let Some(scene) = self.scene(cx) else { return };
-        let mut from = self.camera.eye;
+        let mut from = self.screen.camera.eye;
         // A step up is taken, a wall is not.
         from[1] -= EYES - 8.;
         let below = scene.ground(from, &HashSet::new());
         let [x, _, z] = from;
         let ground = below.or_else(|| scene.ground([x, 1e5, z], &HashSet::new()));
         if let Some(g) = ground {
-            self.camera.eye[1] = g.y + EYES;
+            self.screen.camera.eye[1] = g.y + EYES;
         }
     }
 
     /// Where a place in the world is in the window.
     #[cfg(test)]
     pub fn on_screen(&self, p: Vec3) -> [f32; 2] {
-        let [x, y, _] = self.camera.project(p, self.size()).expect("in sight");
-        let o = self.bounds.get().expect("drawn").origin;
+        let [x, y, _] = self
+            .screen
+            .camera
+            .project(p, self.screen.size())
+            .expect("in sight");
+        let o = self.screen.bounds.get().expect("drawn").origin;
         [x + f32::from(o.x), y + f32::from(o.y)]
     }
 
@@ -338,7 +279,14 @@ impl Viewport {
     pub fn arrow(&self, at: Vec3) -> f32 {
         let frame = gizmo::Frame::world(at);
         let kind = gizmo::Kind::Free;
-        let g = Gizmo::new(Tool::Move, &self.camera, self.size(), frame, kind).expect("in sight");
+        let g = Gizmo::new(
+            Tool::Move,
+            &self.screen.camera,
+            self.screen.size(),
+            frame,
+            kind,
+        )
+        .expect("in sight");
         g.length()
     }
 
@@ -369,149 +317,14 @@ impl Viewport {
         {
             frame.axes = axes_of(&things[0].2);
         }
-        let g = Gizmo::new(self.tool, &self.camera, self.size(), frame, kind)?;
+        let g = Gizmo::new(
+            self.tool,
+            &self.screen.camera,
+            self.screen.size(),
+            frame,
+            kind,
+        )?;
         Some((g, frame, things))
-    }
-
-    /// What the camera goes round: what is under the mouse, else a place ahead.
-    fn around(&self, at: [f32; 2]) -> Vec3 {
-        self.in_frame(at)
-            .and_then(|(f, [x, y])| f.place_at(x, y))
-            .unwrap_or_else(|| {
-                let f = self.camera.forward();
-                std::array::from_fn(|k| self.camera.eye[k] + f[k] * 60.)
-            })
-    }
-
-    fn far(&self, p: Vec3) -> f32 {
-        map_editor::scene::length(map_editor::scene::sub(p, self.camera.eye)).max(1.)
-    }
-
-    fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window, cx);
-        let at = self.at(e.position);
-        let drag = match e.button {
-            MouseButton::Left if e.modifiers.alt => Drag::Orbit(self.around(at)),
-            MouseButton::Left if let Mode::Brush(model) = &self.mode => {
-                let model = model.clone();
-                self.start_stroke(&model, cx);
-                self.brush(&model, at, e.modifiers.control, cx);
-                Drag::Paint(model)
-            }
-            MouseButton::Left => {
-                let hit = self.gizmo(cx).and_then(|(g, frame, things)| {
-                    let handle = g.hit(&self.camera, self.size(), at[0], at[1])?;
-                    let now = things.iter().map(|t| t.2).collect();
-                    Some(Drag::Handle {
-                        handle,
-                        frame,
-                        things,
-                        now,
-                    })
-                });
-                hit.unwrap_or_else(|| match e.modifiers.shift && self.mode == Mode::Select {
-                    true => Drag::Box,
-                    false => Drag::Orbit(self.around(at)),
-                })
-            }
-            MouseButton::Right => Drag::Look,
-            MouseButton::Middle => Drag::Pan(self.far(self.around(at))),
-            _ => return,
-        };
-        self.press = Some(Press {
-            drag,
-            from: at,
-            last: at,
-            moved: false,
-        });
-        self.redraw(cx);
-    }
-
-    fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let at = self.at(e.position);
-        let size = self.size();
-        let Some(mut press) = self.press.take() else {
-            let hover = self
-                .gizmo(cx)
-                .and_then(|(g, ..)| g.hit(&self.camera, size, at[0], at[1]));
-            let under = match self.mode {
-                Mode::Select => None,
-                _ => self.under_mouse(at, cx),
-            };
-            if hover != self.hover || under != self.under {
-                self.hover = hover;
-                self.under = under;
-                self.redraw(cx);
-            }
-            return;
-        };
-        // Let go outside the window.
-        if e.pressed_button.is_none() {
-            return self.redraw(cx);
-        }
-        if !press.moved && (at[0] - press.from[0]).hypot(at[1] - press.from[1]) < CLICK {
-            self.press = Some(press);
-            return;
-        }
-        press.moved = true;
-        let [dx, dy] = [at[0] - press.last[0], at[1] - press.last[1]];
-        match &mut press.drag {
-            Drag::Orbit(around) => self.camera.orbit(*around, -dx * 0.3, -dy * 0.3),
-            Drag::Look => self.camera.turn(-dx * 0.2, -dy * 0.2),
-            Drag::Pan(far) => {
-                let pixel = 2. * *far * (self.camera.fov.to_radians() / 2.).tan() / size[1] as f32;
-                let up = self.camera.up();
-                self.camera.go(-dx * pixel, 0., 0.);
-                for (eye, up) in self.camera.eye.iter_mut().zip(up) {
-                    *eye += up * dy * pixel;
-                }
-            }
-            Drag::Box => {}
-            Drag::Paint(model) => {
-                let model = model.clone();
-                self.brush(&model, at, e.modifiers.control, cx);
-            }
-            Drag::Handle {
-                handle,
-                frame,
-                things,
-                now,
-            } => {
-                *now = self.dragged(
-                    *handle,
-                    frame,
-                    things,
-                    press.from,
-                    at,
-                    e.modifiers.control,
-                    cx,
-                );
-            }
-        }
-        press.last = at;
-        self.press = Some(press);
-        self.redraw(cx);
-    }
-
-    fn up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
-        let Some(press) = self.press.take() else {
-            return;
-        };
-        match press.drag {
-            Drag::Handle { things, now, .. } => {
-                if press.moved {
-                    let things = things.into_iter().zip(now).map(|((p, i, _), m)| (p, i, m));
-                    self.put("Move", things.collect(), cx);
-                }
-            }
-            Drag::Box if press.moved => self.select_in(press.from, press.last, cx),
-            Drag::Paint(model) => self.end_stroke(&model, cx),
-            _ if !press.moved && e.button == MouseButton::Left => {
-                self.click(press.from, e.modifiers.shift || e.modifiers.control, cx)
-            }
-            _ => {}
-        }
-        self.redraw(cx);
     }
 
     /// Where the dragged things go for the mouse at `at`.
@@ -526,7 +339,7 @@ impl Viewport {
         other: bool,
         cx: &App,
     ) -> Vec<Matrix> {
-        let size = self.size();
+        let size = self.screen.size();
         // Ctrl turns the steps on, or off when they are on.
         let steps = match (self.snap == Snap::Grid) != other {
             true => Steps {
@@ -535,7 +348,7 @@ impl Viewport {
             },
             false => Steps::default(),
         };
-        let mut by = gizmo::drag(handle, &self.camera, size, frame, from, at, steps);
+        let mut by = gizmo::drag(handle, &self.screen.camera, size, frame, from, at, steps);
         let moves = matches!(handle, Handle::Axis(_) | Handle::Ground);
         let Some(scene) = self.scene(cx) else {
             return things.iter().map(|t| t.2).collect();
@@ -550,8 +363,10 @@ impl Viewport {
                     let hidden = self.hidden.contains(&item.layer) || item.layer == Layer::Points;
                     !hidden && !skip.contains(i)
                 })
-                .filter_map(|(i, _)| arrange::corner_at(&scene, i, &self.camera, size, at, 24.))
-                .min_by(|a, b| self.far(*a).total_cmp(&self.far(*b)));
+                .filter_map(|(i, _)| {
+                    arrange::corner_at(&scene, i, &self.screen.camera, size, at, 24.)
+                })
+                .min_by(|a, b| self.screen.far(*a).total_cmp(&self.screen.far(*b)));
             if let Some(corner) = corner {
                 let to = std::array::from_fn(|k| corner[k] - frame.at[k]);
                 by = compose(to, 0., 1.);
@@ -582,7 +397,7 @@ impl Viewport {
 
     /// The place under the mouse and the way up there.
     fn under_mouse(&self, at: [f32; 2], cx: &App) -> Option<(Vec3, Vec3)> {
-        let (frame, [x, y]) = self.in_frame(at)?;
+        let (frame, [x, y]) = self.screen.in_frame(at)?;
         let place = frame.place_at(x, y)?;
         let from = [place[0], place[1] + 0.5, place[2]];
         let ground = self.scene(cx)?.ground(from, &HashSet::new());
@@ -599,7 +414,7 @@ impl Viewport {
     }
 
     fn click(&mut self, at: [f32; 2], more: bool, cx: &mut Context<Self>) {
-        let Some((frame, [x, y])) = self.in_frame(at) else {
+        let Some((frame, [x, y])) = self.screen.in_frame(at) else {
             return;
         };
         let (item, place) = (frame.item_at(x, y), frame.place_at(x, y));
@@ -636,173 +451,9 @@ impl Viewport {
         }
     }
 
-    fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
-        let lines = match e.delta {
-            ScrollDelta::Lines(d) => d.y,
-            ScrollDelta::Pixels(d) => f32::from(d.y) / 40.,
-        };
-        let to = self.around(self.at(e.position));
-        // Nearer to what is under the mouse, never through it.
-        let part = 1. - 0.88f32.powf(lines);
-        for (eye, to) in self.camera.eye.iter_mut().zip(to) {
-            *eye += (to - *eye) * part;
-        }
-        cx.stop_propagation();
-        self.redraw(cx);
-    }
-
-    fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
-        let m = &e.keystroke.modifiers;
-        let key = e.keystroke.key.as_str();
-        if m.alt && key == "h" {
-            self.show_all(cx);
-            return cx.stop_propagation();
-        }
-        if m.alt || m.platform {
-            return;
-        }
-        if m.control {
-            let map = self.map.clone();
-            let done = match key {
-                "z" if !m.shift => map.update(cx, |m, cx| m.undo(cx)),
-                "y" | "z" => map.update(cx, |m, cx| m.redo(cx)),
-                "d" => {
-                    self.duplicate(cx);
-                    Ok(String::new())
-                }
-                "c" => {
-                    self.copy(cx);
-                    Ok(String::new())
-                }
-                "v" => {
-                    self.paste(cx);
-                    Ok(String::new())
-                }
-                "a" if m.shift => {
-                    self.select_same(cx);
-                    Ok(String::new())
-                }
-                _ => return,
-            };
-            if let Err(e) = done {
-                notifications::info(cx, e);
-            }
-            return cx.stop_propagation();
-        }
-        self.fast = m.shift;
-        match key {
-            "1" | "v" => self.set_tool(Tool::Select, cx),
-            "2" | "g" => self.set_tool(Tool::Move, cx),
-            "3" | "r" => self.set_tool(Tool::Turn, cx),
-            "4" | "t" => self.set_tool(Tool::Scale, cx),
-            "m" => self.set_mode(Mode::Measure(Vec::new()), cx),
-            "f" if m.shift => self.walk(!self.walking, cx),
-            "f" => self.frame_selected(cx),
-            "home" => self.frame_all(cx),
-            "end" => self.drop_down(cx),
-            "h" if m.shift => self.isolate(cx),
-            "h" => self.hide(cx),
-            "z" => {
-                let all = Shading::ALL.map(|s| s.0);
-                let i = all.iter().position(|s| *s == self.shading).unwrap_or(0);
-                self.shading = all[(i + 1) % all.len()];
-                self.redraw(cx);
-            }
-            "delete" | "x" => self.delete(cx),
-            "escape" => {
-                // A drag is taken back first, then the walk, then what the mouse does, then the selection.
-                if self.press.take().is_some() {
-                    self.stroke = None;
-                } else if self.walking {
-                    self.walking = false;
-                } else if self.mode != Mode::Select {
-                    self.mode = Mode::Select;
-                } else {
-                    self.selected.clear();
-                }
-                self.redraw(cx);
-            }
-            "w" | "a" | "s" | "d" | "q" | "e" | "up" | "down" | "left" | "right" => {
-                self.keys.insert(key.to_owned());
-                self.fly(cx);
-            }
-            _ => return,
-        }
-        cx.stop_propagation();
-    }
-
-    fn key_up(&mut self, e: &KeyUpEvent) {
-        self.fast = e.keystroke.modifiers.shift;
-        self.keys.remove(e.keystroke.key.as_str());
-    }
-
-    /// Moves the camera until no key is held.
-    fn fly(&mut self, cx: &mut Context<Self>) {
-        if self.flying {
-            return;
-        }
-        self.flying = true;
-        cx.spawn(async move |this, cx| {
-            let mut last = Instant::now();
-            loop {
-                cx.background_executor().timer(TICK).await;
-                let now = Instant::now();
-                let t = (now - last).as_secs_f32().min(0.1);
-                last = now;
-                let go = this.update(cx, |this, cx| {
-                    if this.keys.is_empty() {
-                        this.flying = false;
-                        return false;
-                    }
-                    let held = |more: &str, less: &str| {
-                        let on = |k: &str| this.keys.contains(k) as i32 as f32;
-                        on(more) - on(less)
-                    };
-                    let speed = match configuration::get_f64(cx, "mapEditor.moveSpeed") as f32 {
-                        s if s > 0. => s,
-                        _ => 40.,
-                    };
-                    let speed = if this.walking { 45. } else { speed };
-                    let far = t * speed * if this.fast { 4. } else { 1. };
-                    let (right, up, forward) = (held("d", "a"), held("e", "q"), held("w", "s"));
-                    let (yaw, pitch) = (held("left", "right"), held("up", "down"));
-                    if this.walking {
-                        let level = Camera {
-                            pitch: 0.,
-                            ..this.camera
-                        };
-                        let mut next = level;
-                        next.go(right * far, 0., forward * far);
-                        this.camera.eye = next.eye;
-                        this.stand(cx);
-                    } else {
-                        this.camera.go(right * far, up * far, forward * far);
-                    }
-                    this.camera.turn(yaw * t * 90., pitch * t * 90.);
-                    this.redraw(cx);
-                    true
-                });
-                if !matches!(go, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
     // ── Drawing ──────────────────────────────────────────────────────────────
 
-    /// Something it shows changed.
-    pub fn redraw(&mut self, cx: &mut Context<Self>) {
-        self.stale = true;
-        self.changed = Instant::now();
-        self.draw(cx);
-        cx.notify();
-    }
-
     fn view(&self, full: bool, cx: &App) -> View {
-        let side = self.size().map(|v| v as f32 * self.scale);
-        let part = if full { 1. } else { 0.5 };
         let mut moved = self.settling.clone();
         let mut active = self.hover;
         if let Some(Press {
@@ -825,16 +476,16 @@ impl Viewport {
             .unwrap_or_default();
         lines.extend(self.mode_lines());
         for l in &mut lines {
-            l.width = (l.width * self.scale * part).max(1.);
+            l.width = (l.width * self.screen.line_scale(full)).max(1.);
         }
         let scene = self.scene(cx);
         let targets = |s: &Arc<Scene>| -> Vec<Target> {
             self.selected.iter().filter_map(|p| p.target(s)).collect()
         };
         View {
-            camera: self.camera,
-            size: side.map(|v| ((v * part) as usize).clamp(1, 4096)),
-            background: BACKGROUND,
+            camera: self.screen.camera,
+            size: self.screen.picture_size(full),
+            background: screen::BACKGROUND,
             hidden: self.hidden.clone(),
             unseen: scene
                 .as_ref()
@@ -929,56 +580,6 @@ impl Viewport {
             .map(|mesh| (model.clone(), mesh));
     }
 
-    /// Draws while there is something new to draw: small at first, in full when it has been still for a while.
-    fn draw(&mut self, cx: &mut Context<Self>) {
-        if self.drawing || self.bounds.get().is_none() || (!self.stale && self.full) {
-            return;
-        }
-        let Some(scene) = self.scene(cx) else { return };
-        let first = self.image.is_none();
-        let full = first || (!self.stale && self.changed.elapsed() >= REST);
-        self.drawing = true;
-        if !self.stale && !full {
-            let left = REST.saturating_sub(self.changed.elapsed());
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(left + Duration::from_millis(1))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.drawing = false;
-                    this.draw(cx);
-                });
-            })
-            .detach();
-            return;
-        }
-        self.stale = false;
-        self.full = full;
-        self.ready_ghost(cx);
-        let view = self.view(full, cx);
-        let drawn = cx.background_executor().spawn(async move {
-            let mut frame = render::draw(&scene, &view);
-            let bgra = std::mem::take(&mut frame.bgra);
-            let [w, h] = frame.size;
-            let image = image::RgbaImage::from_raw(w as u32, h as u32, bgra)
-                .map(|i| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(i)])));
-            (frame, image)
-        });
-        cx.spawn(async move |this, cx| {
-            let (frame, image) = drawn.await;
-            let _ = this.update(cx, |this, cx| {
-                this.drawing = false;
-                this.frame = Some(frame);
-                if let Some(old) = std::mem::replace(&mut this.image, image) {
-                    cx.drop_image(old, None);
-                }
-                this.draw(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// The names of the points in sight, the nearest first.
     fn labels(&self, cx: &App) -> Vec<(String, [f32; 2], bool)> {
         let Some(scene) = self.scene(cx) else {
@@ -987,7 +588,7 @@ impl Viewport {
         if self.hidden.contains(&Layer::Points) {
             return Vec::new();
         }
-        let size = self.size();
+        let size = self.screen.size();
         let mut out: Vec<_> = scene
             .items
             .iter()
@@ -997,7 +598,7 @@ impl Viewport {
                 };
                 let mut at = position_of(&i.matrix);
                 at[1] += 2.5;
-                let [x, y, far] = self.camera.project(at, size)?;
+                let [x, y, far] = self.screen.camera.project(at, size)?;
                 let seen = x > 0. && y > 0. && x < size[0] as f32 && y < size[1] as f32;
                 let name = &scene.points[p].name;
                 let on = self
@@ -1010,6 +611,244 @@ impl Viewport {
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out.truncate(LABELS);
         out.into_iter().map(|(_, n, at, on)| (n, at, on)).collect()
+    }
+}
+
+impl Viewed for Viewport {
+    fn screen(&mut self) -> &mut Screen {
+        &mut self.screen
+    }
+
+    fn picture(&mut self, full: bool, cx: &mut Context<Self>) -> Option<(Arc<Scene>, View)> {
+        let scene = self.scene(cx)?;
+        self.ready_ghost(cx);
+        Some((scene, self.view(full, cx)))
+    }
+
+    fn ahead(&self) -> f32 {
+        AHEAD
+    }
+
+    fn speed(&self, cx: &App) -> f32 {
+        match configuration::get_f64(cx, "mapEditor.moveSpeed") as f32 {
+            _ if self.walking => 45.,
+            s if s > 0. => s,
+            _ => 40.,
+        }
+    }
+
+    fn go(&mut self, right: f32, up: f32, forward: f32, cx: &mut Context<Self>) {
+        if !self.walking {
+            return self.screen.camera.go(right, up, forward);
+        }
+        let mut next = Camera {
+            pitch: 0.,
+            ..self.screen.camera
+        };
+        next.go(right, 0., forward);
+        self.screen.camera.eye = next.eye;
+        self.stand(cx);
+    }
+
+    fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.click_count == 2 && e.button == MouseButton::Left && self.open_model(window, cx) {
+            return;
+        }
+        let at = self.screen.at(e.position);
+        let drag = match e.button {
+            MouseButton::Left if e.modifiers.alt => {
+                Drag::Glide(Glide::Orbit(self.screen.around(at, AHEAD)))
+            }
+            MouseButton::Left if let Mode::Brush(model) = &self.mode => {
+                let model = model.clone();
+                self.start_stroke(&model, cx);
+                self.brush(&model, at, e.modifiers.control, cx);
+                Drag::Paint(model)
+            }
+            MouseButton::Left => {
+                let hit = self.gizmo(cx).and_then(|(g, frame, things)| {
+                    let handle = g.hit(&self.screen.camera, self.screen.size(), at[0], at[1])?;
+                    let now = things.iter().map(|t| t.2).collect();
+                    Some(Drag::Handle {
+                        handle,
+                        frame,
+                        things,
+                        now,
+                    })
+                });
+                hit.unwrap_or_else(|| match e.modifiers.shift && self.mode == Mode::Select {
+                    true => Drag::Box,
+                    false => Drag::Glide(Glide::Orbit(self.screen.around(at, AHEAD))),
+                })
+            }
+            MouseButton::Right => Drag::Glide(Glide::Look),
+            MouseButton::Middle => {
+                Drag::Glide(Glide::Pan(self.screen.far(self.screen.around(at, AHEAD))))
+            }
+            _ => return,
+        };
+        self.press = Some(Press {
+            drag,
+            from: at,
+            last: at,
+            moved: false,
+        });
+        self.redraw(cx);
+    }
+
+    fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let at = self.screen.at(e.position);
+        let size = self.screen.size();
+        let Some(mut press) = self.press.take() else {
+            let hover = self
+                .gizmo(cx)
+                .and_then(|(g, ..)| g.hit(&self.screen.camera, size, at[0], at[1]));
+            let under = match self.mode {
+                Mode::Select => None,
+                _ => self.under_mouse(at, cx),
+            };
+            if hover != self.hover || under != self.under {
+                self.hover = hover;
+                self.under = under;
+                self.redraw(cx);
+            }
+            return;
+        };
+        // Let go outside the window.
+        if e.pressed_button.is_none() {
+            return self.redraw(cx);
+        }
+        if !press.moved && (at[0] - press.from[0]).hypot(at[1] - press.from[1]) < CLICK {
+            self.press = Some(press);
+            return;
+        }
+        press.moved = true;
+        let [dx, dy] = [at[0] - press.last[0], at[1] - press.last[1]];
+        match &mut press.drag {
+            Drag::Glide(how) => self.screen.glide(*how, dx, dy),
+            Drag::Box => {}
+            Drag::Paint(model) => {
+                let model = model.clone();
+                self.brush(&model, at, e.modifiers.control, cx);
+            }
+            Drag::Handle {
+                handle,
+                frame,
+                things,
+                now,
+            } => {
+                *now = self.dragged(
+                    *handle,
+                    frame,
+                    things,
+                    press.from,
+                    at,
+                    e.modifiers.control,
+                    cx,
+                );
+            }
+        }
+        press.last = at;
+        self.press = Some(press);
+        self.redraw(cx);
+    }
+
+    fn up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        match press.drag {
+            Drag::Handle { things, now, .. } => {
+                if press.moved {
+                    let things = things.into_iter().zip(now).map(|((p, i, _), m)| (p, i, m));
+                    self.put("Move", things.collect(), cx);
+                }
+            }
+            Drag::Box if press.moved => self.select_in(press.from, press.last, cx),
+            Drag::Paint(model) => self.end_stroke(&model, cx),
+            _ if !press.moved && e.button == MouseButton::Left => {
+                self.click(press.from, e.modifiers.shift || e.modifiers.control, cx)
+            }
+            _ => {}
+        }
+        self.redraw(cx);
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
+        if m.alt && key == "h" {
+            self.show_all(cx);
+            return cx.stop_propagation();
+        }
+        if m.alt || m.platform {
+            return;
+        }
+        if m.control {
+            let map = self.map.clone();
+            let done = match key {
+                "z" if !m.shift => map.update(cx, |m, cx| m.undo(cx)),
+                "y" | "z" => map.update(cx, |m, cx| m.redo(cx)),
+                "d" => {
+                    self.duplicate(cx);
+                    Ok(String::new())
+                }
+                "c" => {
+                    self.copy(cx);
+                    Ok(String::new())
+                }
+                "v" => {
+                    self.paste(cx);
+                    Ok(String::new())
+                }
+                "a" if m.shift => {
+                    self.select_same(cx);
+                    Ok(String::new())
+                }
+                _ => return,
+            };
+            if let Err(e) = done {
+                notifications::info(cx, e);
+            }
+            return cx.stop_propagation();
+        }
+        self.screen.fast = m.shift;
+        match key {
+            "1" | "v" => self.set_tool(Tool::Select, cx),
+            "2" | "g" => self.set_tool(Tool::Move, cx),
+            "3" | "r" => self.set_tool(Tool::Turn, cx),
+            "4" | "t" => self.set_tool(Tool::Scale, cx),
+            "m" => self.set_mode(Mode::Measure(Vec::new()), cx),
+            "f" if m.shift => self.walk(!self.walking, cx),
+            "f" => self.frame_selected(cx),
+            "home" => self.frame_all(cx),
+            "end" => self.drop_down(cx),
+            "h" if m.shift => self.isolate(cx),
+            "h" => self.hide(cx),
+            "z" => {
+                let all = Shading::ALL.map(|s| s.0);
+                let i = all.iter().position(|s| *s == self.shading).unwrap_or(0);
+                self.shading = all[(i + 1) % all.len()];
+                self.redraw(cx);
+            }
+            "delete" | "x" => self.delete(cx),
+            "escape" => {
+                // A drag is taken back first, then the walk, then what the mouse does, then the selection.
+                if self.press.take().is_some() {
+                    self.stroke = None;
+                } else if self.walking {
+                    self.walking = false;
+                } else if self.mode != Mode::Select {
+                    self.mode = Mode::Select;
+                } else {
+                    self.selected.clear();
+                }
+                self.redraw(cx);
+            }
+            _ if screen::hold(self, key, cx) => {}
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 }
 
@@ -1091,9 +930,9 @@ impl Viewport {
         let (Some(notes), true) = (&map.notes, self.marks) else {
             return Vec::new();
         };
-        let size = self.size();
+        let size = self.screen.size();
         let on_screen = |p: Vec3| {
-            let [x, y, far] = self.camera.project(p, size)?;
+            let [x, y, far] = self.screen.camera.project(p, size)?;
             let seen = x > 0. && y > 0. && x < size[0] as f32 && y < size[1] as f32;
             (seen && far < 1500.).then_some([x, y])
         };
@@ -1121,25 +960,13 @@ impl Viewport {
 
 impl Focusable for Viewport {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.screen.focus.clone()
     }
 }
 
 impl Render for Viewport {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus.is_focused(window) {
-            self.keys.clear();
-        }
-        let fov = configuration::get_f64(cx, "mapEditor.fieldOfView") as f32;
-        let scale = window.scale_factor();
-        if (fov > 1. && fov != self.camera.fov) || scale != self.scale {
-            if fov > 1. {
-                self.camera.fov = fov;
-            }
-            self.scale = scale;
-            cx.defer_in(window, |this, _, cx| this.redraw(cx));
-        }
-        let (bounds, weak) = (self.bounds.clone(), cx.entity().downgrade());
+        let surface = screen::surface(self, "map-view", "MapEditor", window, cx);
         let map = self.map.read(cx);
         let note = match (&map.problem, &map.scene) {
             (Some(p), _) => Some(p.clone()),
@@ -1147,52 +974,8 @@ impl Render for Viewport {
             _ => None,
         };
         let labels = self.labels(cx);
-        div()
-            .id("map-view")
-            .key_context("MapEditor")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, e, _, cx| this.key_down(e, cx)))
-            .on_key_up(cx.listener(|this, e, _, _| this.key_up(e)))
-            .on_any_mouse_down(cx.listener(|this, e, window, cx| this.down(e, window, cx)))
-            .on_mouse_move(cx.listener(|this, e, _, cx| this.moved(e, cx)))
-            .map(|mut d| {
-                for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
-                    d = d
-                        .on_mouse_up(button, cx.listener(|this, e, _, cx| this.up(e, cx)))
-                        .on_mouse_up_out(button, cx.listener(|this, e, _, cx| this.up(e, cx)));
-                }
-                d
-            })
-            .on_scroll(cx.listener(|this, e, _, cx| this.wheel(e, cx)))
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .bg(gpui_kit::rgb(
-                (BACKGROUND[0] as u32) << 16 | (BACKGROUND[1] as u32) << 8 | BACKGROUND[2] as u32,
-            ))
+        surface
             .when(self.mode != Mode::Select, |d| d.cursor_crosshair())
-            .child(
-                canvas(
-                    move |b, _, cx| {
-                        if bounds.replace(Some(b)) != Some(b) {
-                            cx.defer(move |cx| {
-                                let _ = weak.update(cx, |this, cx| this.redraw(cx));
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .children(self.image.clone().map(|i| {
-                img(i)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Fill)
-            }))
             .children(labels.into_iter().map(|(name, [x, y], on)| {
                 div()
                     .absolute()
@@ -1209,34 +992,14 @@ impl Render for Viewport {
                     })
                     .child(name)
             }))
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(6.))
-                    .left(px(8.))
-                    .px(px(4.))
-                    .rounded(px(3.))
-                    .text_size(px(11.))
-                    .bg(rgba(0x00000070))
-                    .child(self.hint()),
-            )
+            .child(screen::hint(self.hint()))
             .children(match &self.press {
                 Some(Press {
                     drag: Drag::Box,
                     from,
                     last,
                     moved: true,
-                }) => Some(
-                    div()
-                        .absolute()
-                        .left(px(from[0].min(last[0])))
-                        .top(px(from[1].min(last[1])))
-                        .w(px((from[0] - last[0]).abs()))
-                        .h(px((from[1] - last[1]).abs()))
-                        .border_1()
-                        .border_color(theme::focus_border())
-                        .bg(rgba(0x3e8bff30)),
-                ),
+                }) => Some(screen::band(*from, *last)),
                 _ => None,
             })
             .children(self.mark_labels(cx).into_iter().map(|m| {
@@ -1266,15 +1029,6 @@ impl Render for Viewport {
                         });
                     })
             }))
-            .children(note.map(|n| {
-                div()
-                    .absolute()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p(px(24.))
-                    .child(page::muted(n))
-            }))
+            .children(note.map(screen::note))
     }
 }
