@@ -1,0 +1,3 @@
+# The Map Editor is in a private repository: git signs in to it as it does for this one.
+[net]
+git-fetch-with-cli = true

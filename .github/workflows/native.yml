@@ -35,6 +35,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # The Map Editor is built in from its own private repository (native/README.md).
+      - run: git config --global url."https://x-access-token:$env:TOKEN@github.com/FatalityDevelopment/MapEditor".insteadOf "https://github.com/FatalityDevelopment/MapEditor"
+        env:
+          TOKEN: ${{ secrets.MAP_EDITOR_TOKEN }}
       # rustup installs the toolchain rust-toolchain.toml pins.
       - run: cargo fmt --all --check
       - uses: actions/cache@v4
