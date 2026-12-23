@@ -227,7 +227,7 @@ This lists both builds; "(native)" marks what only the native app has.
   value.
 - **Extension packs** (native, the Consoles view): a pack with an extension.json turns on a feature Studio has that is
   no console's, with its settings, file types and MCP server. The first is the Map Editor (`packs/map-editor`), for
-  SOCOM II's maps.
+  the maps of the SOCOM games and others: a program of its own (FatalityDevelopment/MapEditor), also built in here.
 - **Console packs** (native, the Consoles view): packs are read from disk at run time, never compiled into Studio:
   the repository's `packs/` folder, and packs the user installs (Install from Folder copies a pack folder into
   `%APPDATA%\CodeDesignerStudio\packs`, taking the place of the repository's with its id). A pack's console.json gives the console's launch configurations, emulators, settings, game list, cover source and

@@ -1139,7 +1139,7 @@ dependencies = [
  "gpui-kit",
  "ignore",
  "image",
- "map-editor",
+ "map-editor-app",
  "miniz_oxide 0.9.1",
  "prost",
  "protox",
@@ -4518,10 +4518,26 @@ dependencies = [
 [[package]]
 name = "map-editor"
 version = "0.1.0"
+source = "git+https://github.com/FatalityDevelopment/MapEditor?rev=7fbda951a9c1f4553b92241335e07415b6537700#7fbda951a9c1f4553b92241335e07415b6537700"
 dependencies = [
  "image",
  "miniz_oxide 0.9.1",
  "serde_json",
+]
+
+[[package]]
+name = "map-editor-app"
+version = "0.1.0"
+source = "git+https://github.com/FatalityDevelopment/MapEditor?rev=7fbda951a9c1f4553b92241335e07415b6537700#7fbda951a9c1f4553b92241335e07415b6537700"
+dependencies = [
+ "embed-resource",
+ "futures",
+ "gpui-kit",
+ "image",
+ "map-editor",
+ "raw-window-handle",
+ "serde_json",
+ "smallvec",
 ]
 
 [[package]]

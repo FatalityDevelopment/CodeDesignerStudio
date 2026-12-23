@@ -16,8 +16,8 @@ The same split as `web/src`:
   panel, status bar, quick input). It owns no feature.
 - `src/contrib`: every feature, each registering itself in `contrib/mod.rs` and using only `platform`
   (and the workbench's editor service).
-- `crates/map-editor`: the Map Editor's file formats, edits and renderer, which know nothing of GPUI. Its tests make
-  their own small map: no game files are in the repository.
+- The Map Editor is a program and repository of its own (FatalityDevelopment/MapEditor, private). Its library is built
+  in here, and `contrib/map_editor.rs` puts it in Studio's window. See [The Map Editor](#the-map-editor).
 
 ## What works
 
@@ -188,7 +188,8 @@ The same split as `web/src`:
   ground, hidden, copied to another map or kept as a prefab. Drags keep to a grid, the ground or corners as the Snap
   menu says. A model is placed with a click (P) or painted with a brush (B). The panels on the right have what is
   selected, the map's actions, its mission (objectives, actors, weapons, texts) and every edit made; the View menu
-  has the layers, what is solid among them, shading, light, bookmarks and walking. M measures, N is the minimap.
+  has the layers, what is solid among them, shading, light, a dark
+  or blueprint background, bookmarks and walking. M measures, N is the minimap.
   Double-click a prop, or Map Editor: Open Models…, for the Model Editor: the package's models, their parts and
   textures. 1 to 5 choose what a click takes (the model, a drawing, a batch, vertices, faces); it is moved, turned and
   scaled as on the map, extruded, inset (I), copied, mirrored and added to with shapes or an OBJ. The UV editor is under
@@ -249,6 +250,21 @@ and the rest of `web/src/contrib` have not moved over yet.
 For trying commands at startup (development): `STUDIO_RUN_COMMAND=<id>[;<id>...]`, with `STUDIO_RUN_ARG` for
 the first one's argument (a path for `workbench.action.files.openPath`, an address for `console.attach`), `id=argument` for any
 one's, and `STUDIO_RUN_DELAY_MS` between them.
+
+## The Map Editor
+
+The editor's code is only in the MapEditor repository, where it is also a program that runs without Studio. Prefabs,
+character presets and recent files (`%APPDATA%\MapEditor`) are the same in both; the settings here are Studio's.
+
+`Cargo.toml` names the commit of MapEditor that is built in. To take a newer one, put its hash in `rev` and run
+`cargo update -p map-editor-app`. To try changes that are not pushed yet:
+
+```powershell
+cargo build --config 'patch."https://github.com/FatalityDevelopment/MapEditor".map-editor-app.path="C:/path/to/MapEditor"'
+```
+
+Cargo fetches it with git's own sign-in (`.cargo/config.toml`). GitHub's check reads it with the repository secret
+`MAP_EDITOR_TOKEN`: a token that can read the contents of FatalityDevelopment/MapEditor.
 
 ## Checks
 
