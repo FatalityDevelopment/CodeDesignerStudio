@@ -19,11 +19,12 @@ const VERTEX: usize = 0x10;
 const MAGIC: [u32; 2] = [0x0100_0101, 0x6C04_8000];
 
 /// How a batch's integers become lengths.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Unit {
     /// `scale / 32768`: weapons.
     Normalised,
     /// `scale / 16`: maps, props and vehicles.
+    #[default]
     Sixteenth,
 }
 
@@ -70,6 +71,11 @@ pub struct Batch {
 #[derive(Clone, Debug, Default)]
 pub struct Chunk {
     pub visual: String,
+    /// Where its geometry is in the model's data, which edits name it by.
+    pub offset: usize,
+    /// What its own space is moved by to the model's, and the size of its steps.
+    pub matrix: Matrix,
+    pub unit: Unit,
     /// The scene node that places it.
     pub node: Option<String>,
     pub texture: Option<String>,
@@ -222,7 +228,12 @@ pub fn read_batch(data: &[u8], b: &Batch, unit: Unit, matrix: &Matrix) -> Res<Ch
             .filter(|v| v.is_finite() && v.abs() < 1e6)
             .unwrap_or(0.)
     });
-    let mut out = Chunk::default();
+    let mut out = Chunk {
+        offset: at,
+        matrix: *matrix,
+        unit,
+        ..Chunk::default()
+    };
     let start = at + HEADER;
     for v in data[start..start + count * VERTEX]
         .as_chunks::<VERTEX>()

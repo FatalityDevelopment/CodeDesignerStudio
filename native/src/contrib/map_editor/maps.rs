@@ -94,7 +94,8 @@ pub fn open(
     .detach();
 }
 
-fn add(session: Session, cx: &mut App) -> Entity<Map> {
+fn add(mut session: Session, cx: &mut App) -> Entity<Map> {
+    session.prefabs = prefab_folder();
     // Another may have opened it meanwhile, or it is read again.
     if let Some(map) = at(session.path(), cx) {
         map.update(cx, |m, cx| {
@@ -127,6 +128,12 @@ fn add(session: Session, cx: &mut App) -> Entity<Map> {
     });
     cx.global_mut::<Maps>().list.push(map.clone());
     map
+}
+
+/// Where prefabs are kept, for every map.
+pub fn prefab_folder() -> Option<PathBuf> {
+    let data = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(data).join("CodeDesignerStudio/map-prefabs"))
 }
 
 /// Forgets a map, with its unsaved edits.

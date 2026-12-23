@@ -118,6 +118,46 @@ pub fn delete_node(p: &Package, file: &str, index: usize) -> Res<Changed> {
     Ok(one(file, &z))
 }
 
+/// Deletes several nodes at once.
+pub fn delete_nodes(p: &Package, file: &str, nodes: &[usize]) -> Res<Changed> {
+    let mut nodes = nodes.to_vec();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let Some(first) = nodes.first() else {
+        return Ok(Vec::new());
+    };
+    let mut z = scene_with(p, file, *first)?;
+    let mut end = 0;
+    // What is under one that goes is gone with it.
+    nodes.retain(|n| {
+        let own = *n >= end;
+        end = end.max(z.end(*n));
+        own
+    });
+    for n in nodes.into_iter().rev() {
+        if z.nodes[n].name == "worldmodel" {
+            return Err("The world itself cannot be deleted.".into());
+        }
+        z.remove(n);
+    }
+    Ok(one(file, &z))
+}
+
+pub fn delete_clutters(p: &Package, indices: &[usize]) -> Res<Changed> {
+    let mut z = p.file(CLUTTER)?.zed()?.clone();
+    let placed = clutter::parse(&z);
+    let mut indices = indices.to_vec();
+    indices.sort_unstable();
+    indices.dedup();
+    for i in indices.into_iter().rev() {
+        let at = placed
+            .get(i)
+            .ok_or_else(|| format!("There is no clutter {i}."))?;
+        clutter::delete(&mut z, at);
+    }
+    Ok(one(CLUTTER, &z))
+}
+
 /// Places a model as a new prop, made from the placed prop `template`: named for the model, with the model's own
 /// bounds and what is solid of it. Also returns the prop's record.
 pub fn place_model(
