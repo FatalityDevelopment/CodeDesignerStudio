@@ -24,7 +24,7 @@ use map_editor::{
     models,
     render::{Light, Shading},
     sculpt::Level,
-    zipper::texture::parse_header,
+    zipper::{character, texture::parse_header},
 };
 use serde_json::{Value, json};
 
@@ -372,6 +372,20 @@ impl ModelPage {
         .detach();
     }
 
+    /// The model with its clips, when it is a character.
+    fn show_clips(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Some(model)) = self.with_view(cx, |v, _| v.model.clone()) else {
+            return;
+        };
+        let (map, ..) = self.open.as_ref().expect("its view is open");
+        let p = &map.read(cx).session.package;
+        if model.find(p).is_some_and(|m| character::is_character(p, m)) {
+            super::show_clips(&self.path.clone(), Some(model), window, cx);
+        } else {
+            notifications::info(cx, "Only characters with bones have animations.");
+        }
+    }
+
     /// Softens an OBJ of the user's into a new one beside it.
     fn round_obj(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = self.forms.rounding();
@@ -623,6 +637,7 @@ impl ModelPage {
             (Does::Change(Tool::Scale), icons::SCREEN_FULL, "Scale", "S"),
             (Does::Colors, icons::EDIT, "Paint Colours", "P"),
             (Does::Texture, icons::WAND, "Paint Texture", "T"),
+            (Does::Weights, icons::ACCOUNT, "Paint Weights", "B"),
         ];
         for (does, glyph, name, key) in tools {
             let wide = matches!(does, Does::Change(_)).then(|| name.to_owned());
@@ -707,6 +722,7 @@ impl ModelPage {
                 };
                 let menu = item(menu, "Import a Model From a Package…", Self::import_model);
                 let menu = item(menu, "Copy This Model…", Self::copy_model);
+                let menu = item(menu, "Show Its Animations", Self::show_clips);
                 let menu = item(menu.separator(), "Export as OBJ…", Self::export_obj);
                 let menu = item(menu, "Round an OBJ…", Self::round_obj);
                 item(menu.separator(), "Save to a Copy…", Self::save_copy)

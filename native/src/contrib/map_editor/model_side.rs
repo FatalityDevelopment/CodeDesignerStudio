@@ -11,6 +11,7 @@ use map_editor::{
     matrix::{IDENTITY, Matrix, about},
     models, picture,
     sculpt::{Level, Paint},
+    weights::Way,
     zipper::texture::{Texture, parse_header},
 };
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ use super::{
     fields::{choice, labeled, number, panel, row, section, tabs, tick, tip},
     maps::Map,
     model_page::{Beside, ModelPage, obj_types, picture_types},
-    model_view::ModelView,
+    model_view::{Does, ModelView},
     screen::{self, Viewed},
     side::{clickable, history},
     viewport::CHANNEL,
@@ -876,6 +877,46 @@ impl ModelPage {
 
     // ── The brushes ──────────────────────────────────────────────────────────
 
+    fn weights_section(
+        &mut self,
+        view: &Entity<ModelView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let v = view.read(cx);
+        let bones = v.skin_bones();
+        let on = bones.iter().position(|b| b.0 == v.bone);
+        let way = v.way;
+        let names = bones.iter().map(|b| b.1.clone().into()).collect();
+        let to = view.clone();
+        let bone = choice("weights-bone", names, on, move |i, _, cx| {
+            let bone = bones[i].0;
+            to.update(cx, |v, cx| {
+                v.bone = bone;
+                v.set_does(Does::Weights, cx);
+            })
+        });
+        let to = view.clone();
+        let names = Way::ALL.iter().map(|w| w.1.into()).collect();
+        let on = Way::ALL.iter().position(|w| w.0 == way);
+        let ways = choice("weights-way", names, on, move |i, _, cx| {
+            to.update(cx, |v, cx| {
+                v.way = Way::ALL[i].0;
+                v.redraw(cx);
+            })
+        });
+        let mut s = section("What follows a bone (B)")
+            .child(labeled("Bone", bone))
+            .child(labeled("Brush", ways));
+        if way == Way::To {
+            s = s.child(self.setting("Weight", view, |v| &mut v.weight, [0., 1.], window, cx));
+        }
+        s.child(page::muted(
+            "Red follows it fully, dark blue not at all. A vertex can only follow the bones its part has for it.",
+        ))
+        .into_any_element()
+    }
+
     fn paint_panel(
         &mut self,
         view: &Entity<ModelView>,
@@ -952,6 +993,11 @@ impl ModelPage {
             ),
         ];
 
+        if view.read(cx).does == Does::Weights {
+            out.drain(..2);
+            out.push(self.weights_section(view, window, cx));
+            return out;
+        }
         let mut colors = section("The model's colours (P)").child(page::muted(
             "They darken and tint the texture. Brightness 1 is as the texture is, 2 twice as bright.",
         ));

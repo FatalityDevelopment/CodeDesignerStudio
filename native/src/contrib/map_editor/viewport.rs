@@ -15,7 +15,8 @@ use map_editor::{
     gizmo::{self, Gizmo, Handle, Steps, Tool},
     matrix::{Matrix, Vec3, axes_of, compose, multiply, position_of},
     render::{Camera, Light, Line, Shading, View},
-    scene::{Layer, Scene, Target},
+    scene::{Layer, Mesh, Scene, Target},
+    stage::Piece,
 };
 
 use super::{
@@ -99,6 +100,10 @@ pub struct Viewport {
     pub walking: bool,
     /// The marks of actions and objectives.
     pub marks: bool,
+    /// Whether the characters are drawn at their starts, with what they wear and hold.
+    pub people: bool,
+    pub gear: bool,
+    pub weapons: bool,
     /// Where the mouse is over the map, and the way up there.
     under: Option<(Vec3, Vec3)>,
     ghost: Option<(String, Arc<map_editor::scene::Mesh>)>,
@@ -149,6 +154,9 @@ impl Viewport {
             light: Light::Baked,
             walking: false,
             marks: true,
+            people: true,
+            gear: true,
+            weapons: true,
             under: None,
             ghost: None,
             press: None,
@@ -496,6 +504,7 @@ impl Viewport {
             edges: false,
             selected: scene.as_ref().map(targets).unwrap_or_default(),
             outline: OUTLINE,
+            people: self.crowd(&moved, cx),
             moved,
             lines,
             extra: self.ghosts(),
@@ -537,6 +546,41 @@ impl Viewport {
     }
 
     /// What is about to be placed, and what the brush has painted.
+    /// The characters at the points, which go along when their point is dragged.
+    fn crowd(&self, moved: &HashMap<usize, Matrix>, cx: &App) -> Vec<(usize, Arc<Mesh>, Matrix)> {
+        let map = self.map.read(cx);
+        let (Some(scene), Some(notes), true) = (&map.scene, &map.notes, self.people) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for f in &notes.crowd.figures {
+            let on =
+                |i: &map_editor::scene::Item| matches!(i.target, Target::Point(p) if p == f.point);
+            let Some(i) = scene.items.iter().position(on) else {
+                continue;
+            };
+            if self
+                .unseen
+                .contains(&Pick::Point(scene.points[f.point].name.clone()))
+            {
+                continue;
+            }
+            let from = moved.get(&i).unwrap_or(&scene.items[i].matrix);
+            let at = multiply(from, &f.place);
+            for (piece, mesh, own) in f.pieces.iter() {
+                let shown = match piece {
+                    Piece::Body => true,
+                    Piece::Gear => self.gear,
+                    Piece::Weapon => self.weapons,
+                };
+                if shown {
+                    out.push((i, mesh.clone(), multiply(&at, own)));
+                }
+            }
+        }
+        out
+    }
+
     fn ghosts(&self) -> Vec<(Arc<map_editor::scene::Mesh>, Matrix)> {
         let model = match &self.mode {
             Mode::Place(Placing::Model(m)) | Mode::Brush(m) => m,

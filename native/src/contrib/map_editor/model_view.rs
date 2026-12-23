@@ -18,6 +18,7 @@ use map_editor::{
     render::{Camera, Light, Line, Shading, View},
     scene::{self, Picture, Scene, Target},
     sculpt::{self, Brush, Follow, Level, Of, Paint, Selection, Stroke, Work},
+    weights::{self, Way},
     zipper::{
         model::Chunk,
         package::{Model, Package},
@@ -61,6 +62,8 @@ pub enum Does {
     Colors,
     /// Paints the texture under it.
     Texture,
+    /// Paints how much a character's skin follows a bone.
+    Weights,
 }
 
 enum Drag {
@@ -69,6 +72,7 @@ enum Drag {
     Handle(Handle, gizmo::Frame, Follow),
     Colors,
     Texture(Stroke),
+    Weights,
 }
 
 struct Press {
@@ -111,6 +115,11 @@ pub struct ModelView {
     pub brush: Brush,
     pub lit: f32,
     pub paint: Paint,
+    /// The bone whose weights are shown and painted.
+    pub bone: usize,
+    pub way: Way,
+    /// The weight that [`Way::To`] brings.
+    pub weight: f32,
     press: Option<Press>,
     hover: Option<Handle>,
     /// The place under a brush.
@@ -155,6 +164,9 @@ impl ModelView {
             },
             lit: 1.,
             paint: Paint::Color,
+            bone: 0,
+            way: Way::More,
+            weight: 1.,
             press: None,
             hover: None,
             under: None,
@@ -378,7 +390,30 @@ impl ModelView {
         self.redraw(cx);
     }
 
+    /// The bones of a character, by their places, that its skin follows.
+    pub fn skin_bones(&self) -> Vec<(usize, String)> {
+        let skin = self.work.iter().flat_map(|w| &w.chunks);
+        let Some(skin) = skin.filter_map(|c| c.skin.as_ref()).next() else {
+            return Vec::new();
+        };
+        let all = skin.skeleton.bones.iter().enumerate();
+        all.filter(|(_, b)| b.id.is_some())
+            .map(|(i, b)| (i, b.name.clone()))
+            .collect()
+    }
+
     pub fn set_does(&mut self, does: Does, cx: &mut Context<Self>) {
+        if does == Does::Weights {
+            let bones = self.skin_bones();
+            let Some(first) = bones.first() else {
+                return notifications::info(cx, "Only characters with bones have weights.");
+            };
+            if !bones.iter().any(|b| b.0 == self.bone) {
+                self.bone = first.0;
+            }
+        }
+        // The view is by weights, or no longer is.
+        self.touch();
         self.does = does;
         self.hover = None;
         self.under = None;
@@ -641,6 +676,26 @@ impl ModelView {
                 self.live = Some(now);
                 self.touch();
             }
+            Drag::Weights => {
+                let goal = match self.way {
+                    Way::More => 1.,
+                    Way::Less => 0.,
+                    Way::To => self.weight,
+                };
+                let (radius, strength) = (self.brush.radius, self.brush.strength);
+                let mut now = self.live.take().unwrap_or_else(|| work.chunks.clone());
+                weights::dab(
+                    &mut now,
+                    at,
+                    radius,
+                    strength,
+                    self.bone,
+                    goal,
+                    &self.hidden,
+                );
+                self.live = Some(now);
+                self.touch();
+            }
             Drag::Texture(stroke) => {
                 stroke.dab(&work.chunks, at, &self.brush, &self.hidden);
                 let [w, h] = stroke.size();
@@ -766,7 +821,7 @@ impl ModelView {
                 }
             }
         }
-        if let (Some(at), Does::Colors | Does::Texture) = (self.under, self.does) {
+        if let (Some(at), Does::Colors | Does::Texture | Does::Weights) = (self.under, self.does) {
             let c = &self.screen.camera;
             let (right, up) = (c.right(), c.up());
             let on = |i: usize| -> Vec3 {
@@ -799,6 +854,7 @@ impl ModelView {
         }
         match self.does {
             Does::Colors => "Drag over the model to paint its colours. Q stops.".into(),
+            Does::Weights => "Drag over the character to paint how much it follows the bone. Q stops.".into(),
             Does::Texture => "Drag over the model to paint its texture. Q stops.".into(),
             _ => "Click: select · Shift+drag: several · Drag: go round · Middle: slide · 1 to 5: what is selected"
                 .into(),
@@ -819,7 +875,13 @@ impl Viewed for ModelView {
             self.work.as_ref()?;
             let before = self.scene.as_deref().or(map.scene.as_deref());
             let painted = self.painted.as_ref().map(|(n, p)| (n.as_str(), p));
-            let made = Scene::of_chunks(p, m, self.now(), before, painted);
+            let made = match self.does {
+                Does::Weights => {
+                    let now = weights::shown(self.now(), self.bone);
+                    Scene::of_chunks(p, m, &now, before, None)
+                }
+                _ => Scene::of_chunks(p, m, self.now(), before, painted),
+            };
             self.scene = Some(Arc::new(made));
             self.old = false;
         }
@@ -882,6 +944,7 @@ impl Viewed for ModelView {
                 });
                 match (self.does, handle) {
                     (Does::Colors, _) if brush => Drag::Colors,
+                    (Does::Weights, _) if brush => Drag::Weights,
                     (Does::Texture, _) if brush => match self.stroke_at(at, cx) {
                         Some(s) => Drag::Texture(s),
                         None => {
@@ -953,7 +1016,7 @@ impl Viewed for ModelView {
                 }
             }
             Drag::Box(_) => {}
-            Drag::Colors | Drag::Texture(_) => self.dab(at, &mut press, cx),
+            Drag::Colors | Drag::Texture(_) | Drag::Weights => self.dab(at, &mut press, cx),
         }
         self.press = Some(press);
         self.redraw(cx);
@@ -978,6 +1041,14 @@ impl Viewed for ModelView {
                 if let Some(now) = self.live.clone() {
                     self.keep(&now, "Paint", cx);
                 }
+            }
+            Drag::Weights => {
+                let was = self.work.as_ref().zip(self.live.as_ref());
+                if let Some(op) = was.and_then(|(w, now)| weights::difference(&w.chunks, now)) {
+                    self.edit(op, cx);
+                }
+                self.live = None;
+                self.touch();
             }
             Drag::Texture(stroke) => self.end_stroke(&stroke, cx),
             Drag::Box(through) if press.moved => {
@@ -1047,6 +1118,7 @@ impl Viewed for ModelView {
             "r" => self.set_does(Does::Change(Tool::Turn), cx),
             "s" => self.set_does(Does::Change(Tool::Scale), cx),
             "p" => self.set_does(Does::Colors, cx),
+            "b" => self.set_does(Does::Weights, cx),
             "t" => self.set_does(Does::Texture, cx),
             "a" => {
                 if let Some(work) = &self.work {

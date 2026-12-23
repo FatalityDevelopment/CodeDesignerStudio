@@ -59,10 +59,12 @@ fn face(z: &mut Zed, y: f32, half: f32) {
 pub fn geo() -> Vec<u8> {
     let mut z = Zed::default();
     z.push("models", vec![], 3);
-    node(&mut z, "crate", [0.; 3], 2);
+    node(&mut z, "crate", [0.; 3], 3);
     visuals(&mut z);
     z.push("di", vec![], 1);
     face(&mut z, 2., 1.);
+    z.push("children", vec![], 1);
+    node(&mut z, "firepoint", [0., 1., 1.], 0);
     node(&mut z, "tree", [0.; 3], 1);
     visuals(&mut z);
     node(&mut z, "worldmodel", [0.; 3], 3);
@@ -372,6 +374,98 @@ impl Folder {
         let path = self.0.join("TST.ZDB");
         std::fs::write(&path, a.to_bytes()).unwrap();
         path
+    }
+
+    /// The tables the maps share, beside the map: a guard who wears a tree and holds a crate, which fires.
+    pub fn tables(&self) {
+        use T::{F, L, S};
+        let pair = |k, v| L(vec![S(k), L(v)]);
+        let gear = |name, bone| {
+            L(vec![
+                pair("name", vec![S(name)]),
+                pair("model", vec![S("tree.flt")]),
+                pair(
+                    "ofs",
+                    vec![
+                        S(bone),
+                        L(vec![F(0.), F(1.), F(0.)]),
+                        L(vec![F(0.), F(0.), F(0.)]),
+                    ],
+                ),
+            ])
+        };
+        let characters = vec![
+            pair("gear", vec![gear("hat", "head"), gear("cig", "larm")]),
+            pair(
+                "characters",
+                vec![
+                    S("guard"),
+                    L(vec![
+                        pair("model_name", vec![S("man.flt")]),
+                        pair("anim_set", vec![S("Guards")]),
+                        pair("default_gear", vec![S("hat"), S("cig")]),
+                        pair(
+                            "default_weapons",
+                            vec![L(vec![pair("wep_name", vec![S("rifle")])])],
+                        ),
+                    ]),
+                ],
+            ),
+        ];
+        let sets = vec![L(vec![
+            pair("anim_set_name", vec![S("Guards")]),
+            pair(
+                "anim_set_anims",
+                vec![L(vec![
+                    pair("type_name", vec![S("Stand")]),
+                    pair("anim_name", vec![S("walk")]),
+                ])],
+            ),
+        ])];
+        let call = vec![
+            pair("name", vec![S("show_cig")]),
+            pair("time", vec![F(0.5)]),
+        ];
+        let walk = vec![
+            S("anim_name"),
+            L(vec![S("walk")]),
+            S("NoFire"),
+            L(vec![]),
+            S("zanim_callback"),
+            L(call),
+        ];
+        let motions = vec![pair("animations", vec![L(walk)])];
+        let weapon = vec![L(vec![
+            S("ZWEAPON"),
+            L(vec![L(vec![
+                S("InternalName"),
+                L(vec![S("rifle")]),
+                S("ModelName"),
+                L(vec![S("crate")]),
+                S("FireAnimName"),
+                L(vec![S("show_cig")]),
+                S("FireWait"),
+                L(vec![F(0.1)]),
+            ])]),
+        ])];
+        for (file, tables) in [
+            (
+                "READERC.ZAR",
+                vec![
+                    ("character.rdr", characters),
+                    ("animset.rdr", sets),
+                    ("motion.rdr", motions),
+                ],
+            ),
+            ("ZWEAPON.ZAR", vec![("zweapon.rdr", weapon)]),
+        ] {
+            let mut z = Zed::default();
+            for (name, table) in tables {
+                z.push(name, build(table).to_bytes(), 0);
+                z.root_value += 1;
+            }
+            std::fs::write(self.0.join(file), z.to_bytes()).unwrap();
+        }
     }
 
     /// The map's files in a folder.
