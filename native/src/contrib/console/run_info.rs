@@ -220,12 +220,16 @@ fn shown(d: &pb::TargetDescription) -> Option<Shown> {
     })
 }
 
+/// The loaded game, by the title the card shows it with.
+pub(super) fn loaded_game(cx: &App) -> Option<Game> {
+    super::target::description(cx)
+        .and_then(shown)
+        .map(|s| s.game)
+}
+
 /// The loaded game's cover (looked for the first time it is asked for).
 pub(super) fn loaded_cover(cx: &mut App) -> Cover {
-    let game = super::target::description(cx)
-        .and_then(shown)
-        .map(|s| s.game);
-    match game {
+    match loaded_game(cx) {
         Some(game) => game_art::cover(cx, &game),
         None => Cover::None,
     }

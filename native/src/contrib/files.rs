@@ -64,6 +64,7 @@ pub fn workspace_name(cx: &App) -> Option<SharedString> {
 pub fn open_folder(path: PathBuf, cx: &mut App) {
     storage::set("workspace.folder", path.display().to_string());
     output::log(cx, format!("Opened folder {}", path.display()));
+    super::recent_folders::opened(&path);
     cx.default_global::<Workspace>().folder = Some(path.clone());
     super::explorer::set_root(Some(path), cx);
     cx.refresh_windows();

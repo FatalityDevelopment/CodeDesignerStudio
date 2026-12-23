@@ -658,6 +658,7 @@ pub fn refresh_description(cx: &mut App) {
             super::label_sets::follow_game(cx);
             super::breakpoints::follow_game(cx);
             super::saved_addresses::follow_game(cx);
+            super::recent_games::follow_game(cx);
             super::labels::refresh_symbols(cx);
         },
     );

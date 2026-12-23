@@ -142,7 +142,16 @@ The same split as `web/src`:
   keyboard (port 1, while the picture has focus) and gamepads through gilrs (pad n plays port n), with the
   bindings Console Setup saves in `console.controllers`, else the web build's defaults; Pause and Advance one
   frame.
-
+- Full screen (Alt+Enter, a double click on the picture, or the Game view's button; Escape or Alt+Enter leaves): the
+  game alone at its own aspect, keyboard and gamepads still playing. Any editor's view can fill the screen this way
+  (`workbench/full_screen.rs`); another editor coming forward (a breakpoint) ends it.
+- Quick Save (F7) and Quick Load (F8): nine slots per game, one current (Shift+F7 chooses; the Game view's Save States
+  button shows them with pictures and times). A save is a new file until it is whole, and a load keeps the state from
+  just before it, which Undo Load (Shift+F8) brings back. Kept in `%APPDATA%\CodeDesignerStudio\states\slots`.
+- Save Screenshot (the Game view's camera): the console's screen as a PNG at its own size, in
+  `console.screenshotFolder`, else `Pictures\Code Designer Studio`.
+- Recent games (Run > Start Recent Game…) and folders (File > Open Recent…), newest first; the Welcome page shows them
+  with the games' covers. A game starts the way it did last; one whose file is gone is shown as missing.
 - The debug toolbar (`debug.toolBarLocation`): docked in a row of its own above the editors while an emulator runs,
   floating over them, or hidden.
 - Notifications: errors, and what can be undone (a deleted cheat), show for a moment in the bottom right corner, and

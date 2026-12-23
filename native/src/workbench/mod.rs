@@ -3,6 +3,7 @@
 //! [`read`] (the web build's `layout()` / `editorService`).
 
 pub mod editors;
+pub mod full_screen;
 pub mod notifications;
 pub mod page;
 pub mod parts;
@@ -60,6 +61,8 @@ pub struct Workbench {
     pub groups: Vec<EditorGroup>,
     pub active_group: usize,
     pub quick_input: Option<QuickInput>,
+    /// The view of the editor that fills the screen (`full_screen.rs`).
+    pub full_screen: Option<gpui_kit::EntityId>,
     pub dragging: Option<Sash>,
     /// Where the title bar's command center was drawn last frame: the quick input opens over it, as VS Code's.
     pub command_center: Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
@@ -136,6 +139,7 @@ impl Workbench {
             groups: vec![EditorGroup::default()],
             active_group: 0,
             quick_input: None,
+            full_screen: None,
             dragging: None,
             editor_area: Rc::default(),
             menu_bar,
@@ -274,6 +278,9 @@ impl Focusable for Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(full_screen) = full_screen::render(self, window, cx) {
+            return full_screen;
+        }
         let dragging = self.dragging;
         let mut main = div().flex_1().flex().flex_col().min_w_0().min_h_0();
         if !(self.panel_visible && self.panel_maximized) {
@@ -353,6 +360,7 @@ impl Render for Workbench {
             .when_some(self.quick_input.as_ref(), |d, q| {
                 d.child(q.render(self.command_center.get(), window, cx))
             })
+            .into_any_element()
     }
 }
 
