@@ -161,7 +161,7 @@ pub struct Mesh {
 }
 
 /// What a thing in the scene is.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Target {
     /// By its place in [`Scene::instances`].
     Instance(usize),
