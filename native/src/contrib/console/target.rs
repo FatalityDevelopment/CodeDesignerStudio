@@ -146,7 +146,9 @@ pub fn generation(cx: &App) -> u64 {
 }
 
 pub fn log(cx: &mut App, line: impl Into<String>) {
-    output::append(cx, OUTPUT_CHANNEL, line.into());
+    let line = line.into();
+    output::notify_error(cx, OUTPUT_CHANNEL, &line);
+    output::append(cx, OUTPUT_CHANNEL, line);
 }
 
 // ── Calls ────────────────────────────────────────────────────────────────────
@@ -289,7 +291,7 @@ fn start(launch: Launch, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(message) = rx.next().await {
             cx.update(|cx| match message {
-                Ok(line) => log(cx, line),
+                Ok(line) => output::append(cx, OUTPUT_CHANNEL, line),
                 Err(code) => {
                     log(
                         cx,

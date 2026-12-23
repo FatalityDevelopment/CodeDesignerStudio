@@ -229,11 +229,18 @@ pub fn status_source(cx: &App, key: &str) -> Option<(Cdp, bool)> {
         .map(|c| (c, false))
 }
 
-fn set_state(cx: &mut App, key: &str, generation: u64, state: RunState) {
-    if let Some(r) = cx.default_global::<Servers>().0.get_mut(key)
-        && r.generation == generation
-    {
-        r.state = state;
+/// A server Studio cannot reach has failed, and is not left running unseen.
+fn give_up(cx: &mut App, key: &str, generation: u64, why: String) {
+    let ours = cx
+        .try_global::<Servers>()
+        .and_then(|s| s.0.get(key))
+        .is_some_and(|r| r.generation == generation && r.state == RunState::Starting);
+    if !ours {
+        return;
+    }
+    stop(key, cx);
+    if let Some(r) = cx.default_global::<Servers>().0.get_mut(key) {
+        r.state = RunState::Failed(why);
     }
     cx.refresh_windows();
 }
@@ -279,9 +286,44 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Starts `service`'s server: its process, then its control channel and its log.
+/// Starts `service`'s server. One still running is stopped first, and has let go of its ports before the new one
+/// starts.
 pub fn start(service: &OnlineService, cx: &mut App) {
-    stop(&service.key, cx);
+    let Some(old) = let_go(&service.key, cx) else {
+        return launch(service, cx);
+    };
+    let Some(generation) = cx
+        .default_global::<Servers>()
+        .0
+        .get_mut(&service.key)
+        .map(|r| {
+            r.generation += 1;
+            r.state = RunState::Starting;
+            r.generation
+        })
+    else {
+        return;
+    };
+    cx.refresh_windows();
+    let service = service.clone();
+    let ended = cx.background_executor().spawn(async move { end(&old) });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        ended.await;
+        cx.update(|cx| {
+            let wanted = cx
+                .try_global::<Servers>()
+                .and_then(|s| s.0.get(&service.key))
+                .is_some_and(|r| r.generation == generation && r.state == RunState::Starting);
+            if wanted {
+                launch(&service, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Its process, then its control channel and its log.
+fn launch(service: &OnlineService, cx: &mut App) {
     let channel = service.log_channel.clone();
     let (program, args) = match command_line(service, cx) {
         Ok(c) => c,
@@ -442,10 +484,13 @@ pub fn start(service: &OnlineService, cx: &mut App) {
                     if let Some(r) = cx.default_global::<Servers>().0.get_mut(&key)
                         && r.generation == generation
                     {
-                        r.state = match code {
-                            Some(0) | None => RunState::Stopped(code),
-                            Some(c) => RunState::Failed(format!("It exited with code {c}.")),
-                        };
+                        // Stopped (or given up on) by Studio: how its process ended says nothing more.
+                        if matches!(r.state, RunState::Starting | RunState::Running) {
+                            r.state = match code {
+                                Some(0) | None => RunState::Stopped(code),
+                                Some(c) => RunState::Failed(format!("It exited with code {c}.")),
+                            };
+                        }
                         r.control = None;
                         r.child = None;
                     }
@@ -500,19 +545,17 @@ pub fn start(service: &OnlineService, cx: &mut App) {
                     follow_log(c, channel.clone(), cx);
                 }
                 Ok(Err(e)) | Err(e) => {
-                    cx.update(|cx| set_state(cx, &key, generation, RunState::Failed(e)));
+                    cx.update(|cx| give_up(cx, &key, generation, e));
                 }
             }
             return;
         }
         cx.update(|cx| {
-            set_state(
+            give_up(
                 cx,
                 &key,
                 generation,
-                RunState::Failed(
-                    "The server did not report its control port within 20 seconds.".into(),
-                ),
+                "The server did not report its control port within 20 seconds.".into(),
             )
         });
     })
@@ -545,43 +588,56 @@ fn follow_log(c: Cdp, channel: String, cx: &mut AsyncApp) {
     .detach();
 }
 
-/// Stops `key`'s server: closes its input (it shuts down cleanly), then ends the process.
-pub fn stop(key: &str, cx: &mut App) {
-    let Some(r) = cx.default_global::<Servers>().0.get_mut(key) else {
-        return;
-    };
+/// Takes `key`'s process out of its hands: no longer running as far as Studio shows, but still to be ended.
+fn let_go(key: &str, cx: &mut App) -> Option<Arc<Mutex<Child>>> {
+    let r = cx.default_global::<Servers>().0.get_mut(key)?;
     r.control = None;
-    if let Some(child) = r.child.take()
-        && let Ok(mut child) = child.lock()
-    {
-        drop(child.stdin.take());
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
     if let Some(path) = r.port_file.take() {
         let _ = std::fs::remove_file(path);
     }
     if matches!(r.state, RunState::Starting | RunState::Running) {
         r.state = RunState::Stopped(None);
     }
+    r.child.take()
+}
+
+/// Ends a server's process: closes its input (it shuts down cleanly), then ends it if it is still there after two
+/// seconds. This waits, so not on the UI thread.
+fn end(child: &Mutex<Child>) {
+    let Ok(mut child) = child.lock() else { return };
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Stops `key`'s server, without waiting for it.
+pub fn stop(key: &str, cx: &mut App) {
+    if let Some(child) = let_go(key, cx) {
+        std::thread::spawn(move || end(&child));
+    }
     cx.refresh_windows();
 }
 
-/// Stops every server (Studio is closing).
+/// Stops every server and waits for them (Studio is closing).
 pub fn stop_all(cx: &mut App) {
     let keys: Vec<String> = cx
         .try_global::<Servers>()
         .map(|s| s.0.keys().cloned().collect())
         .unwrap_or_default();
-    for key in keys {
-        stop(&key, cx);
+    let ending: Vec<_> = keys
+        .iter()
+        .filter_map(|key| let_go(key, cx))
+        .map(|child| std::thread::spawn(move || end(&child)))
+        .collect();
+    for thread in ending {
+        let _ = thread.join();
     }
 }
 
@@ -606,6 +662,21 @@ mod tests {
                 .any(|a| a.starts_with("${settingsFile:ps2Online"))
         );
         assert!(services_from("nds", &serde_json::json!({})).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_server_ends_when_its_input_closes() {
+        // sort reads its input to the end, as a server waits on its own.
+        let child = std::process::Command::new("sort")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let child = Mutex::new(child);
+        end(&child);
+        let status = child.lock().unwrap().try_wait().unwrap();
+        assert!(status.is_some_and(|s| s.success()));
     }
 
     #[test]

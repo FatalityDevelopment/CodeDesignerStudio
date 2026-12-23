@@ -244,6 +244,7 @@ pub struct Contributions {
     pub editor_types: Vec<EditorType>,
     pub status_items: Vec<Rc<StatusItem>>,
     pub floating: Vec<RenderFloating>,
+    pub editor_bars: Vec<RenderFloating>,
     pub text_languages: Vec<Rc<TextLanguage>>,
     pub file_editors: Vec<FileEditor>,
     pub title_actions: Vec<Rc<EditorTitleAction>>,
@@ -336,6 +337,22 @@ pub fn register_floating(
     cx.default_global::<Contributions>()
         .floating
         .push(Rc::new(render));
+}
+
+/// A bar above the editors, taking a row of its own (the docked debug toolbar); no row while it renders nothing.
+pub fn register_editor_bar(
+    cx: &mut App,
+    render: impl Fn(&mut Window, &mut App) -> Option<AnyElement> + 'static,
+) {
+    cx.default_global::<Contributions>()
+        .editor_bars
+        .push(Rc::new(render));
+}
+
+pub fn editor_bars(cx: &App) -> Vec<RenderFloating> {
+    cx.try_global::<Contributions>()
+        .map(|c| c.editor_bars.clone())
+        .unwrap_or_default()
 }
 
 pub fn register_text_language(cx: &mut App, language: TextLanguage) {

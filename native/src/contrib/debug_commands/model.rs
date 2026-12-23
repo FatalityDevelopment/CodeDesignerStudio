@@ -40,6 +40,8 @@ pub struct DebugCommand {
     pub cwd: String,
     /// Help: a Markdown file relative to the Mods folder, optionally `#heading`.
     pub readme: String,
+    /// Fields Studio does not know, kept as they are.
+    pub extra: Map<String, Value>,
 }
 
 impl DebugCommand {
@@ -113,6 +115,14 @@ pub fn parse_commands(json: &str) -> Result<DebugCommandsFile, String> {
         for key in FIELDS {
             c.set_field(key, text(raw, key));
         }
+        c.extra = raw
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| !["id", "group", "name"].contains(&k.as_str()))
+            .filter(|(k, v)| !FIELDS.contains(&k.as_str()) || !v.is_string())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let base = text(raw, "id");
         c.id = unique_id(if base.is_empty() { &c.name } else { &base }, &mut taken);
         commands.push(c);
@@ -138,6 +148,9 @@ pub fn serialize_commands(file: &DebugCommandsFile) -> String {
                 if !v.trim().is_empty() {
                     out.insert(key.into(), json!(v));
                 }
+            }
+            for (key, v) in &c.extra {
+                out.entry(key.clone()).or_insert_with(|| v.clone());
             }
             Value::Object(out)
         })
@@ -538,6 +551,17 @@ mod tests {
     { "name": "Plain", "script": "My Tools/x.py", "interpreter": "python" }
   ]
 }"#;
+
+    #[test]
+    fn keeps_the_fields_it_does_not_know() {
+        let f = parse_commands(
+            r#"{"version":2,"commands":[{"name":"A","group":"G","hotkey":"F5","args":["x"]}]}"#,
+        )
+        .unwrap();
+        let again: Value = serde_json::from_str(&serialize_commands(&f)).unwrap();
+        let c = &again["commands"][0];
+        assert_eq!((&c["hotkey"], &c["args"]), (&json!("F5"), &json!(["x"])));
+    }
 
     #[test]
     fn reads_and_writes_code_designers_file() {

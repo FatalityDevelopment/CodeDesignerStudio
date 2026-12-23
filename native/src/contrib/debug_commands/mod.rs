@@ -351,6 +351,14 @@ impl DebugCommandsPage {
 
     fn save(&mut self, file: DebugCommandsFile, cx: &mut Context<Self>) -> Result<(), String> {
         let folder = mods_folder(cx).ok_or("Choose the Mods folder first.")?;
+        // A file that does not read would lose every command in it.
+        if let (_, problem) = read_file(&folder)
+            && !problem.is_empty()
+        {
+            self.problem = problem.clone();
+            cx.notify();
+            return Err(format!("{problem}. It was left as it is: repair it first."));
+        }
         write_file(&folder, &file)?;
         self.read_at = modified(&folder);
         self.folder = Some(folder);

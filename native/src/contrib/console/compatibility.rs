@@ -10,8 +10,9 @@
 //!     "AMCE": { "status": "ingame", "title": "Mario Kart DS", "region": "USA", … } } }
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -40,7 +41,7 @@ use super::{
 use crate::{
     base::icons::{self, Glyph, icon},
     contrib::packs::{self, Pack},
-    platform::{commands, contributions::EditorInput, output},
+    platform::{commands, contributions::EditorInput, notifications, output},
     theme,
     workbench::{self, quick_input},
 };
@@ -97,18 +98,32 @@ pub struct Entry {
     /// For a game the pack's game list does not have: its name and region.
     pub title: Option<String>,
     pub region: Option<String>,
+    /// What Studio does not know of it, kept as it is.
+    pub extra: Map<String, Value>,
 }
+
+/// The fields of an entry Studio reads.
+const FIELDS: [&str; 7] = [
+    "status", "notes", "tested", "emulator", "version", "title", "region",
+];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CompatFile {
     pub emulator: Option<String>,
     /// By normalized serial, sorted.
     pub games: BTreeMap<String, Entry>,
+    /// Entries Studio does not show (a status it does not know), by serial, kept as they are.
+    pub others: Map<String, Value>,
 }
 
-/// A compatibility file's text as entries (unknown statuses and broken entries dropped).
+/// A compatibility file's text as entries (those with an unknown status, or broken, only kept).
 pub fn parse_compat(text: &str) -> Result<CompatFile, String> {
-    let data: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let data: Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    if !data.is_object() || !(data["games"].is_object() || data["games"].is_null()) {
+        return Err("it is not a compatibility list".into());
+    }
+    let mut others = Map::new();
     let str_of = |v: &Value, k: &str| {
         v.get(k)
             .and_then(Value::as_str)
@@ -118,6 +133,7 @@ pub fn parse_compat(text: &str) -> Result<CompatFile, String> {
     let mut games = BTreeMap::new();
     for (serial, e) in data["games"].as_object().into_iter().flatten() {
         let Some(status) = e["status"].as_str().filter(|s| status_of(s).is_some()) else {
+            others.insert(serial.clone(), e.clone());
             continue;
         };
         games.insert(
@@ -130,18 +146,31 @@ pub fn parse_compat(text: &str) -> Result<CompatFile, String> {
                 emulator: str_of(e, "emulator"),
                 title: str_of(e, "title"),
                 region: str_of(e, "region"),
+                extra: e
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| !FIELDS.contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
             },
         );
     }
     Ok(CompatFile {
         emulator: data["emulator"].as_str().map(str::to_owned),
         games,
+        others,
     })
 }
 
 /// The file as written: games by serial, sorted, two-space JSON.
 pub fn serialize_compat(file: &CompatFile) -> String {
     let mut games = Map::new();
+    for (serial, e) in &file.others {
+        if !file.games.contains_key(&normalize_serial(serial)) {
+            games.insert(serial.clone(), e.clone());
+        }
+    }
     for (serial, e) in &file.games {
         let mut o = Map::new();
         o.insert("status".into(), json!(e.status));
@@ -157,6 +186,7 @@ pub fn serialize_compat(file: &CompatFile) -> String {
                 o.insert(k.into(), json!(v));
             }
         }
+        o.extend(e.extra.clone());
         games.insert(serial.clone(), Value::Object(o));
     }
     let mut root = Map::new();
@@ -178,30 +208,115 @@ pub struct ListedGame {
     pub region: String,
 }
 
-/// The games a console's page lists: the pack's game list, then the games its compatibility file has that the list
-/// does not (by the title kept with them), then the game running now if neither has it.
-pub fn compat_games(
-    listed: &[ListedGame],
+/// The games a console's page lists after its pack's: those its compatibility file has that the pack does not (by the
+/// title kept with them), then the game running now if neither has it.
+pub fn other_games(
+    listed: &HashSet<String>,
     file: &CompatFile,
     running: Option<&ListedGame>,
 ) -> Vec<ListedGame> {
-    let mut keys: HashSet<String> = listed.iter().map(|g| normalize_serial(&g.serial)).collect();
-    let mut out = listed.to_vec();
-    for (serial, e) in &file.games {
-        if keys.insert(serial.clone()) {
-            out.push(ListedGame {
-                serial: serial.clone(),
-                title: e.title.clone().unwrap_or_else(|| serial.clone()),
-                region: e.region.clone().unwrap_or_default(),
-            });
+    let mut out: Vec<ListedGame> = file
+        .games
+        .iter()
+        .filter(|(serial, _)| !listed.contains(*serial))
+        .map(|(serial, e)| ListedGame {
+            serial: serial.clone(),
+            title: e.title.clone().unwrap_or_else(|| serial.clone()),
+            region: e.region.clone().unwrap_or_default(),
+        })
+        .collect();
+    if let Some(r) = running {
+        let key = normalize_serial(&r.serial);
+        if !listed.contains(&key) && !file.games.contains_key(&key) {
+            out.push(r.clone());
         }
     }
-    if let Some(r) = running
-        && keys.insert(normalize_serial(&r.serial))
-    {
-        out.push(r.clone());
-    }
     out
+}
+
+/// A game with what the list is searched and sorted by, worked out once: a console's list has thousands.
+#[derive(Debug)]
+struct Row {
+    game: ListedGame,
+    key: String,
+    title: String,
+    serials: String,
+}
+
+impl Row {
+    fn new(game: ListedGame) -> Rc<Self> {
+        let key = normalize_serial(&game.serial);
+        Rc::new(Self {
+            title: game.title.to_lowercase(),
+            serials: format!("{} {key}", game.serial).to_lowercase(),
+            key,
+            game,
+        })
+    }
+}
+
+fn by_title(a: &Rc<Row>, b: &Rc<Row>) -> std::cmp::Ordering {
+    a.title.cmp(&b.title).then_with(|| a.key.cmp(&b.key))
+}
+
+/// A console's pack's games by title, kept while the page shows that console.
+#[derive(Default)]
+struct PackGames {
+    console: String,
+    rows: Vec<Rc<Row>>,
+    keys: HashSet<String>,
+}
+
+/// The page's list, worked out again only when something it depends on changed.
+struct Listing {
+    revision: u64,
+    running: Option<ListedGame>,
+    query: String,
+    region: String,
+    filter: Filter,
+    /// Every game of the console, by key.
+    all: Rc<HashMap<String, Rc<Row>>>,
+    regions: Rc<Vec<String>>,
+    shown: Rc<Vec<Rc<Row>>>,
+}
+
+/// The games shown: filtered, the running game first, then tested games, then the rest, each by title. `rows` are by
+/// title already.
+fn shown_rows(
+    rows: &[Rc<Row>],
+    file: &CompatFile,
+    query: &str,
+    region: &str,
+    filter: Filter,
+    running: Option<&str>,
+) -> Vec<Rc<Row>> {
+    let mut groups: [Vec<Rc<Row>>; 3] = Default::default();
+    for row in rows {
+        if !region.is_empty() && row.game.region != region {
+            continue;
+        }
+        if !query.is_empty() && !row.title.contains(query) && !row.serials.contains(query) {
+            continue;
+        }
+        let entry = file.games.get(&row.key);
+        let keep = match filter {
+            Filter::All => true,
+            Filter::Tested => entry.is_some(),
+            Filter::Untested => entry.is_none(),
+            Filter::Status(s) => entry.is_some_and(|e| e.status == s),
+        };
+        if keep {
+            let rank = if Some(row.key.as_str()) == running {
+                0
+            } else if entry.is_some() {
+                1
+            } else {
+                2
+            };
+            groups[rank].push(row.clone());
+        }
+    }
+    groups.into_iter().flatten().collect()
 }
 
 /// Where a pack keeps its compatibility list.
@@ -213,12 +328,17 @@ fn compat_path(pack: &Pack) -> PathBuf {
 }
 
 fn today() -> String {
-    // Days since 1970 to a civil date (Howard Hinnant's algorithm).
-    let days = (std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-        / 86_400) as i64;
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    date_of(now + output::local_offset_seconds())
+}
+
+/// The date of a time in seconds since 1970, as its clock reads.
+fn date_of(seconds: i64) -> String {
+    // Days since 1970 to a civil date (Howard Hinnant's algorithm).
+    let days = seconds.div_euclid(86_400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -267,7 +387,15 @@ pub struct Compatibility {
     /// The game the notes field holds, and a count to save them a moment after typing stops.
     notes_for: Option<String>,
     notes_serial: u64,
+    /// The notes field says something not in the file yet.
+    notes_unsaved: bool,
     loading: bool,
+    /// The file is there but did not load: nothing is written over it.
+    unreadable: bool,
+    pack_games: PackGames,
+    /// Counts the changes to `file`.
+    revision: u64,
+    listing: Option<Listing>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -287,6 +415,12 @@ impl Compatibility {
                     this.notes_changed(cx);
                 }
             }),
+            // Notes typed just before the page or Studio is closed.
+            cx.on_release(|this, cx| this.flush_notes(cx)),
+            cx.on_app_quit(|this, cx| {
+                this.flush_notes(cx);
+                async {}
+            }),
         ];
         let mut this = Self {
             focus: cx.focus_handle(),
@@ -300,7 +434,12 @@ impl Compatibility {
             notes,
             notes_for: None,
             notes_serial: 0,
+            notes_unsaved: false,
             loading: false,
+            unreadable: false,
+            pack_games: PackGames::default(),
+            revision: 0,
+            listing: None,
             _subscriptions: subs,
         };
         let first = this.default_console(cx);
@@ -341,25 +480,51 @@ impl Compatibility {
     }
 
     fn choose_console(&mut self, console: Option<String>, cx: &mut Context<Self>) {
+        self.flush_notes(cx);
+        self.notes_for = None;
         self.console = console;
         self.selected = None;
         self.region.clear();
         self.filter = Filter::All;
-        self.problem = None;
-        self.file = match self.pack(cx) {
-            Some(p) => match std::fs::read_to_string(compat_path(&p)) {
-                Ok(text) => parse_compat(&text).unwrap_or_else(|e| {
-                    self.problem = Some(format!("The compatibility list did not load: {e}"));
-                    CompatFile::default()
-                }),
-                Err(_) => CompatFile::default(),
-            },
-            None => CompatFile::default(),
-        };
+        self.read_file(cx);
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    /// Reads the console's list. One that is there but does not load is not taken for an empty one.
+    fn read_file(&mut self, cx: &App) {
+        let read = match self.pack(cx) {
+            Some(p) => match std::fs::read_to_string(compat_path(&p)) {
+                Ok(text) => parse_compat(&text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CompatFile::default()),
+                Err(e) => Err(e.to_string()),
+            },
+            None => Ok(CompatFile::default()),
+        };
+        self.revision += 1;
+        self.unreadable = read.is_err();
+        self.problem = read.as_ref().err().map(|e| {
+            format!(
+                "The compatibility list did not load ({e}). It is left as it is, and nothing can be changed here until it is repaired."
+            )
+        });
+        self.file = read.unwrap_or_default();
+    }
+
+    /// Whether the list can be changed: one that did not load is read again first, in case it was repaired.
+    fn can_change(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.unreadable {
+            self.read_file(cx);
+        }
+        if self.unreadable {
+            let problem = self.problem.clone().unwrap_or_default();
+            output::log(cx, format!("[error] {problem}"));
+        }
+        cx.notify();
+        !self.unreadable
+    }
+
+    fn save(&mut self, cx: &mut App) {
+        self.revision += 1;
         let Some(pack) = self.pack(cx) else {
             output::log(
                 cx,
@@ -367,13 +532,33 @@ impl Compatibility {
             );
             return;
         };
+        if self.unreadable {
+            return;
+        }
         if let Err(e) = crate::base::safe_file::write_quick(
             &compat_path(&pack),
             serialize_compat(&self.file).as_bytes(),
         ) {
             output::log(cx, format!("[error] Saving the compatibility list: {e}"));
         }
-        cx.notify();
+    }
+
+    /// Puts what was typed as notes in the file now: before the field shows another game, or goes.
+    fn flush_notes(&mut self, cx: &mut App) {
+        if !std::mem::take(&mut self.notes_unsaved) {
+            return;
+        }
+        let Some(key) = self.notes_for.clone() else {
+            return;
+        };
+        let text = self.notes.read(cx).value().trim().to_owned();
+        let notes = (!text.is_empty()).then_some(text);
+        if let Some(entry) = self.file.games.get_mut(&key)
+            && entry.notes != notes
+        {
+            entry.notes = notes;
+            self.save(cx);
+        }
     }
 
     fn running_game(&self, cx: &App) -> Option<ListedGame> {
@@ -401,55 +586,75 @@ impl Compatibility {
         })
     }
 
-    fn listed(&self) -> Vec<ListedGame> {
+    /// Brings the pack's games and the list shown up to date.
+    fn update_listing(&mut self, running: Option<ListedGame>, cx: &App) {
         let console = self.console.clone().unwrap_or_default();
-        game_art::game_list(&console)
-            .into_iter()
-            .map(|(serial, g)| ListedGame {
-                serial,
-                title: g.title,
-                region: g.region,
-            })
-            .collect()
-    }
-
-    /// The games shown: filtered, the running game first, then tested games, then the rest by title.
-    fn shown(&self, games: &[ListedGame], running: Option<&str>, cx: &App) -> Vec<ListedGame> {
-        let q = self.query.read(cx).value().trim().to_lowercase();
-        let mut list: Vec<ListedGame> = games
-            .iter()
-            .filter(|g| {
-                let entry = self.file.games.get(&normalize_serial(&g.serial));
-                let keep = match self.filter {
-                    Filter::All => true,
-                    Filter::Tested => entry.is_some(),
-                    Filter::Untested => entry.is_none(),
-                    Filter::Status(s) => entry.is_some_and(|e| e.status == s),
-                };
-                keep && (self.region.is_empty() || g.region == self.region)
-                    && (q.is_empty()
-                        || g.title.to_lowercase().contains(&q)
-                        || g.serial.to_lowercase().contains(&q)
-                        || normalize_serial(&g.serial).to_lowercase().contains(&q))
-            })
-            .cloned()
-            .collect();
-        let rank = |g: &ListedGame| {
-            let key = normalize_serial(&g.serial);
-            if Some(key.as_str()) == running {
-                0
-            } else if self.file.games.contains_key(&key) {
-                1
-            } else {
-                2
-            }
-        };
-        list.sort_by(|a, b| {
-            rank(a)
-                .cmp(&rank(b))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        if self.pack_games.console != console {
+            let mut rows: Vec<Rc<Row>> = game_art::game_list(&console)
+                .into_iter()
+                .map(|(serial, g)| {
+                    Row::new(ListedGame {
+                        serial,
+                        title: g.title,
+                        region: g.region,
+                    })
+                })
+                .collect();
+            rows.sort_by(by_title);
+            self.pack_games = PackGames {
+                keys: rows.iter().map(|r| r.key.clone()).collect(),
+                console,
+                rows,
+            };
+            self.listing = None;
+        }
+        let query = self.query.read(cx).value().trim().to_lowercase();
+        let same_games = self
+            .listing
+            .as_ref()
+            .filter(|l| l.revision == self.revision && l.running == running);
+        if same_games
+            .is_some_and(|l| l.query == query && l.region == self.region && l.filter == self.filter)
+        {
+            return;
+        }
+        let kept = same_games.map(|l| (l.all.clone(), l.regions.clone()));
+        let mut rows = self.pack_games.rows.clone();
+        let others = other_games(&self.pack_games.keys, &self.file, running.as_ref());
+        if !others.is_empty() {
+            rows.extend(others.into_iter().map(Row::new));
+            rows.sort_by(by_title);
+        }
+        let (all, regions) = kept.unwrap_or_else(|| {
+            let regions: HashSet<&str> = rows
+                .iter()
+                .map(|r| r.game.region.as_str())
+                .filter(|r| !r.is_empty())
+                .collect();
+            let mut regions: Vec<String> = regions.into_iter().map(str::to_owned).collect();
+            regions.sort();
+            let all = rows.iter().map(|r| (r.key.clone(), r.clone())).collect();
+            (Rc::new(all), Rc::new(regions))
         });
-        list
+        let running_key = running.as_ref().map(|r| normalize_serial(&r.serial));
+        let shown = Rc::new(shown_rows(
+            &rows,
+            &self.file,
+            &query,
+            &self.region,
+            self.filter,
+            running_key.as_deref(),
+        ));
+        self.listing = Some(Listing {
+            revision: self.revision,
+            running,
+            query,
+            region: self.region.clone(),
+            filter: self.filter,
+            all,
+            regions,
+            shown,
+        });
     }
 
     /// Today, and the emulator running this console now (its name too, when the file is another's).
@@ -481,11 +686,9 @@ impl Compatibility {
         game: Option<&ListedGame>,
         cx: &mut Context<Self>,
     ) {
-        let listed: HashSet<String> = self
-            .listed()
-            .into_iter()
-            .map(|g| normalize_serial(&g.serial))
-            .collect();
+        if !self.can_change(cx) {
+            return;
+        }
         let running_emulator = target::console(cx)
             .and_then(|c| c.hello.as_ref())
             .map(|h| h.emulator_name.clone())
@@ -493,6 +696,8 @@ impl Compatibility {
         match change {
             None => {
                 self.file.games.remove(serial);
+                self.notes_unsaved = false;
+                self.notes_for = None;
             }
             Some(change) => {
                 let entry = self
@@ -503,7 +708,7 @@ impl Compatibility {
                         status: "nothing".into(),
                         ..Default::default()
                     });
-                if !listed.contains(serial)
+                if !self.pack_games.keys.contains(serial)
                     && let Some(g) = game
                 {
                     entry.title = Some(g.title.clone());
@@ -526,6 +731,7 @@ impl Compatibility {
             e.emulator = None;
         }
         self.save(cx);
+        cx.notify();
     }
 
     fn mark(
@@ -555,29 +761,16 @@ impl Compatibility {
 
     fn notes_changed(&mut self, cx: &mut Context<Self>) {
         self.notes_serial += 1;
+        self.notes_unsaved = true;
         let serial = self.notes_serial;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(700))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.notes_serial != serial {
-                    return;
-                }
-                let Some(key) = this.notes_for.clone() else {
-                    return;
-                };
-                if !this.file.games.contains_key(&key) {
-                    return;
-                }
-                let text = this.notes.read(cx).value().trim().to_owned();
-                if this.file.games[&key].notes.clone().unwrap_or_default() != text {
-                    this.set_entry(
-                        &key,
-                        Some(move |e: &mut Entry| e.notes = Some(text)),
-                        None,
-                        cx,
-                    );
+                if this.notes_serial == serial {
+                    this.flush_notes(cx);
+                    cx.notify();
                 }
             });
         })
@@ -604,13 +797,9 @@ impl Compatibility {
                 }
                 let key = normalize_serial(if code.is_empty() { &title } else { &code });
                 let _ = weak.update(cx, |this, cx| {
-                    let listed = this
-                        .listed()
-                        .iter()
-                        .any(|g| normalize_serial(&g.serial) == key);
-                    if this.file.games.contains_key(&key) || listed {
+                    if this.file.games.contains_key(&key) || this.pack_games.keys.contains(&key) {
                         this.selected = Some(key);
-                        output::log(cx, format!("{title} is already listed."));
+                        notifications::info(cx, format!("{title} is already listed."));
                         cx.notify();
                         return;
                     }
@@ -631,7 +820,7 @@ impl Compatibility {
     fn on_key(
         &mut self,
         e: &KeyDownEvent,
-        shown: &[ListedGame],
+        shown: &[Rc<Row>],
         current: &str,
         cx: &mut Context<Self>,
     ) {
@@ -640,13 +829,10 @@ impl Compatibility {
             "up" => -1,
             _ => return,
         };
-        let i = shown
-            .iter()
-            .position(|g| normalize_serial(&g.serial) == current)
-            .unwrap_or(0) as isize;
+        let i = shown.iter().position(|r| r.key == current).unwrap_or(0) as isize;
         let next = (i + delta).clamp(0, shown.len() as isize - 1) as usize;
         if let Some(g) = shown.get(next) {
-            self.selected = Some(normalize_serial(&g.serial));
+            self.selected = Some(g.key.clone());
             cx.notify();
         }
     }
@@ -759,29 +945,24 @@ impl Render for Compatibility {
         let console = self.console.clone().unwrap_or_default();
         let running = self.running_game(cx);
         let running_key = running.as_ref().map(|r| normalize_serial(&r.serial));
-        let listed = self.listed();
-        let games = compat_games(&listed, &self.file, running.as_ref());
-        let mut regions: Vec<String> = games
-            .iter()
-            .map(|g| g.region.clone())
-            .filter(|r| !r.is_empty())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        regions.sort();
-        let shown = self.shown(&games, running_key.as_deref(), cx);
+        self.update_listing(running, cx);
+        let Some((games, regions, shown)) = self
+            .listing
+            .as_ref()
+            .map(|l| (l.all.clone(), l.regions.clone(), l.shown.clone()))
+        else {
+            return div().into_any_element();
+        };
         let current = self
             .selected
             .as_ref()
-            .and_then(|s| games.iter().find(|g| &normalize_serial(&g.serial) == s))
+            .and_then(|s| games.get(s))
             .or(shown.first())
             .cloned();
-        let current_key = current
-            .as_ref()
-            .map(|g| normalize_serial(&g.serial))
-            .unwrap_or_default();
+        let current_key = current.as_ref().map(|r| r.key.clone()).unwrap_or_default();
         // The notes field follows the game shown.
         if self.notes_for.as_deref() != Some(current_key.as_str()) {
+            self.flush_notes(cx);
             self.notes_for = Some(current_key.clone());
             let text = self
                 .file
@@ -965,8 +1146,7 @@ impl Render for Compatibility {
         let list = uniform_list("compat-rows", rows.len(), move |range, _, cx| {
             range
                 .map(|i| {
-                    let g = &rows[i];
-                    let key = normalize_serial(&g.serial);
+                    let (g, key) = (&rows[i].game, rows[i].key.clone());
                     let entry = file.games.get(&key);
                     let cover = game_art::cover(
                         cx,
@@ -1076,7 +1256,8 @@ impl Render for Compatibility {
         // The game shown.
         let detail: AnyElement = match current.clone() {
             None => div().into_any_element(),
-            Some(g) => {
+            Some(row) => {
+                let g = &row.game;
                 let entry = self.file.games.get(&current_key).cloned();
                 let cover = game_art::cover(
                     cx,
@@ -1312,17 +1493,46 @@ mod tests {
             r#"{"games":{"SLUS-21693":{"status":"perfect"},"AMCE":{"status":"menus","title":"Mario Kart DS"},"ZZZZ":{"status":"nothing"}}}"#,
         )
         .unwrap();
-        let all = compat_games(&listed, &file, Some(&g("ASME", "Super Mario 64 DS")));
-        let titles: Vec<&str> = all.iter().map(|g| g.title.as_str()).collect();
+        let keys = HashSet::from(["SLUS-21693".to_owned()]);
+        let others = other_games(&keys, &file, Some(&g("ASME", "Super Mario 64 DS")));
+        let titles: Vec<&str> = others.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles, ["Mario Kart DS", "ZZZZ", "Super Mario 64 DS"]);
         assert_eq!(
-            titles,
-            ["Listed", "Mario Kart DS", "ZZZZ", "Super Mario 64 DS"]
+            other_games(&keys, &file, Some(&g("slus_216.93", "Listed"))).len(),
+            2
         );
+        assert!(other_games(&HashSet::new(), &CompatFile::default(), None).is_empty());
+
+        let mut rows: Vec<_> = listed.into_iter().chain(others).map(Row::new).collect();
+        rows.sort_by(by_title);
+        let shown = |query: &str, filter, running: Option<&str>| -> Vec<String> {
+            shown_rows(&rows, &file, query, "", filter, running)
+                .iter()
+                .map(|r| r.key.clone())
+                .collect()
+        };
         assert_eq!(
-            compat_games(&listed, &file, Some(&g("slus_216.93", "Listed"))).len(),
-            3
+            shown("", Filter::All, Some("ASME")),
+            ["ASME", "SLUS-21693", "AMCE", "ZZZZ"]
         );
-        assert!(compat_games(&[], &CompatFile::default(), None).is_empty());
+        assert_eq!(shown("mario", Filter::Tested, None), ["AMCE"]);
+        assert_eq!(shown("slus", Filter::All, None), ["SLUS-21693"]);
+        assert_eq!(shown("", Filter::Status("nothing"), None), ["ZZZZ"]);
+    }
+
+    #[test]
+    fn keeps_what_it_does_not_know_and_refuses_a_damaged_list() {
+        let text =
+            r#"{"games":{"AMCE":{"status":"menus","link":"x"},"SLES-50000":{"status":"great"}}}"#;
+        let again = serialize_compat(&parse_compat(text).unwrap());
+        let (was, now): (Value, Value) = (
+            serde_json::from_str(text).unwrap(),
+            serde_json::from_str(&again).unwrap(),
+        );
+        assert_eq!(was, now);
+        for damaged in ["", "{\"games\": {", "[]", "{\"games\": []}"] {
+            assert!(parse_compat(damaged).is_err(), "{damaged}");
+        }
     }
 
     #[test]
@@ -1330,5 +1540,7 @@ mod tests {
         let t = today();
         assert_eq!(t.len(), 10);
         assert_eq!(&t[4..5], "-");
+        assert_eq!(date_of(1_798_588_799), "2026-12-29");
+        assert_eq!(date_of(1_798_588_800), "2026-12-30");
     }
 }

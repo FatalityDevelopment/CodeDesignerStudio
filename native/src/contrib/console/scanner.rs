@@ -321,6 +321,8 @@ pub fn format_value(bytes: &[u8], t: ScanType, hex: bool, big_endian: bool) -> S
 
 /// A running search: what it looks for, and how far it got.
 struct Session {
+    /// The connection it runs in: the emulator forgets it when it goes.
+    run: u64,
     t: ScanType,
     space: String,
     hex: bool,
@@ -357,6 +359,7 @@ impl Scanner {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update(cx, |this, cx| {
+                        this.follow_run(cx);
                         if target::is_connected(cx) {
                             super::saved_addresses::read(cx);
                         }
@@ -413,10 +416,22 @@ impl Scanner {
         Self::spaces(cx).iter().any(|s| s.id == id && s.big_endian)
     }
 
+    /// Lets go of a scan whose emulator is gone (closed, restarted, or another one attached).
+    fn follow_run(&mut self, cx: &mut Context<Self>) {
+        let run = target::generation(cx);
+        if self.session.as_ref().is_some_and(|s| s.run != run) {
+            self.forget();
+            self.problem =
+                Some("The emulator was restarted, so its scan is gone. Start a new one.".into());
+            cx.notify();
+        }
+    }
+
     fn page(&mut self, at: u64, cx: &mut Context<Self>) {
         let Some(cdp) = target::connection(cx) else {
             return;
         };
+        let scans = self.session.as_ref().map(|s| (s.run, s.scans));
         let task = cdp::run(async move {
             cdp.search_client()
                 .results(pb::SearchResultsRequest {
@@ -428,6 +443,11 @@ impl Scanner {
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             if let Ok(Ok(r)) = task.await {
                 let _ = this.update(cx, |this, cx| {
+                    // Another page, or another scan, was asked for since.
+                    let scans_now = this.session.as_ref().map(|s| (s.run, s.scans));
+                    if this.offset != at || scans_now != scans {
+                        return;
+                    }
                     this.rows = r.into_inner().results;
                     cx.notify();
                 });
@@ -486,6 +506,7 @@ impl Scanner {
         self.problem = None;
         cx.notify();
         let started = Instant::now();
+        let run = target::generation(cx);
         let space_id = space.id.clone();
         let task = cdp::run(async move {
             let mut client = cdp.search_client();
@@ -519,6 +540,11 @@ impl Scanner {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
+                if target::generation(cx) != run {
+                    // Another emulator runs now.
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(Ok(r)) => {
                         let r = r.into_inner();
@@ -529,6 +555,7 @@ impl Scanner {
                             .map(|s| s.space.clone())
                             .unwrap_or(space_id);
                         this.session = Some(Session {
+                            run,
                             t: this.session.as_ref().map(|s| s.t).unwrap_or(t),
                             space,
                             hex,
@@ -591,11 +618,16 @@ impl Scanner {
                 let _ = cdp.search_client().end(pb::EndSearchRequest {}).await;
             });
         }
+        self.forget();
+        cx.notify();
+    }
+
+    fn forget(&mut self) {
         self.session = None;
         self.rows.clear();
         self.pointers = None;
+        self.offset = 0;
         self.compare = Compare::Equal;
-        cx.notify();
     }
 
     /// The hex address of one to keep, as the type picked above.

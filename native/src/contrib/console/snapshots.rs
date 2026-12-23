@@ -344,7 +344,18 @@ pub async fn take(cdp: Cdp, req: TakeRequest) -> Result<Snapshot, String> {
     }
     let taken = now_ms();
     let dir = req.folder.join(folder_name(taken, &req.name));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&req.folder).map_err(|e| e.to_string())?;
+    // Its own new folder: a snapshot that fails takes it away again, and never another's.
+    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let result = take_into(cdp, req, taken, &dir).await;
+    if result.is_err() {
+        // Without its snapshot.json no view would ever list the memory already written.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    result
+}
+
+async fn take_into(cdp: Cdp, req: TakeRequest, taken: u64, dir: &Path) -> Result<Snapshot, String> {
     let mut regions = Vec::new();
     for (space, size) in &req.spaces {
         let bytes = read_space(&cdp, space, *size).await?;
@@ -383,6 +394,8 @@ pub async fn take(cdp: Cdp, req: TakeRequest) -> Result<Snapshot, String> {
             .is_ok()
         {
             state = Some(STATE_FILE.to_owned());
+        } else {
+            let _ = std::fs::remove_file(&path);
         }
     }
     let mut screenshot = None;
@@ -394,7 +407,7 @@ pub async fn take(cdp: Cdp, req: TakeRequest) -> Result<Snapshot, String> {
         frame = Some(f);
     }
     let s = Snapshot {
-        dir: dir.clone(),
+        dir: dir.to_owned(),
         name: req.name,
         notes: None,
         taken,

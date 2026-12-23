@@ -50,11 +50,30 @@ pub fn account_dir(id: &str) -> PathBuf {
     data_dir().join("claude-accounts").join(id)
 }
 
-fn load() -> Value {
-    std::fs::read_to_string(accounts_file())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| json!({}))
+/// What accounts.json holds (nothing when there is none). A file that cannot be read is an error, not an empty one:
+/// saving over it would lose the keys and accounts in it.
+fn load() -> Result<Value, String> {
+    read_accounts(&accounts_file())
+}
+
+fn read_accounts(file: &Path) -> Result<Value, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(format!("{} could not be read: {e}", file.display())),
+    };
+    match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+        Ok(data) if data.is_object() => Ok(data),
+        Ok(_) => Err(damaged(file, "it is not a JSON object")),
+        Err(e) => Err(damaged(file, &e.to_string())),
+    }
+}
+
+fn damaged(file: &Path, why: &str) -> String {
+    format!(
+        "{} is damaged ({why}). It was left as it is: repair it, or delete it to start again.",
+        file.display()
+    )
 }
 
 fn save(data: &Value) -> std::io::Result<()> {
@@ -76,6 +95,7 @@ fn save(data: &Value) -> std::io::Result<()> {
 }
 
 const API_KEY: &str = "anthropicApiKey";
+/// Saved by older builds and the web build; Studio itself does not use it.
 const GITHUB_TOKEN: &str = "githubToken";
 const SECRETS: [&str; 2] = [API_KEY, GITHUB_TOKEN];
 
@@ -135,7 +155,10 @@ fn protect_plain(data: &mut Value) -> bool {
 
 /// Encrypts what an older build left in accounts.json in plain text.
 pub fn protect_saved(cx: &mut App) {
-    let mut data = load();
+    let mut data = match load() {
+        Ok(data) => data,
+        Err(e) => return output::log(cx, format!("[error] {e}")),
+    };
     if protect_plain(&mut data)
         && let Err(e) = save(&data)
     {
@@ -184,7 +207,7 @@ pub fn is_plausible_anthropic_key(key: &str) -> bool {
 }
 
 fn set_secret(field: &str, value: Option<&str>) -> Result<(), String> {
-    let mut data = load();
+    let mut data = load()?;
     put_secret(&mut data, field, value.map(str::trim));
     save(&data).map_err(|e| format!("accounts.json could not be saved: {e}"))
 }
@@ -196,8 +219,11 @@ pub struct AddedAccount {
 }
 
 pub fn added_accounts() -> Vec<AddedAccount> {
-    load()
-        .get("claudeAccounts")
+    added_in(&load().unwrap_or_default())
+}
+
+fn added_in(data: &Value) -> Vec<AddedAccount> {
+    data.get("claudeAccounts")
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
@@ -217,7 +243,7 @@ pub fn added_accounts() -> Vec<AddedAccount> {
 }
 
 fn set_added(accounts: &[AddedAccount]) -> std::io::Result<()> {
-    let mut data = load();
+    let mut data = load().map_err(std::io::Error::other)?;
     data["claudeAccounts"] = Value::Array(
         accounts
             .iter()
@@ -238,7 +264,7 @@ pub enum Auth {
 pub fn chat_auth(cx: &App) -> Result<Auth, String> {
     let chosen = configuration::get_string(cx, "chat.claude.account").to_string();
     if chosen == "apiKey" {
-        return match secret_in(&load(), API_KEY) {
+        return match secret_in(&load()?, API_KEY) {
             Secret::Is(key) => Ok(Auth::ApiKey(key)),
             Secret::Missing => Err("No Anthropic API key is set. Add one in Accounts, or switch the chat to your Claude subscription.".into()),
             Secret::Unreadable => Err("The saved Anthropic API key cannot be read (it was saved by another Windows user or on another PC). Enter it again in Accounts.".into()),
@@ -469,8 +495,9 @@ struct Snapshot {
     added: Vec<(AddedAccount, ClaudeStatus)>,
     key: Option<String>,
     github: Option<String>,
-    gh_cli: Option<String>,
     codex: bool,
+    /// accounts.json could not be read.
+    unreadable: Option<String>,
 }
 
 fn read_snapshot(explicit: Option<PathBuf>) -> Snapshot {
@@ -481,25 +508,17 @@ fn read_snapshot(explicit: Option<PathBuf>) -> Snapshot {
             (a, status)
         })
         .collect();
-    let gh_cli = on_path("gh")
-        .then(|| {
-            hidden(&mut Command::new("gh"))
-                .args(["api", "user", "--jq", ".login"])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-        })
-        .flatten()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .filter(|l| !l.is_empty());
-    let data = load();
+    let (data, unreadable) = match load() {
+        Ok(data) => (data, None),
+        Err(e) => (Value::Null, Some(e)),
+    };
     Snapshot {
         claude: claude_status(explicit.as_deref(), None),
         added,
         key: shown(secret_in(&data, API_KEY)),
         github: shown(secret_in(&data, GITHUB_TOKEN)),
-        gh_cli,
         codex: on_path("codex"),
+        unreadable,
     }
 }
 
@@ -508,7 +527,6 @@ pub struct AccountsEditor {
     snapshot: Option<Snapshot>,
     loading: bool,
     key_input: Entity<InputState>,
-    github_input: Entity<InputState>,
     problem: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -520,26 +538,12 @@ impl AccountsEditor {
                 .placeholder("sk-ant-…")
                 .masked(true)
         });
-        let github_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("github_pat_… or ghp_…")
-                .masked(true)
-        });
         let subscriptions = vec![
             cx.subscribe_in(&key_input, window, |this, _, e: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = e {
                     this.save_key(window, cx);
                 }
             }),
-            cx.subscribe_in(
-                &github_input,
-                window,
-                |this, _, e: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = e {
-                        this.save_github(window, cx);
-                    }
-                },
-            ),
             // Coming back to the window after signing in elsewhere: look again.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -552,7 +556,6 @@ impl AccountsEditor {
             snapshot: None,
             loading: false,
             key_input,
-            github_input,
             problem: None,
             _subscriptions: subscriptions,
         };
@@ -601,23 +604,6 @@ impl AccountsEditor {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.problem = None;
         output::log(cx, "The Anthropic API key is saved on this machine.");
-        self.refresh(cx);
-    }
-
-    fn save_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let token = self.github_input.read(cx).value().trim().to_string();
-        if token.is_empty() {
-            return;
-        }
-        if let Err(e) = set_secret(GITHUB_TOKEN, Some(&token)) {
-            self.problem = Some(e);
-            cx.notify();
-            return;
-        }
-        self.problem = None;
-        self.github_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        output::log(cx, "The GitHub token is saved on this machine.");
         self.refresh(cx);
     }
 
@@ -1150,34 +1136,25 @@ impl Render for AccountsEditor {
                     .into_any_element(),
             })
             .when_some(self.problem.clone(), |d, p| d.child(div().text_color(rgb(0xf48771)).child(p)));
-        let github = card(icons::GITHUB, "GitHub")
-            .child(muted("For installing emulators whose releases are private (PX86). Only used to read releases from GitHub."))
-            .child(match (&s.github, &s.gh_cli) {
-                (Some(_), _) => div().child("A saved token."),
-                (None, Some(login)) => div().child(format!("The GitHub CLI's sign-in: {login}. Save a token to use another account.")),
-                (None, None) => div().child(
-                    "Not signed in: public releases still install. Sign in with the GitHub CLI (gh auth login), or save a token \
-                     with read access to the repositories.",
-                ),
-            })
-            .child(match &s.github {
-                Some(masked) => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(mono(masked.clone()))
-                    .child(button("remove-github", "Remove", false).on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
-                        Self::remove_secret(GITHUB_TOKEN, "GitHub token", window, cx)
-                    })))
-                    .into_any_element(),
-                None => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().w(px(340.)).child(Input::new(&self.github_input)))
-                    .child(button("save-github", "Save Token", true).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_github(window, cx))))
-                    .into_any_element(),
-            });
+        // Only for one saved before: nothing here needs it.
+        let github = s.github.as_ref().map(|masked| {
+            card(icons::GITHUB, "GitHub")
+                .child(muted(
+                    "A token saved by an earlier build. Code Designer Studio does not use it: remove it unless the web build still needs it.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(mono(masked.clone()))
+                        .child(button("remove-github", "Remove", false).on_click(cx.listener(
+                            |_, _: &ClickEvent, window, cx| {
+                                Self::remove_secret(GITHUB_TOKEN, "GitHub token", window, cx)
+                            },
+                        ))),
+                )
+        });
         let codex = card(icons::COMMENT_DISCUSSION, "ChatGPT").child(div().child(format!(
             "{} Using a ChatGPT sign-in in the chat is not available yet: it comes with a Codex engine for the panel.",
             if s.codex { "OpenAI's Codex CLI is installed." } else { "OpenAI's Codex CLI is not installed." }
@@ -1194,9 +1171,12 @@ impl Render for AccountsEditor {
                 .px(px(32.))
                 .pb(px(48.))
                 .text_size(px(13.))
+                .when_some(s.unreadable.clone(), |d, e| {
+                    d.child(div().pb(px(12.)).text_color(rgb(0xf48771)).child(e))
+                })
                 .child(claude)
                 .child(key)
-                .child(github)
+                .children(github)
                 .child(codex),
         )
         .into_any_element()
@@ -1221,6 +1201,21 @@ mod tests {
         assert!(!is_plausible_anthropic_key(
             "ghp_abcdefghijklmnopqrstuvwxyz"
         ));
+    }
+
+    #[test]
+    fn a_damaged_accounts_file_is_an_error_not_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("cds-accounts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        assert_eq!(read_accounts(&file), Ok(json!({})));
+        for damaged in ["", "{\"claudeAccounts\": [", "[]"] {
+            std::fs::write(&file, damaged).unwrap();
+            assert!(read_accounts(&file).is_err(), "{damaged}");
+        }
+        std::fs::write(&file, r#"{"claudeAccounts": []}"#).unwrap();
+        assert!(read_accounts(&file).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(windows)]
