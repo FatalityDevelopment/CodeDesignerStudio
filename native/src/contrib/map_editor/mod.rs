@@ -154,7 +154,7 @@ fn disc_types() -> [FileType; 1] {
 
 /// The ways to save a package elsewhere than over its own files.
 fn save_items(menu: PopupMenu, map: &Entity<Map>) -> PopupMenu {
-    let (copy, disc) = (map.clone(), map.clone());
+    let (copy, disc, game) = (map.clone(), map.clone(), map.clone());
     menu.item(
         PopupMenuItem::new("Save to a Copy…").on_click(move |_, window, cx| {
             save_copy(&copy, window, cx);
@@ -162,7 +162,12 @@ fn save_items(menu: PopupMenu, map: &Entity<Map>) -> PopupMenu {
     )
     .item(
         PopupMenuItem::new("Save to a New Disc Image…").on_click(move |_, window, cx| {
-            save_disc(&disc, window, cx);
+            save_disc(&disc, false, window, cx);
+        }),
+    )
+    .item(
+        PopupMenuItem::new("Play in the Emulator").on_click(move |_, window, cx| {
+            play(&game, window, cx);
         }),
     )
 }
@@ -202,8 +207,36 @@ fn save_copy(map: &Entity<Map>, window: &mut Window, cx: &mut App) {
     .detach();
 }
 
+/// Starts the game on a disc image in the emulator of its console.
+fn start_game(disc: &Path, window: &mut Window, cx: &mut App) {
+    let console = match map_editor::store::disc(disc) {
+        Ok(d) => d.console(),
+        Err(e) => {
+            return notifications::error(cx, format!("{}: {e}", disc.display()), viewport::CHANNEL);
+        }
+    };
+    let game = serde_json::json!({ "console": console, "file": disc }).to_string();
+    commands::execute_with("console.startGame", Some(game.into()), window, cx);
+}
+
+/// Plays the map as it is now: from its own disc image, or with unsaved edits, or for a package that is not in one,
+/// from a new one with the edits.
+fn play(map: &Entity<Map>, window: &mut Window, cx: &mut App) {
+    let m = map.read(cx);
+    let own = map_editor::store::split(m.session.path()).map(|s| s.0);
+    match own {
+        Some(disc) if m.dirty.is_empty() => start_game(&disc, window, cx),
+        None if m.dirty.is_empty() => notifications::info(
+            cx,
+            "It has no unsaved edits to put on a disc. Start the game's disc, or open the map from it.",
+        ),
+        _ => save_disc(map, true, window, cx),
+    }
+}
+
 /// Asks for a new disc image, and first for the one it is a copy of when the package is not in one, and writes it.
-fn save_disc(map: &Entity<Map>, window: &mut Window, cx: &mut App) {
+/// Then the game is started from it, or that is offered.
+fn save_disc(map: &Entity<Map>, plays: bool, window: &mut Window, cx: &mut App) {
     let map = map.clone();
     let own = map_editor::store::split(map.read(cx).session.path()).map(|s| s.0);
     window
@@ -247,7 +280,7 @@ fn save_disc(map: &Entity<Map>, window: &mut Window, cx: &mut App) {
             });
             let Ok(work) = work else { return };
             let done = work.await;
-            let _ = cx.update(|_, cx| match done {
+            let _ = cx.update(|window, cx| match done {
                 Ok(done) => {
                     let names: Vec<_> = done.files.iter().map(|f| f.0.as_str()).collect();
                     let mut text =
@@ -256,7 +289,13 @@ fn save_disc(map: &Entity<Map>, window: &mut Window, cx: &mut App) {
                         text += " ";
                         text += w;
                     }
-                    notifications::info(cx, text);
+                    if plays {
+                        notifications::info(cx, text);
+                        return start_game(&done.path, window, cx);
+                    }
+                    notifications::with_action(cx, text, "Play", move |window, cx| {
+                        start_game(&done.path, window, cx)
+                    });
                 }
                 Err(e) => notifications::error(cx, e, viewport::CHANNEL),
             });
@@ -325,7 +364,7 @@ fn pick_folder(title: &'static str, cx: &mut App) -> impl Future<Output = Option
 fn package_types() -> [FileType; 1] {
     [FileType {
         name: "Maps".into(),
-        extensions: ["zdb", "cdb", "zar", "ssg", "lvl", "img", "dff"]
+        extensions: ["iso", "zdb", "cdb", "zar", "ssg", "lvl", "img", "dff"]
             .map(Into::into)
             .to_vec(),
     }]
@@ -333,6 +372,7 @@ fn package_types() -> [FileType; 1] {
 
 pub fn activate(cx: &mut App) {
     packs::register_feature(cx, FEATURE);
+    maps::keep_edits_often(cx);
     contributions::register_editor_type(cx, EDITOR, |input, window, cx| {
         let path = input.resource.to_string();
         let view = cx.new(|cx| page::MapPage::new(path.into(), window, cx));

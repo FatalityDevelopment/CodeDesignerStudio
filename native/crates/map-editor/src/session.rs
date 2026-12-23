@@ -131,6 +131,11 @@ impl Session {
             .collect()
     }
 
+    /// A file with edits as it is on disk.
+    pub(crate) fn on_disk(&self, name: &str) -> Option<&Arc<[u8]>> {
+        self.saved.get(name)
+    }
+
     pub fn undo_label(&self) -> Option<&str> {
         self.undo.last().map(|s| s.label.as_str())
     }

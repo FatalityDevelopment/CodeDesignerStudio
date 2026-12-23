@@ -23,6 +23,7 @@ pub mod places;
 pub mod prefabs;
 pub mod radar;
 pub mod records;
+pub mod recovery;
 pub mod render;
 pub mod safe_file;
 pub mod scene;

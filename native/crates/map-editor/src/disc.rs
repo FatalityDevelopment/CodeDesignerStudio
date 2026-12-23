@@ -177,6 +177,14 @@ impl Disc {
         read_at(&mut f, e.sector as u64 * SECTOR + at, len)
     }
 
+    /// The console it is for, as Studio's packs name it.
+    pub fn console(&self) -> &'static str {
+        match self.files.iter().any(|f| f.path.starts_with("PSP_GAME/")) {
+            true => "psp",
+            false => "ps2",
+        }
+    }
+
     /// The game's name, or its number, as far as what is on the disc tells.
     pub fn game(&self) -> &str {
         let has = |p: &str| self.find(p).is_some();
