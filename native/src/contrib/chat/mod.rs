@@ -14,6 +14,7 @@ mod images;
 mod look;
 mod manager;
 mod mcp;
+mod resume;
 mod session;
 pub mod studio;
 mod suggest;
@@ -72,6 +73,22 @@ struct Chat {
     session: Entity<ChatSession>,
     view: Option<Entity<ChatView>>,
     tabs: Vec<WeakEntity<ChatView>>,
+    /// Chats left while Claude worked in them: it goes on, and says when it is done or needs an answer.
+    background: Vec<Background>,
+}
+
+struct Background {
+    session: Entity<ChatSession>,
+    /// What was last said of it.
+    told: Told,
+    _watch: Subscription,
+}
+
+#[derive(Clone, PartialEq)]
+enum Told {
+    Nothing,
+    Asks(String),
+    Done,
 }
 
 impl Global for Chat {}
@@ -89,14 +106,95 @@ fn session(cx: &mut App) -> Entity<ChatSession> {
         session: session.clone(),
         view: None,
         tabs: Vec::new(),
+        background: Vec::new(),
     });
+    // Closed while Claude worked: what it had done so far is kept, and the chat can be continued.
+    cx.on_app_quit(|cx| {
+        for s in all_sessions(cx) {
+            s.update(cx, |s, _| s.save());
+        }
+        async {}
+    })
+    .detach();
     session
 }
 
-/// Whether Claude is working in the open chat (Discord's presence says so).
-pub fn is_busy(cx: &App) -> bool {
+/// The open chat and those working in the background.
+fn all_sessions(cx: &App) -> Vec<Entity<ChatSession>> {
     cx.try_global::<Chat>()
-        .is_some_and(|c| c.session.read(cx).busy)
+        .map(|c| {
+            std::iter::once(&c.session)
+                .chain(c.background.iter().map(|b| &b.session))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether Claude is working in a chat (the open one, or one left while it worked).
+fn is_working(id: &str, cx: &App) -> bool {
+    all_sessions(cx).iter().any(|s| {
+        let s = s.read(cx);
+        s.busy && s.id == id
+    })
+}
+
+/// Whether Claude is working in a chat (Discord's presence says so).
+pub fn is_busy(cx: &App) -> bool {
+    all_sessions(cx).iter().any(|s| s.read(cx).busy)
+}
+
+/// Leaves a chat to work in the background.
+fn leave_working(session: Entity<ChatSession>, cx: &mut App) {
+    let watch = cx.subscribe(&session, |session, _: &session::Changed, cx| {
+        let (now, title, id) = {
+            let s = session.read(cx);
+            let asks = s.transcript.items.iter().rev().find_map(|i| match i {
+                ChatItem::Permission {
+                    id,
+                    status: Answer::Pending,
+                    ..
+                } => Some(Told::Asks(id.clone())),
+                _ => None,
+            });
+            let now = if s.busy {
+                asks.unwrap_or(Told::Nothing)
+            } else {
+                Told::Done
+            };
+            (now, s.title.clone(), s.id.clone())
+        };
+        let Some(b) = cx
+            .global_mut::<Chat>()
+            .background
+            .iter_mut()
+            .find(|b| b.session == session)
+        else {
+            return;
+        };
+        if b.told == now {
+            return;
+        }
+        b.told = now.clone();
+        let text = match now {
+            Told::Nothing => return,
+            Told::Asks(_) => format!("Claude needs your answer in \"{title}\"."),
+            Told::Done => {
+                // Its process is not needed until the chat goes on; what it changed can still be undone.
+                session.update(cx, |s, _| s.stop());
+                format!("Claude finished in \"{title}\".")
+            }
+        };
+        crate::platform::notifications::with_action(cx, text, "Open Chat", move |window, cx| {
+            open(id.clone(), cx);
+            show(window, cx);
+        });
+    });
+    cx.global_mut::<Chat>().background.push(Background {
+        session,
+        told: Told::Nothing,
+        _watch: watch,
+    });
 }
 
 /// A chat tab's view, so it follows the chat opened (the side bar's is `Chat::view`).
@@ -107,14 +205,35 @@ fn add_view(view: &Entity<ChatView>, cx: &mut App) {
     tabs.push(view.downgrade());
 }
 
+/// Opens a saved chat (or a new one, for a new id). Claude goes on working in the one left.
 fn open(id: String, cx: &mut App) {
-    let current = session(cx);
+    if session(cx).read(cx).id == id {
+        return;
+    }
+    let left = cx
+        .global::<Chat>()
+        .background
+        .iter()
+        .position(|b| b.session.read(cx).id == id);
+    let session = match left {
+        Some(i) => cx.global_mut::<Chat>().background.remove(i).session,
+        None => cx.new(|_| ChatSession::load(&id)),
+    };
+    open_session(session, cx);
+}
+
+fn open_session(session: Entity<ChatSession>, cx: &mut App) {
+    let current = self::session(cx);
     current.update(cx, |s, _| {
+        if !s.busy {
+            s.stop();
+        }
         s.save();
-        s.stop();
     });
-    storage::set("chat.active", id.as_str());
-    let session = cx.new(|_| ChatSession::load(&id));
+    if current.read(cx).busy {
+        leave_working(current, cx);
+    }
+    storage::set("chat.active", session.read(cx).id.as_str());
     let views: Vec<Entity<ChatView>> = {
         let c = cx.global::<Chat>();
         c.view
@@ -158,9 +277,10 @@ fn view_on(cx: &App, key: &str) -> bool {
 
 /// Renames a saved chat (the open one too).
 fn rename(id: &str, name: &str, cx: &mut App) {
-    let current = session(cx);
-    if current.read(cx).id == id {
-        current.update(cx, |s, cx| {
+    session(cx);
+    let here = all_sessions(cx).into_iter().find(|s| s.read(cx).id == id);
+    if let Some(here) = here {
+        here.update(cx, |s, cx| {
             s.title = name.to_owned();
             s.save();
             cx.notify();
@@ -180,8 +300,30 @@ fn rename(id: &str, name: &str, cx: &mut App) {
 
 /// Deletes a saved chat; the open one is replaced by a new chat.
 fn delete(id: &str, cx: &mut App) {
+    let is_open = session(cx).read(cx).id == id;
+    for s in all_sessions(cx) {
+        if s.read(cx).id == id {
+            // Before anything saves it again.
+            s.update(cx, |s, cx| {
+                s.mark_deleted();
+                s.stop();
+                s.busy = false;
+                cx.notify();
+            });
+        }
+    }
+    let ids: Vec<bool> = cx
+        .global::<Chat>()
+        .background
+        .iter()
+        .map(|b| b.session.read(cx).id != id)
+        .collect();
+    let mut keep = ids.into_iter();
+    cx.global_mut::<Chat>()
+        .background
+        .retain(|_| keep.next().unwrap_or(true));
     ChatSession::delete_saved(id);
-    if session(cx).read(cx).id == id {
+    if is_open {
         open(session::new_id(), cx);
     }
 }
@@ -191,6 +333,7 @@ fn options(cx: &App) -> Options {
     let path = configuration::get_string(cx, "chat.claude.path");
     Options {
         cwd: crate::contrib::files::folder(cx),
+        add_dir: None,
         model: configuration::get_string(cx, "chat.claude.model").to_string(),
         effort: configuration::get_string(cx, "chat.claude.effort").to_string(),
         permission_mode: configuration::get_string(cx, "chat.claude.permissionMode").to_string(),
@@ -404,29 +547,28 @@ impl ChatView {
         });
     }
 
-    /// The last message the user sent.
-    fn last_sent(&self, cx: &App) -> Option<String> {
-        self.session
-            .read(cx)
-            .transcript
-            .items
-            .iter()
-            .rev()
-            .find_map(|i| match i {
-                ChatItem::User {
-                    text,
-                    queued: false,
-                    ..
-                } if !text.is_empty() => Some(text.clone()),
-                _ => None,
-            })
+    /// The last message the user sent, with its pictures.
+    fn last_sent(&self, cx: &App) -> Option<(String, Vec<String>)> {
+        let t = &self.session.read(cx).transcript;
+        t.items.iter().rev().find_map(|i| match i {
+            ChatItem::User {
+                id,
+                text,
+                queued: false,
+            } => {
+                let pictures = t.images.get(id).cloned().unwrap_or_default();
+                (!text.is_empty() || !pictures.is_empty()).then(|| (text.clone(), pictures))
+            }
+            _ => None,
+        })
     }
 
     /// Sends a message as if typed (Retry, Compact).
-    fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
+    fn send_text(&mut self, text: String, pictures: Vec<String>, cx: &mut Context<Self>) {
         let options = options(cx);
+        storage::set("chat.active", self.session.read(cx).id.as_str());
         self.session
-            .update(cx, |s, cx| s.send(text, Vec::new(), options, cx));
+            .update(cx, |s, cx| s.send(text, pictures, options, cx));
         self.agent = None;
         self.scroll.scroll_to_bottom();
     }
@@ -2658,7 +2800,7 @@ impl ChatView {
             .capture_action(cx.listener(
                 |this, _: &gpui_kit::component::input::MoveUp, window, cx| {
                     if this.input.read(cx).value().is_empty()
-                        && let Some(text) = this.last_sent(cx)
+                        && let Some((text, _)) = this.last_sent(cx)
                     {
                         this.input.update(cx, |s, cx| s.set_value(text, window, cx));
                         cx.stop_propagation();
@@ -2824,6 +2966,16 @@ impl Render for ChatView {
                 s.transcript.mcp_servers.clone(),
             )
         };
+        // Messages a chat still had waiting when it closed come back to the input, not lost and not sent unasked.
+        if !self.session.read(cx).unsent.is_empty() && self.input.read(cx).value().is_empty() {
+            let unsent = self
+                .session
+                .update(cx, |s, _| std::mem::take(&mut s.unsent));
+            let (texts, pictures): (Vec<_>, Vec<_>) = unsent.into_iter().unzip();
+            self.attachments.extend(pictures.into_iter().flatten());
+            let text = texts.join("\n\n");
+            self.input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
         let classic = configuration::get_bool(cx, "chat.view.classic");
         // The turn's clock, and how long each thinking block took (as seen here).
         match (busy, self.busy_since) {
@@ -2987,7 +3139,7 @@ impl Render for ChatView {
                         })
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if !this.session.read(cx).busy {
-                                this.send_text("/compact".into(), cx);
+                                this.send_text("/compact".into(), Vec::new(), cx);
                             }
                         })),
                 )
@@ -3148,35 +3300,34 @@ impl Render for ChatView {
             }
             i += 1;
         }
-        // After a turn: Retry sends the last message again.
+        // After a turn: Retry sends the last message again. One cut off (Studio closed meanwhile) can go on.
         let ended = matches!(
             items.last(),
             Some(ChatItem::Result { .. } | ChatItem::Notice { error: true, .. })
         );
-        if agent.is_none()
-            && query.is_none()
-            && !busy
-            && ended
-            && let Some(text) = self.last_sent(cx)
-        {
-            list.push(
-                div()
-                    .flex()
-                    .justify_end()
-                    .text_size(px(11.))
-                    .text_color(muted())
-                    .child(
-                        div()
-                            .id("chat-retry")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme::foreground()))
-                            .child("Retry")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.send_text(text.clone(), cx)
-                            })),
-                    )
-                    .into_any_element(),
-            );
+        if agent.is_none() && query.is_none() && !busy {
+            if self.session.read(cx).cut_off() {
+                list.push(self.render_cut_off(&items, cx));
+            } else if ended && let Some((text, pictures)) = self.last_sent(cx) {
+                list.push(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .text_size(px(11.))
+                        .text_color(muted())
+                        .child(
+                            div()
+                                .id("chat-retry")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme::foreground()))
+                                .child("Retry")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.send_text(text.clone(), pictures.clone(), cx)
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
         // A finished subagent's answer to the chat.
         if let Some((_, _, status, Some(result))) = &agent
@@ -3323,6 +3474,42 @@ impl Render for ChatView {
 }
 
 impl ChatView {
+    /// Under a chat whose last turn was cut off: Continue, or the message again when Claude had not begun.
+    fn render_cut_off(&self, items: &[ChatItem], cx: &mut Context<Self>) -> AnyElement {
+        let begun = !matches!(items.last(), Some(ChatItem::User { .. }));
+        let (label, text) = if begun {
+            ("Continue", "Claude was cut off here.")
+        } else {
+            ("Send Again", "Claude had not answered this yet.")
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .bg(colour::running_bg())
+            .border_1()
+            .border_color(Rgba {
+                a: 0.35,
+                ..colour::current()
+            })
+            .text_size(px(12.))
+            .child(icon(icons::HISTORY, px(14.)).text_color(colour::current()))
+            .child(div().flex_1().child(text))
+            .child(button("chat-continue", label, true).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    let (text, pictures) = match this.last_sent(cx) {
+                        Some(last) if !begun => last,
+                        _ => ("Continue from where you left off.".to_owned(), Vec::new()),
+                    };
+                    this.send_text(text, pictures, cx);
+                },
+            )))
+            .into_any_element()
+    }
+
     /// Finished tool calls in a row, folded: "Ran 5 tools · Read ×3 · ps2 ×2".
     fn render_group(
         &mut self,
@@ -3727,7 +3914,7 @@ pub fn activate(cx: &mut App) {
         cx.try_global::<Chat>()
             .is_some_and(|c| c.session.read(cx).busy)
     };
-    crate::platform::activity::register_ai_source(cx, busy);
+    crate::platform::activity::register_ai_source(cx, is_busy);
     let open_screen =
         |type_id: &'static str, title: &'static str, glyph, window: &mut Window, cx: &mut App| {
             let input = contributions::EditorInput {
@@ -3904,7 +4091,14 @@ pub fn activate(cx: &mut App) {
                                 c.title
                             )
                             .into(),
-                            keys: Some(when(c.updated).into()),
+                            keys: Some(
+                                if is_working(&c.id, cx) {
+                                    "working".to_owned()
+                                } else {
+                                    when(c.updated)
+                                }
+                                .into(),
+                            ),
                             keywords: Vec::new(),
                             run: RunCommand::with_arg("workbench.action.chat.openChat", c.id),
                         })
@@ -3918,6 +4112,64 @@ pub fn activate(cx: &mut App) {
                 },
             )
             .category("Chat"),
+            &[],
+        ),
+        (
+            Command::new(
+                "workbench.action.chat.continueSession",
+                "Continue a Claude Code Session...",
+                |window, cx| {
+                    let config = accounts::config_dir(&accounts::chat_auth(cx));
+                    let known: Vec<String> = session::list_chats()
+                        .into_iter()
+                        .filter_map(|c| c.session_id)
+                        .collect();
+                    let items = resume::cli_sessions(&config, &known, 100)
+                        .into_iter()
+                        .map(|c| {
+                            let folder = c.folder.file_name().unwrap_or(c.folder.as_os_str());
+                            QuickPickItem {
+                                label: format!("{} · {}", c.title, folder.to_string_lossy()).into(),
+                                keys: Some(when(c.updated).into()),
+                                keywords: Vec::new(),
+                                run: RunCommand::with_arg(
+                                    "workbench.action.chat.openSession",
+                                    c.id,
+                                ),
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let placeholder = if items.is_empty() {
+                        "No Claude Code sessions that are not chats here already"
+                    } else {
+                        "Select a session begun in a terminal or another program"
+                    };
+                    quick_input::show(placeholder, items, window, cx);
+                },
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
+            Command::with_arg(
+                "workbench.action.chat.openSession",
+                "Continue a Claude Code Session",
+                |arg, window, cx| {
+                    let config = accounts::config_dir(&accounts::chat_auth(cx));
+                    let Some(chat) = arg.and_then(|id| {
+                        let from = resume::cli_session(&config, &id)?;
+                        ChatSession::from_cli(session::new_id(), &config, &from)
+                    }) else {
+                        crate::platform::notifications::info(cx, "That session cannot be read.");
+                        return;
+                    };
+                    let chat = cx.new(|_| chat);
+                    open_session(chat, cx);
+                    show(window, cx);
+                },
+            )
+            .category("Chat")
+            .hidden(),
             &[],
         ),
         (
@@ -3941,8 +4193,7 @@ pub fn activate(cx: &mut App) {
                 "Delete This Chat",
                 |window, cx| {
                     let id = session(cx).read(cx).id.clone();
-                    ChatSession::delete_saved(&id);
-                    open(session::new_id(), cx);
+                    delete(&id, cx);
                     show(window, cx);
                 },
             )
