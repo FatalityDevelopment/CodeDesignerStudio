@@ -9,6 +9,7 @@ use std::{
 use crate::{
     Res,
     matrix::{Matrix, Vec3, apply, compose, scale_of},
+    media::card::Icon,
     zipper::{
         collision,
         geo::{self, Instance, Kind, is_sky, is_sky_part},
@@ -432,6 +433,60 @@ impl Scene {
             })
         });
         (meshes, Arc::new(Mutex::new(pictures)))
+    }
+
+    /// A memory card icon.
+    pub fn of_icon(icon: &Icon) -> Self {
+        // As many whole triangles as a part has places for.
+        const MOST: usize = 65535;
+        let picture = icon.texture.as_ref();
+        let picture = picture.map(|p| Arc::new(Picture::plain(p.width, p.height, &p.rgba)));
+        let all: Vec<usize> = (0..icon.positions.len()).collect();
+        let vertex = |&i: &usize| {
+            let [r, g, b, _] = icon.colors[i].map(|c| f32::from(c) / 128.);
+            let light = part_light(icon.normals[i])[0];
+            Vertex {
+                position: icon.positions[i],
+                uv: icon.uvs[i],
+                color: [r * light, g * light, b * light, 1.],
+            }
+        };
+        let part = |some: &[usize]| {
+            let mut part = Part {
+                vertices: some.iter().map(vertex).collect(),
+                triangles: (0..some.len() / 3)
+                    .map(|t| Triangle {
+                        corners: [0, 1, 2].map(|k| (t * 3 + k) as u16),
+                        front_only: false,
+                    })
+                    .collect(),
+                alpha_test: if picture.is_some() { 0.5 } else { 0. },
+                picture: picture.clone(),
+                blend: false,
+                sky: false,
+                center: [0.; 3],
+                radius: 0.,
+            };
+            part.bound();
+            part
+        };
+        let mesh = mesh_from(all.chunks(MOST).map(part).collect());
+        let (min, max) = (mesh.min, mesh.max);
+        Self {
+            items: vec![Item {
+                mesh: Arc::new(mesh),
+                matrix: compose([0.; 3], 0., 1.),
+                layer: Layer::Props,
+                target: Target::Instance(0),
+            }],
+            instances: Vec::new(),
+            points: Vec::new(),
+            min,
+            max,
+            meshes: HashMap::new(),
+            pictures: Arc::default(),
+            package: Arc::new(Package::empty()),
+        }
     }
 
     /// A model's batches, each an item of its own. `instead` is a picture for a texture that is being painted.
@@ -916,6 +971,15 @@ mod tests {
         let back = square([[1, 0, 3], [1, 3, 2]]);
         assert_eq!(front_only(&[front.clone(), back]), [[true; 2], [true; 2]]);
         assert_eq!(front_only(&[front]), [[false; 2]]);
+    }
+
+    #[test]
+    fn an_icon_is_drawn() {
+        let icon = Icon::parse(&crate::media::card::sample::icon(true)).unwrap();
+        let s = Scene::of_icon(&icon);
+        assert_eq!((s.min, s.max), ([0.; 3], [1., 1., 0.]));
+        assert_eq!(s.items[0].mesh.parts[0].triangles.len(), 1);
+        assert!(s.items[0].mesh.parts[0].picture.is_some());
     }
 
     #[test]

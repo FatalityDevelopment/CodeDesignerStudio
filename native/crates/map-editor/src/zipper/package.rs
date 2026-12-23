@@ -13,7 +13,7 @@ use super::{
     character, clutter,
     geo::{Instance, Kind as InstanceKind, Scene, clutter_instances, is_sky, variants},
     model::{Chunk, Unit, chains_of, parse_chains, read_batch},
-    points,
+    points, socom1,
     texture::{self, Texture},
     zdb::{Archive, is_archive_name},
     zed::Zed,
@@ -51,11 +51,12 @@ pub struct File {
 
 impl File {
     fn new(path: String, data: Arc<[u8]>) -> Self {
-        let name = path
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
+        let name = name.to_owned();
+        Self::named(path, name, data)
+    }
+
+    fn named(path: String, name: String, data: Arc<[u8]>) -> Self {
         let (namespace, role) = role_of(&name);
         Self {
             path,
@@ -151,11 +152,20 @@ pub struct Package {
     pub is_zdb: bool,
     /// The map's own files' namespace.
     pub namespace: Option<String>,
+    /// For a map of the first SOCOM, the folder its disc's `RUN` is in.
+    pub root: Option<PathBuf>,
+    /// The libraries it asks for that are not there.
+    pub missing: Vec<String>,
     files: Vec<Arc<File>>,
     models: OnceLock<Arc<Models>>,
 }
 
 impl Package {
+    /// One with no files.
+    pub fn empty() -> Self {
+        Self::new(PathBuf::new(), false, std::iter::empty())
+    }
+
     /// Opens a `.ZDB` or `.CDB`, a folder, or the folder a file is in.
     pub fn open(path: &Path) -> Res<Self> {
         let fail = |e: std::io::Error| format!("{} cannot be read: {e}", path.display());
@@ -172,6 +182,16 @@ impl Package {
             p if store::is_file(p) => p.parent().unwrap_or(p),
             _ => return Err(format!("{} does not exist.", path.display())),
         };
+        if let Some(map) = socom1::find(dir)? {
+            let read = |(path, name): (PathBuf, String)| {
+                let data = store::read(&path).map_err(fail)?;
+                Ok(File::named(path.display().to_string(), name, data.into()))
+            };
+            let files = map.files.into_iter().map(read).collect::<Res<Vec<_>>>()?;
+            let mut p = Self::new(dir.to_owned(), false, files.into_iter());
+            (p.root, p.missing) = (Some(map.root), map.missing);
+            return Ok(p);
+        }
         let mut files = Vec::new();
         for item in store::list(dir).map_err(fail)? {
             let name = item.name.to_lowercase();
@@ -198,6 +218,8 @@ impl Package {
             source,
             is_zdb,
             namespace: None,
+            root: None,
+            missing: Vec::new(),
             files: Vec::new(),
             models: OnceLock::new(),
         };
@@ -217,6 +239,14 @@ impl Package {
                 .map(|f| f.namespace.clone())
         };
         p
+    }
+
+    /// The game it is of.
+    pub fn game(&self) -> &'static str {
+        match self.root {
+            Some(_) => "SOCOM",
+            None => "SOCOM II",
+        }
     }
 
     pub fn files(&self) -> &[Arc<File>] {
@@ -259,7 +289,7 @@ impl Package {
         if old.role == Role::Models {
             self.models = OnceLock::new();
         }
-        self.files[i] = Arc::new(File::new(old.path.clone(), data));
+        self.files[i] = Arc::new(File::named(old.path.clone(), old.name.clone(), data));
         Ok(before)
     }
 

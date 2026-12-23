@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::{
     Res,
     bytes::u32,
+    matrix::{Matrix, position_of},
     media::{card, movie, program, screen, sound},
     picture::Picture,
     store,
@@ -325,7 +326,20 @@ impl<'a> Holder<'a> {
     }
 
     fn archive(&self) -> Res<Archive> {
-        Archive::parse(&store::read(&self.place.path).map_err(|e| self.fail(e))?)
+        let mut a = Archive::parse(&store::read(&self.place.path).map_err(|e| self.fail(e))?)?;
+        // As an open package has them: of two with the same name, the last in the place of the first.
+        let mut i = 0;
+        while i < a.entries.len() {
+            let name = a.entries[i].name().to_lowercase();
+            let first = a.entries[..i]
+                .iter()
+                .position(|e| e.name().to_lowercase() == name);
+            match first {
+                Some(first) => a.entries[first] = a.entries.remove(i),
+                None => i += 1,
+            }
+        }
+        Ok(a)
     }
 
     /// The table of a loose archive, of any size.
@@ -578,6 +592,47 @@ fn things(p: &Package, file: &str, kind: Kind, place: &Place) -> Vec<Entry> {
     .collect()
 }
 
+/// Writes `to`, the archive of `package` with a file more or less: `add` is put beside the others, `remove` is the name
+/// of the one that goes. `to` can be the archive itself, which keeps the original once.
+pub fn repack(package: &Path, add: Option<&Path>, remove: Option<&str>, to: &Path) -> Res<String> {
+    if store::split(to).is_some() {
+        return Err("A disc image is not written to: choose another file.".into());
+    }
+    let d =
+        store::read(package).map_err(|e| format!("{} cannot be read: {e}", package.display()))?;
+    let mut a = Archive::parse(&d)?;
+    let mut done = Vec::new();
+    if let Some(name) = remove {
+        let before = a.entries.len();
+        a.entries.retain(|e| !e.name().eq_ignore_ascii_case(name));
+        if a.entries.len() == before {
+            return Err(format!("The package has no {name}."));
+        }
+        done.push(format!("Removed {name}"));
+    }
+    if let Some(path) = add {
+        let new =
+            store::read(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let first = a.entries.first().map_or("", |e| e.path.as_str());
+        let folder = first.rfind(['\\', '/']).map_or("", |i| &first[..=i]);
+        let full = format!("{folder}{name}");
+        if a.entries
+            .iter()
+            .any(|e| e.name().eq_ignore_ascii_case(&name))
+        {
+            return Err(format!("There is a file {name} already."));
+        }
+        if !name.is_ascii() || full.len() > 63 {
+            return Err(format!("{name} is not a name a package can have."));
+        }
+        a.add(&full, new);
+        done.push(format!("Added {name}"));
+    }
+    crate::safe_file::write(to, &a.to_bytes(), true)?;
+    Ok(done.join(", "))
+}
+
 // -- looking at one
 
 /// A node of a scene, as its editor shows it.
@@ -588,7 +643,7 @@ pub struct Node {
     /// The records with its placement and with the name of the model it places.
     pub params: usize,
     pub reference: Option<(usize, String)>,
-    pub place: [f32; 3],
+    pub matrix: Matrix,
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub kind: u32,
@@ -837,7 +892,7 @@ pub fn nodes(z: &Zed) -> Vec<Node> {
             depth,
             params,
             reference: reference.map(|r| (r, ascii(&z.nodes[r].data))),
-            place: [m[12], m[13], m[14]],
+            matrix: m,
             min,
             max,
             kind: u32(d, 88).unwrap_or(0),
@@ -916,7 +971,7 @@ pub fn describe(l: &Look, open: Option<&Package>, args: &Value) -> Res<Value> {
                 .filter(|n| has(&n.name) || n.reference.as_ref().is_some_and(|r| has(&r.1)))
                 .map(|n| {
                     json!({
-                        "name": n.name, "depth": n.depth, "record": n.params, "position": n.place,
+                        "name": n.name, "depth": n.depth, "record": n.params, "position": position_of(&n.matrix),
                         "min": n.min, "max": n.max, "kind": n.kind, "flags": n.flags, "visuals": n.visuals,
                         "model": n.reference.as_ref().map(|r| json!({ "record": r.0, "name": r.1 })),
                     })
@@ -929,7 +984,7 @@ pub fn describe(l: &Look, open: Option<&Package>, args: &Value) -> Res<Value> {
                 .enumerate()
                 .filter(|(_, c)| has(&c.model))
                 .map(|(i, c)| {
-                    let [x, y, z] = crate::matrix::position_of(&c.matrix);
+                    let [x, y, z] = position_of(&c.matrix);
                     json!({
                         "clutterIndex": i, "model": c.model, "position": [x, y, z],
                         "yaw": crate::matrix::yaw_of(&c.matrix), "scale": crate::matrix::scale_of(&c.matrix),
@@ -1078,6 +1133,26 @@ mod tests {
             (clips[0].kind, clips[0].detail.as_str()),
             (Clip, "1.00 s, 3 bones")
         );
+    }
+
+    #[test]
+    fn a_package_gets_and_loses_a_file() {
+        let dir = fixture::Folder::new("repack");
+        let (zdb, to) = (dir.zdb(), dir.0.join("new.zdb"));
+        let names = |p: &Path| -> Vec<String> {
+            let all = list(&Place::of(p), None).unwrap();
+            all.into_iter().map(|e| e.name).collect()
+        };
+        let mut all = names(&zdb);
+        std::fs::write(dir.0.join("NEW.TXT"), "text").unwrap();
+        repack(&zdb, Some(&dir.0.join("NEW.TXT")), None, &to).unwrap();
+        all.push("NEW.TXT".into());
+        assert_eq!(names(&to), all);
+        assert!(repack(&to, Some(&dir.0.join("NEW.TXT")), None, &to).is_err());
+        repack(&to, None, Some(&all[1]), &to).unwrap();
+        all.remove(1);
+        assert_eq!(names(&to), all);
+        assert!(repack(&to, None, Some("NONE"), &to).is_err());
     }
 
     #[test]

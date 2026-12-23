@@ -219,35 +219,12 @@ impl ModelPage {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        self.save_to(None, cx);
-    }
-
-    fn save_to(&mut self, to: Option<&Path>, cx: &mut Context<Self>) {
-        let Some((map, ..)) = self.open.clone() else {
-            return;
-        };
-        match (map.update(cx, |m, cx| m.save(to, cx)), to) {
-            (Ok(_), Some(to)) => {
-                notifications::info(cx, format!("Saved a copy to {}.", to.display()));
-            }
-            (Ok(_), None) => {}
-            (Err(e), _) => notifications::error(cx, e, CHANNEL),
+        if let Some((map, ..)) = self.open.clone()
+            && let Err(e) = map.update(cx, |m, cx| m.save(None, cx))
+        {
+            notifications::error(cx, e, CHANNEL);
         }
         cx.notify();
-    }
-
-    fn save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = self.path.parent().unwrap_or(Path::new("")).to_owned();
-        let stem = self.path.file_stem().unwrap_or_default();
-        let name = format!("{}.ZDB", stem.to_string_lossy());
-        let types = super::package_types();
-        let picked = dialogs::save_file(window, cx, "Save Package To", &dir, &name, &types);
-        cx.spawn(async move |this, cx| {
-            if let Some(to) = picked.await {
-                let _ = this.update(cx, |this, cx| this.save_to(Some(&to), cx));
-            }
-        })
-        .detach();
     }
 
     pub fn with_view<R>(
@@ -698,7 +675,7 @@ impl ModelPage {
             "No unsaved edits".into()
         };
         let uv = page::tool("model-uv", icons::LAYOUT_PANEL, None, true, self.uv);
-        let weak = cx.entity().downgrade();
+        let (weak, saved) = (cx.entity().downgrade(), map.clone());
         bar = bar
             .child(page::separator())
             .child(self.shows(view, cx))
@@ -725,7 +702,7 @@ impl ModelPage {
                 let menu = item(menu, "Show Its Animations", Self::show_clips);
                 let menu = item(menu.separator(), "Export as OBJ…", Self::export_obj);
                 let menu = item(menu, "Round an OBJ…", Self::round_obj);
-                item(menu.separator(), "Save to a Copy…", Self::save_copy)
+                super::package_items(menu.separator(), &saved)
             }));
         Some(bar.into_any_element())
     }
