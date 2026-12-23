@@ -7,6 +7,10 @@
 //! where each console stands (ready, or what it needs), a page per pack with what it declares, Enable / Disable,
 //! Uninstall, and each emulator's path. A pack's script (main.js) runs in the web build; here its console.json
 //! counts.
+//!
+//! An extension pack has an extension.json instead: it turns on a feature Studio has that is not a console's (the
+//! Map Editor), with its settings and the files it opens. The feature registers itself with [`register_feature`] and
+//! is on while an enabled pack names it. The list, the page and installing are the same for both.
 
 use std::{
     path::{Path, PathBuf},
@@ -36,6 +40,8 @@ use crate::{
 pub const DISABLED: &str = "console.disabledPacks";
 pub const EMULATOR_PATHS: &str = "console.emulatorPaths";
 const DETAILS: &str = "packs.details";
+/// What a console pack and an extension pack have at their top.
+const MANIFESTS: [&str; 2] = ["console.json", "extension.json"];
 
 #[derive(Clone, Debug)]
 pub struct Emulator {
@@ -66,6 +72,8 @@ pub struct Pack {
     pub version: String,
     pub publisher: String,
     pub description: String,
+    /// The feature an extension pack turns on; none for a console's pack.
+    pub feature: Option<String>,
     pub console_id: String,
     pub console_name: String,
     pub games: Vec<String>,
@@ -93,11 +101,12 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// What is wrong with a console.json (nothing for a usable one), as the web build's server checks it.
+/// What is wrong with a console.json or extension.json (nothing for a usable one), as the web build's server checks
+/// the first.
 pub fn problems(m: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if !m.is_object() {
-        return vec!["console.json is not a JSON object.".into()];
+        return vec!["The pack's manifest is not a JSON object.".into()];
     }
     if !valid_id(&text(m, "id")) {
         out.push("\"id\" is lowercase letters, digits and dashes (\"ps2\").".into());
@@ -113,6 +122,12 @@ pub fn problems(m: &Value) -> Vec<String> {
             .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
     }) {
         out.push("\"version\" is a version like \"1.0.0\".".into());
+    }
+    if m.get("feature").is_some() {
+        if !valid_id(&text(m, "feature")) {
+            out.push("\"feature\" is the id of the feature it turns on (\"map-editor\").".into());
+        }
+        return out;
     }
     match m.get("console") {
         Some(c) if c.is_object() => {
@@ -143,6 +158,7 @@ pub fn parse(m: Value, dir: PathBuf) -> Pack {
         version: text(&m, "version"),
         publisher: text(&m, "publisher"),
         description: text(&m, "description"),
+        feature: Some(text(&m, "feature")).filter(|f| !f.is_empty()),
         console_id: text(&c, "id"),
         console_name: text(&c, "name"),
         games: strings(c.get("games")),
@@ -207,6 +223,25 @@ pub fn packs_dir() -> PathBuf {
         .join("packs")
 }
 
+/// The manifest of the pack in a folder: its file name and text.
+fn manifest_in(folder: &Path) -> Option<(&'static str, String)> {
+    MANIFESTS
+        .into_iter()
+        .find_map(|name| Some((name, std::fs::read_to_string(folder.join(name)).ok()?)))
+}
+
+/// The manifest's JSON. An extension.json without a feature is not taken for a console's.
+fn manifest_json(file: &str, text: &str) -> Result<Value, String> {
+    let mut m: Value =
+        serde_json::from_str(text).map_err(|e| format!("{file} does not parse: {e}"))?;
+    if file == "extension.json"
+        && let Some(m) = m.as_object_mut()
+    {
+        m.entry("feature").or_insert(Value::Null);
+    }
+    Ok(m)
+}
+
 /// The installed packs, read once and again after an install or uninstall.
 static INSTALLED: Mutex<Option<Vec<Arc<Pack>>>> = Mutex::new(None);
 
@@ -222,17 +257,16 @@ fn load() -> Vec<Arc<Pack>> {
         .iter()
         .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
     {
-        let file = e.path().join("console.json");
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Some((file, text)) = manifest_in(&e.path()) else {
             continue;
         };
-        let pack = match serde_json::from_str::<Value>(&text) {
+        let pack = match manifest_json(file, &text) {
             Ok(m) => parse(m, e.path()),
             Err(err) => {
                 let mut p = parse(json!({}), e.path());
                 p.id = e.file_name().to_string_lossy().into_owned();
                 p.name = p.id.clone();
-                p.problems = vec![format!("console.json does not parse: {err}")];
+                p.problems = vec![err];
                 p
             }
         };
@@ -260,6 +294,39 @@ fn reload(cx: &mut App) {
 
 pub fn packs(_: &App) -> Vec<Arc<Pack>> {
     installed()
+}
+
+// ── Extensions ──────────────────────────────────────────────────────────────
+
+/// The features extension packs can turn on.
+#[derive(Default)]
+struct Features(Vec<&'static str>);
+impl gpui_kit::Global for Features {}
+
+/// Says this build has a feature. It checks [`is_feature_on`] before it does anything.
+pub fn register_feature(cx: &mut App, id: &'static str) {
+    cx.default_global::<Features>().0.push(id);
+}
+
+/// Why an extension pack does nothing here: this Studio is without its feature.
+fn missing_feature(cx: &App, p: &Pack) -> Option<String> {
+    let id = p.feature.as_deref()?;
+    let known = cx
+        .try_global::<Features>()
+        .is_some_and(|f| f.0.contains(&id));
+    (!known).then(|| {
+        format!(
+            "This version of Studio does not have {}: update Studio to use it.",
+            p.name
+        )
+    })
+}
+
+/// Whether an enabled pack turns a feature on.
+pub fn is_feature_on(cx: &App, id: &str) -> bool {
+    enabled(cx)
+        .iter()
+        .any(|p| p.feature.as_deref() == Some(id) && missing_feature(cx, p).is_none())
 }
 
 /// The pack for a console ("ps2"), if one is installed.
@@ -316,7 +383,7 @@ fn replace_dir(folder: &Path, target: &Path) -> Result<(), String> {
     ) && to.starts_with(&from)
     {
         return Err(format!(
-            "{} holds the installed packs: it is not a console pack.",
+            "{} holds the installed packs: it is not a pack.",
             folder.display()
         ));
     }
@@ -348,16 +415,15 @@ fn replace_dir(folder: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Installs the pack in `folder` (its console.json checked first), in place of an installed one with its id.
+/// Installs the pack in `folder` (its manifest checked first), in place of an installed one with its id.
 pub fn install_from(folder: &Path, cx: &mut App) -> Result<String, String> {
-    let text = std::fs::read_to_string(folder.join("console.json")).map_err(|_| {
+    let (file, text) = manifest_in(folder).ok_or_else(|| {
         format!(
-            "{} has no console.json: it is not a console pack.",
+            "{} has no console.json or extension.json: it is not a pack.",
             folder.display()
         )
     })?;
-    let m: Value =
-        serde_json::from_str(&text).map_err(|e| format!("console.json does not parse: {e}"))?;
+    let m = manifest_json(file, &text)?;
     if let Some(problem) = problems(&m).into_iter().next() {
         return Err(problem);
     }
@@ -375,7 +441,7 @@ pub fn install_from(folder: &Path, cx: &mut App) -> Result<String, String> {
 
 pub fn uninstall(id: &str, cx: &mut App) -> Result<(), String> {
     let target = packs_dir().join(id);
-    if !target.join("console.json").is_file() {
+    if manifest_in(&target).is_none() {
         return Err(format!("{id} is not installed."));
     }
     std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
@@ -409,11 +475,18 @@ fn set_enabled(cx: &mut App, id: &str, enabled: bool) {
 }
 
 /// The packs that count: enabled, and without problems.
-pub fn active(cx: &App) -> Vec<Arc<Pack>> {
+fn enabled(cx: &App) -> Vec<Arc<Pack>> {
     packs(cx)
         .into_iter()
         .filter(|p| p.problems.is_empty() && is_enabled(cx, &p.id))
         .collect()
+}
+
+/// The consoles' packs that count.
+pub fn active(cx: &App) -> Vec<Arc<Pack>> {
+    let mut list = enabled(cx);
+    list.retain(|p| p.feature.is_none());
+    list
 }
 
 /// Whether a file name fits a pattern with * and ?, in any case.
@@ -434,7 +507,7 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
 /// The editor a pack's `contributes.fileEditors` give a file or folder, when Studio has it.
 fn pack_editor(cx: &App, path: &Path, folder: bool) -> Option<EditorInput> {
     let name = path.file_name()?.to_string_lossy();
-    active(cx).iter().find_map(|p| {
+    enabled(cx).iter().find_map(|p| {
         p.manifest["contributes"]["fileEditors"]
             .as_array()?
             .iter()
@@ -600,8 +673,14 @@ fn status(cx: &App, p: &Pack) -> (String, bool) {
     if let Some(problem) = p.problems.first() {
         return (problem.clone(), false);
     }
+    if let Some(problem) = missing_feature(cx, p) {
+        return (problem, false);
+    }
     if !is_enabled(cx, &p.id) {
         return ("Disabled".into(), false);
+    }
+    if p.feature.is_some() {
+        return ("Enabled".into(), true);
     }
     let ready: Vec<&str> = p
         .emulators
@@ -649,17 +728,26 @@ fn choose_emulator(e: Emulator, cx: &mut App) {
 }
 
 fn open_details(id: &str, window: &mut Window, cx: &mut App) {
-    let name = packs(cx)
-        .iter()
-        .find(|p| p.id == id)
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| id.to_owned());
+    let pack = packs(cx).into_iter().find(|p| p.id == id);
+    let name = pack.as_ref().map_or(id, |p| &p.name).to_owned();
+    let extension = pack.is_some_and(|p| p.feature.is_some());
     let input = EditorInput {
         type_id: DETAILS,
         resource: format!("pack:{id}").into(),
         title: name.into(),
-        icon: icons::GAME,
-        description: Some("Console pack".into()),
+        icon: if extension {
+            icons::EXTENSIONS
+        } else {
+            icons::GAME
+        },
+        description: Some(
+            if extension {
+                "Extension pack"
+            } else {
+                "Console pack"
+            }
+            .into(),
+        ),
     };
     crate::workbench::editors::open_editor(input, true, window, cx);
 }
@@ -709,14 +797,29 @@ fn render_list(_: &mut Window, cx: &mut App) -> AnyElement {
                     .py(px(6.))
                     .line_height(relative(1.5))
                     .text_color(theme::description_foreground())
-                    .child("No console packs found: the repository's packs/ folder is missing. A pack is a folder with a console.json; install one with Install from Folder (the + above)."),
+                    .child("No packs found: the repository's packs/ folder is missing. A pack is a folder with a console.json or an extension.json; install one with Install from Folder (the + above)."),
             )
             .into_any_element();
     }
-    for p in packs(cx) {
+    let (extensions, consoles): (Vec<_>, Vec<_>) =
+        packs(cx).into_iter().partition(|p| p.feature.is_some());
+    let first_extension = extensions.first().map(|p| p.id.clone());
+    for p in consoles.into_iter().chain(extensions) {
+        if first_extension.as_ref() == Some(&p.id) {
+            list = list.child(
+                div()
+                    .px(px(12.))
+                    .pt(px(10.))
+                    .pb(px(2.))
+                    .text_size(px(11.))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(theme::description_foreground())
+                    .child("EXTENSIONS"),
+            );
+        }
         let enabled = is_enabled(cx, &p.id);
         let (line, ready) = status(cx, &p);
-        let broken = !p.problems.is_empty();
+        let broken = !p.problems.is_empty() || missing_feature(cx, &p).is_some();
         let (id, menu_pack) = (p.id.clone(), p.clone());
         list = list.child(
             div()
@@ -730,7 +833,13 @@ fn render_list(_: &mut Window, cx: &mut App) -> AnyElement {
                 .hover(|s| s.bg(theme::toolbar_hover()))
                 .when(!enabled || broken, |d| d.opacity(0.55))
                 .child(div().pt(px(2.)).child(icon(
-                    if broken { icons::WARNING } else { icons::GAME },
+                    if broken {
+                        icons::WARNING
+                    } else if p.feature.is_some() {
+                        icons::EXTENSIONS
+                    } else {
+                        icons::GAME
+                    },
                     px(18.),
                 )))
                 .child(
@@ -845,7 +954,17 @@ impl Render for PackDetails {
                 .flex()
                 .items_center()
                 .gap(px(16.))
-                .child(icon(icons::GAME, px(48.)).flex_none())
+                .child(
+                    icon(
+                        if p.feature.is_some() {
+                            icons::EXTENSIONS
+                        } else {
+                            icons::GAME
+                        },
+                        px(48.),
+                    )
+                    .flex_none(),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -908,7 +1027,7 @@ impl Render for PackDetails {
                         ),
                 ),
         );
-        for problem in &p.problems {
+        for problem in p.problems.iter().chain(&missing_feature(cx, &p)) {
             body = body.child(
                 div()
                     .mt(px(10.))
@@ -916,15 +1035,17 @@ impl Render for PackDetails {
                     .child(problem.clone()),
             );
         }
-        body = body
-            .child(heading("Console"))
-            .child(div().child(format!("{} ({})", p.console_name, p.console_id)))
-            .when(!p.games.is_empty(), |d| {
-                d.child(muted(format!("Games: {}", p.games.join(", "))))
-            });
-        body = body.child(heading("Emulators"));
-        if p.emulators.is_empty() {
-            body = body.child(muted("None declared.".into()));
+        if p.feature.is_none() {
+            body = body
+                .child(heading("Console"))
+                .child(div().child(format!("{} ({})", p.console_name, p.console_id)))
+                .when(!p.games.is_empty(), |d| {
+                    d.child(muted(format!("Games: {}", p.games.join(", "))))
+                })
+                .child(heading("Emulators"));
+            if p.emulators.is_empty() {
+                body = body.child(muted("None declared.".into()));
+            }
         }
         for e in &p.emulators {
             let state = emulator_state(cx, e);
@@ -1130,12 +1251,13 @@ fn settings_from(
 }
 
 /// A pack's Settings sections: its own (`contributes.configuration`: its title, else the pack's name) under
-/// Emulators, and each of its `sections` ({id, title, order, properties}) under that one, as `pack.<id>.<section>`.
+/// `under` (Emulators, for a console), and each of its `sections` ({id, title, order, properties}) under that one, as `pack.<id>.<section>`.
 fn pack_sections(
     pack_id: &str,
     pack_name: &str,
     manifest: &Value,
     order: i32,
+    under: Option<&'static str>,
     registered: &dyn Fn(&str) -> bool,
 ) -> Vec<Section> {
     let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -1156,7 +1278,7 @@ fn pack_sections(
         title: leak(title),
         order,
         settings: own,
-        parent: Some(EMULATORS_SECTION),
+        parent: under,
     }];
     for (i, sub) in config["sections"]
         .as_array()
@@ -1191,7 +1313,7 @@ fn pack_sections(
     out
 }
 
-/// Every pack's settings, under Emulators in Settings.
+/// Every pack's settings: a console's under Emulators in Settings, an extension's in a section of its own.
 fn register_pack_settings(cx: &mut App, list: &[Arc<Pack>]) {
     for (order, p) in list.iter().enumerate() {
         // Settings Studio registers itself stay as they are.
@@ -1205,7 +1327,9 @@ fn register_pack_settings(cx: &mut App, list: &[Arc<Pack>]) {
             })
             .unwrap_or_default();
         let registered = |key: &str| known.contains(&key);
-        for section in pack_sections(&p.id, &p.name, &p.manifest, 30 + order as i32, &registered) {
+        let under = p.feature.is_none().then_some(EMULATORS_SECTION);
+        let order = 30 + order as i32;
+        for section in pack_sections(&p.id, &p.name, &p.manifest, order, under, &registered) {
             configuration::register(cx, section);
         }
     }
@@ -1216,7 +1340,7 @@ pub fn activate(cx: &mut App) {
     crate::platform::menus::register(
         cx,
         crate::platform::menus::MenuEntry::new("view", "5_more", 1., "packs.show")
-            .title("Console Packs")
+            .title("Packs")
             .in_submenu(crate::contrib::console::EMULATOR_MENU),
     );
 
@@ -1241,7 +1365,7 @@ pub fn activate(cx: &mut App) {
             order: 0,
             parent: Some(EMULATORS_SECTION),
             settings: vec![
-                Setting::new(DISABLED, Kind::Json, json!([]), "Console packs turned off, by id: their consoles, emulators and launch configurations are left out.").order(10),
+                Setting::new(DISABLED, Kind::Json, json!([]), "Packs turned off, by id: their consoles, emulators and launch configurations, or the feature they add, are left out.").order(10),
                 Setting::new(EMULATOR_PATHS, Kind::Json, json!({}), "Where each emulator is, by its id in its console pack, for emulators without a setting of their own: {\"ndsemulator\": \"F:\\\\nds\\\\nds.exe\"}.").order(11),
             ],
         },
@@ -1258,7 +1382,7 @@ pub fn activate(cx: &mut App) {
     );
     contributions::register_view(
         cx,
-        View::new("packs.list", "consoles", "Console Packs", render_list)
+        View::new("packs.list", "consoles", "Packs", render_list)
             .action(
                 "packs.installFromFolder",
                 icons::ADD,
@@ -1275,68 +1399,57 @@ pub fn activate(cx: &mut App) {
     });
     commands::register(
         cx,
-        Command::new("packs.refresh", "Refresh Console Packs", |_, cx| reload(cx))
-            .category("Consoles"),
+        Command::new("packs.refresh", "Refresh Packs", |_, cx| reload(cx)).category("Consoles"),
     );
     commands::register(
         cx,
-        Command::new("packs.show", "Show Console Packs", |window, cx| {
+        Command::new("packs.show", "Show Packs", |window, cx| {
             commands::execute("workbench.view.consoles", window, cx)
         })
         .category("Consoles"),
     );
     commands::register(
         cx,
-        Command::with_arg(
-            "packs.uninstall",
-            "Uninstall Console Pack…",
-            |arg, window, cx| {
-                if let Some(id) = arg {
-                    match uninstall(&id, cx) {
-                        Ok(()) => {
-                            crate::platform::output::log(cx, format!("Uninstalled the {id} pack."))
-                        }
-                        Err(e) => crate::platform::output::log(
-                            cx,
-                            format!("[error] Uninstalling {id}: {e}"),
-                        ),
+        Command::with_arg("packs.uninstall", "Uninstall Pack…", |arg, window, cx| {
+            if let Some(id) = arg {
+                match uninstall(&id, cx) {
+                    Ok(()) => {
+                        crate::platform::output::log(cx, format!("Uninstalled the {id} pack."))
                     }
-                    return;
+                    Err(e) => {
+                        crate::platform::output::log(cx, format!("[error] Uninstalling {id}: {e}"))
+                    }
                 }
-                // Only packs installed into Studio's folder can go; the repository's stay.
-                let user = packs_dir();
-                let items: Vec<crate::workbench::quick_input::QuickPickItem> = installed()
-                    .iter()
-                    .filter(|p| p.dir.starts_with(&user))
-                    .map(|p| crate::workbench::quick_input::QuickPickItem {
-                        label: format!("{}  {}", p.name, p.version).into(),
-                        keys: None,
-                        keywords: vec![p.id.clone().into()],
-                        run: commands::RunCommand::with_arg("packs.uninstall", p.id.clone()),
-                    })
-                    .collect();
-                if items.is_empty() {
-                    crate::platform::output::log(
-                        cx,
-                        "No installed console pack to uninstall: the repository's packs stay.",
-                    );
-                    return;
-                }
-                crate::workbench::quick_input::show(
-                    "Uninstall which console pack?",
-                    items,
-                    window,
+                return;
+            }
+            // Only packs installed into Studio's folder can go; the repository's stay.
+            let user = packs_dir();
+            let items: Vec<crate::workbench::quick_input::QuickPickItem> = installed()
+                .iter()
+                .filter(|p| p.dir.starts_with(&user))
+                .map(|p| crate::workbench::quick_input::QuickPickItem {
+                    label: format!("{}  {}", p.name, p.version).into(),
+                    keys: None,
+                    keywords: vec![p.id.clone().into()],
+                    run: commands::RunCommand::with_arg("packs.uninstall", p.id.clone()),
+                })
+                .collect();
+            if items.is_empty() {
+                crate::platform::output::log(
                     cx,
+                    "No installed pack to uninstall: the repository's packs stay.",
                 );
-            },
-        )
+                return;
+            }
+            crate::workbench::quick_input::show("Uninstall which pack?", items, window, cx);
+        })
         .category("Consoles"),
     );
     commands::register(
         cx,
         Command::new(
             "packs.installFromFolder",
-            "Install Console Pack from Folder…",
+            "Install Pack from Folder…",
             |_, cx| {
                 let picked = crate::platform::dialogs::prompt_for_paths(
                     cx,
@@ -1410,7 +1523,14 @@ mod tests {
     fn the_ps2_pack_brings_its_settings_and_its_online_section() {
         let manifest: Value =
             serde_json::from_str(include_str!("../../../packs/ps2/console.json")).unwrap();
-        let sections = pack_sections("ps2", "PlayStation 2", &manifest, 30, &|_| false);
+        let sections = pack_sections(
+            "ps2",
+            "PlayStation 2",
+            &manifest,
+            30,
+            Some(EMULATORS_SECTION),
+            &|_| false,
+        );
         let shape: Vec<(&str, &str, Option<&str>)> =
             sections.iter().map(|s| (s.id, s.title, s.parent)).collect();
         assert_eq!(
@@ -1456,9 +1576,14 @@ mod tests {
             Some(27)
         );
         // Keys already registered are left to their owner.
-        let without = pack_sections("ps2", "PlayStation 2", &manifest, 30, &|k| {
-            k == "ps2Emulator.path"
-        });
+        let without = pack_sections(
+            "ps2",
+            "PlayStation 2",
+            &manifest,
+            30,
+            Some(EMULATORS_SECTION),
+            &|k| k == "ps2Emulator.path",
+        );
         assert_eq!(without[0].settings.len(), 11);
     }
 
@@ -1476,6 +1601,25 @@ mod tests {
         );
         assert!(read_file(&ps2, "console.json").is_some());
         assert!(read_file(&ps2, "../ps2/console.json").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn an_extension_pack_turns_its_feature_on(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            let pack = installed()
+                .into_iter()
+                .find(|p| p.id == "map-editor")
+                .expect("the Map Editor pack");
+            // No console's list has it.
+            assert!(active(cx).iter().all(|p| p.id != "map-editor"));
+            assert!(!is_feature_on(cx, "map-editor"));
+            assert!(missing_feature(cx, &pack).is_some());
+            register_feature(cx, "map-editor");
+            assert!(is_feature_on(cx, "map-editor"));
+            assert!(missing_feature(cx, &pack).is_none());
+            let sections = pack_sections(&pack.id, &pack.name, &pack.manifest, 0, None, &|_| false);
+            assert_eq!((sections.len(), sections[0].parent), (1, None));
+        });
     }
 
     #[gpui_kit::test]
@@ -1512,5 +1656,14 @@ mod tests {
         let p = problems(&json!({"id": "Bad Id", "name": "", "version": "1", "console": {}}));
         assert_eq!(p.len(), 5);
         assert!(problems(&json!({"id": "x", "name": "X", "version": "1.2.3", "console": {"id": "x", "name": "X"}})).is_empty());
+        let extension =
+            |feature| json!({"id": "x", "name": "X", "version": "1.2.3", "feature": feature});
+        assert!(problems(&extension(json!("map-editor"))).is_empty());
+        assert_eq!(problems(&extension(json!("Map Editor"))).len(), 1);
+        let nothing = manifest_json(
+            "extension.json",
+            r#"{"id":"x","name":"X","version":"1.2.3"}"#,
+        );
+        assert_eq!(problems(&nothing.unwrap()).len(), 1);
     }
 }

@@ -13,6 +13,7 @@ name = "CodeDesignerStudioNative"
 path = "src/main.rs"
 
 [dependencies]
+map-editor = { path = "crates/map-editor" }
 gpui-kit = { version = "=0.13.0", features = [
     "tree-sitter",
     "tree-sitter-bash",
@@ -55,6 +56,7 @@ protox = "=0.10.0"
 tonic-prost-build = "=0.14.5"
 
 [dev-dependencies]
+map-editor = { path = "crates/map-editor", features = ["fixture"] }
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 
 [profile.release]

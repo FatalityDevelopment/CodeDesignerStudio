@@ -338,6 +338,14 @@ pub fn update(cx: &mut App, key: &str, value: Value) {
     cx.refresh_windows();
 }
 
+/// Sets a value for a test, without writing the user's settings.json.
+#[cfg(test)]
+pub fn set_unsaved(cx: &mut App, key: &str, value: Value) {
+    cx.default_global::<Configuration>()
+        .user
+        .insert(key.to_owned(), value);
+}
+
 /// Called after a setting changes (a feature applying it: the editor font size, word wrap).
 type Listener = std::rc::Rc<dyn Fn(&str, &mut App)>;
 

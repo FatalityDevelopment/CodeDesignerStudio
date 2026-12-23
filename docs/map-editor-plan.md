@@ -33,7 +33,7 @@ GPU drawing on Windows. The renderer is behind one function (`render::draw`), so
 
 ## Steps
 
-1. **Foundation**: extension packs; MCP servers beside `studio`; the crate with ZDB, ZED, GEO, CLUTTER, MPS, models,
+1. **Foundation** (done): extension packs; MCP servers beside `studio`; the crate with ZDB, ZED, GEO, CLUTTER, MPS, models,
    textures, packages, edits, undo and redo, saving; the Map Editor page with its 3D view, outliner and inspector;
    the `assets_*` tools for maps.
 2. **The rest of the map**: collision, map tables, action regions, mission scripts, zone paths, the minimap, texture
