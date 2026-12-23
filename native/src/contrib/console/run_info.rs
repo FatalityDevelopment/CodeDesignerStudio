@@ -1,5 +1,5 @@
 //! What the Emulator view says about the target under its controls (`web/src/contrib/console/console.tsx`,
-//! `TargetView`): the loaded game with its cover, serial, region and hash; then, folded until they are wanted, the
+//! `TargetView`): the loaded game with its cover, serial, region and hash; then, in parts that fold, the
 //! memory regions as buttons (code opens in Disassembly, as Code Designer's regions did, data in Memory), the CPUs
 //! with where each is paused, and the devices: screens, controller ports and storage.
 
@@ -93,7 +93,7 @@ pub(super) fn chevron(open: bool) -> impl IntoElement {
     })
 }
 
-/// A part of the Emulator view under a header that folds it: closed to begin with, then as it was left. `count` is
+/// A part of the Emulator view under a header that folds it: open to begin with, then as it was left. `count` is
 /// how many things are in it.
 pub(super) fn fold(
     key: &'static str,
@@ -101,7 +101,7 @@ pub(super) fn fold(
     count: usize,
     content: impl FnOnce() -> AnyElement,
 ) -> AnyElement {
-    let open = storage::get_bool(key, false);
+    let open = storage::get_bool(key, true);
     div()
         .flex()
         .flex_col()
@@ -305,7 +305,7 @@ pub(super) fn game_card(c: &Console, d: &pb::TargetDescription, cover: Cover) ->
                 .flex()
                 .gap(px(10.))
                 .items_start()
-                .child(cover_box_sized(cover, &title, 44.))
+                .child(cover_box_sized(cover, &title, 72.))
                 .child(
                     div()
                         .flex_1()
