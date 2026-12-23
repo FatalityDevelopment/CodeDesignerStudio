@@ -26,6 +26,9 @@ pub struct EditorGroup<E = OpenEditor> {
     pub active: Option<usize>,
     /// Its share of the editor area's width (the sash between groups moves it); new groups get 1.
     pub size: f32,
+    /// Where its tabs are scrolled to, and the active tab and how many there were when it was last brought into view.
+    pub tabs: gpui_kit::ScrollHandle,
+    pub revealed: std::cell::Cell<Option<(usize, usize)>>,
 }
 
 impl<E> Default for EditorGroup<E> {
@@ -34,6 +37,8 @@ impl<E> Default for EditorGroup<E> {
             editors: Vec::new(),
             active: None,
             size: 1.,
+            tabs: Default::default(),
+            revealed: Default::default(),
         }
     }
 }
@@ -173,6 +178,7 @@ pub fn split_editor(window: &mut Window, cx: &mut App) {
                 editors: vec![copy],
                 active: Some(0),
                 size: half,
+                ..Default::default()
             },
         );
         wb.active_group = at;
@@ -741,6 +747,7 @@ mod tests {
                 editors: t.to_vec(),
                 active: Some(0),
                 size: 1.,
+                ..Default::default()
             })
             .collect()
     }

@@ -471,11 +471,19 @@ fn editor_group(wb: &Workbench, g: usize, cx: &mut Context<Workbench>) -> impl I
             .count()
             > 1
     };
+    // A tab that came forward is scrolled into view; the wheel may then scroll it away.
+    let front = group.active.map(|ix| (ix, group.editors.len()));
+    if group.revealed.replace(front) != front
+        && let Some((ix, _)) = front
+    {
+        group.tabs.scroll_to_item(ix);
+    }
     let tabs = div()
         .id(("tabs", g))
         .flex_1()
         .flex()
         .overflow_x_scroll()
+        .track_scroll(&group.tabs)
         // Dropped on the tab bar past the last tab, at the end of this group.
         .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::editor_group_drop_bg()))
         .on_drop(move |tab: &DraggedTab, window, cx| {
