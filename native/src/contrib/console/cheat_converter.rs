@@ -9,12 +9,11 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window,
     component::Sizable,
-    component::button::Button,
     component::input::{Input, InputEvent, InputState, Textarea, TextareaState},
     component::menu::{DropdownMenu, PopupMenuItem},
     div,
     prelude::FluentBuilder,
-    px, relative, rgb,
+    px, rgb,
 };
 use serde_json::{Value, json};
 
@@ -31,7 +30,10 @@ use crate::{
         commands,
     },
     theme,
-    workbench::parts,
+    workbench::{
+        page::{self, muted, tool},
+        parts,
+    },
 };
 
 pub const CONVERTER: &str = "cheats.converter";
@@ -338,7 +340,7 @@ impl CheatConverter {
                         .items_center()
                         .gap(px(6.))
                         .cursor_pointer()
-                        .child(tick(on))
+                        .child(page::check(on, false))
                         .child(o.label)
                         .on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| {
@@ -361,10 +363,7 @@ impl CheatConverter {
                         .gap(px(6.))
                         .child(o.label)
                         .child(
-                            Button::new(SharedString::from(format!("cc-opt-{id}")))
-                                .label(label)
-                                .dropdown_caret(true)
-                                .xsmall()
+                            page::picker(SharedString::from(format!("cc-opt-{id}")), label)
                                 .dropdown_menu(move |mut menu, _, _| {
                                     for (v, l) in choices {
                                         let weak = weak.clone();
@@ -423,23 +422,11 @@ impl CheatConverter {
     }
 }
 
+const ABOUT: &str = "Turns the codes of one cheat device into another's: Action Replay, CodeBreaker, GameShark, raw.";
+
 /// A hover hint.
 fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
-}
-
-fn tick(checked: bool) -> gpui_kit::Div {
-    div()
-        .size(px(15.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(3.))
-        .bg(theme::input_bg())
-        .border_1()
-        .border_color(theme::input_border())
-        .when(checked, |d| d.child(icon(icons::CHECK, px(13.))))
 }
 
 fn bar() -> gpui_kit::Div {
@@ -455,14 +442,6 @@ fn text_box(state: &Entity<TextareaState>, readonly: bool) -> gpui_kit::Div {
         .border_color(theme::input_border())
         .bg(theme::input_bg())
         .child(Textarea::new(state).appearance(false).readonly(readonly))
-}
-
-fn muted(text: impl Into<SharedString>) -> gpui_kit::Div {
-    div()
-        .mt(px(10.))
-        .text_color(theme::description_foreground())
-        .line_height(relative(1.5))
-        .child(text.into())
 }
 
 impl Focusable for CheatConverter {
@@ -484,10 +463,10 @@ impl Render for CheatConverter {
                 div()
                     .max_w(px(760.))
                     .mx_auto()
-                    .px(px(32.))
-                    .pt(px(32.))
-                    .child(div().text_size(px(26.)).child("Convert Cheat Codes"))
-                    .child(muted("No console pack with cheat formats is enabled (the PS2 pack brings Action Replay, CodeBreaker and GameShark's). Enable one in the Consoles view.")),
+                    .px(px(18.))
+                    .pt(px(18.))
+                    .child(page::header("Code Converter", ABOUT))
+.child(muted("No console pack with cheat formats is enabled (the PS2 pack brings Action Replay, CodeBreaker and GameShark's). Enable one in the Consoles view.").mt(px(10.))),
             );
         }
         let list = self.formats(cx);
@@ -500,11 +479,8 @@ impl Render for CheatConverter {
         let console_menu = {
             let ids = ids.clone();
             let current = current.clone();
-            Button::new("cc-console")
-                .label(console_name(&current))
-                .dropdown_caret(true)
-                .xsmall()
-                .dropdown_menu(move |mut menu, _, _| {
+            page::picker("cc-console", console_name(&current)).dropdown_menu(
+                move |mut menu, _, _| {
                     for id in &ids {
                         let weak = weak.clone();
                         let chosen = id.clone();
@@ -520,19 +496,15 @@ impl Render for CheatConverter {
                         );
                     }
                     menu
-                })
+                },
+            )
         };
         let title = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .mb(px(4.))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(26.))
-                    .child("Convert Cheat Codes"),
-            )
+            .child(page::header("Code Converter", ABOUT).flex_1())
             .child(console_menu);
 
         // ── Options ──
@@ -553,32 +525,28 @@ impl Render for CheatConverter {
             let list = list.clone();
             let chosen = self.from.clone();
             let detected = self.detected;
-            Button::new("cc-from")
-                .label(from_label)
-                .dropdown_caret(true)
-                .xsmall()
-                .dropdown_menu(move |mut menu, _, _| {
-                    let auto: SharedString = match (chosen.is_empty(), detected) {
-                        (true, Some(d)) => format!("Auto-detect: {}", d.name).into(),
-                        _ => "Auto-detect".into(),
-                    };
-                    let entries = std::iter::once((String::new(), auto))
-                        .chain(list.iter().map(|f| (f.id.to_owned(), f.name.into())));
-                    for (id, name) in entries {
-                        let weak = weak.clone();
-                        let checked = id == chosen;
-                        menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(
-                            move |_, window, cx| {
-                                let id = id.clone();
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.from = id;
-                                    this.convert(window, cx);
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                })
+            page::picker("cc-from", from_label).dropdown_menu(move |mut menu, _, _| {
+                let auto: SharedString = match (chosen.is_empty(), detected) {
+                    (true, Some(d)) => format!("Auto-detect: {}", d.name).into(),
+                    _ => "Auto-detect".into(),
+                };
+                let entries = std::iter::once((String::new(), auto))
+                    .chain(list.iter().map(|f| (f.id.to_owned(), f.name.into())));
+                for (id, name) in entries {
+                    let weak = weak.clone();
+                    let checked = id == chosen;
+                    menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(
+                        move |_, window, cx| {
+                            let id = id.clone();
+                            let _ = weak.update(cx, |this, cx| {
+                                this.from = id;
+                                this.convert(window, cx);
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
         };
         let from_pane = div()
             .flex_1()
@@ -604,11 +572,8 @@ impl Render for CheatConverter {
         let to_menu = {
             let list = list.clone();
             let chosen = to.map(|t| t.id).unwrap_or_default();
-            Button::new("cc-to")
-                .label(to.map(|t| t.name).unwrap_or(""))
-                .dropdown_caret(true)
-                .xsmall()
-                .dropdown_menu(move |mut menu, _, _| {
+            page::picker("cc-to", to.map(|t| t.name).unwrap_or("")).dropdown_menu(
+                move |mut menu, _, _| {
                     for f in &list {
                         let weak = weak.clone();
                         let id = f.id;
@@ -623,26 +588,10 @@ impl Render for CheatConverter {
                             ));
                     }
                     menu
-                })
+                },
+            )
         };
         let has_output = !output.is_empty();
-        let button = |id: &'static str, glyph, label: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .px(px(8.))
-                .py(px(3.))
-                .rounded(px(2.))
-                .bg(theme::input_bg())
-                .when(has_output, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(theme::dropdown_border()))
-                })
-                .when(!has_output, |d| d.opacity(0.4))
-                .child(icon(glyph, px(14.)))
-                .child(label)
-        };
         let copy_text = output.clone();
         let open_text = output.clone();
         let to_pane = div()
@@ -657,10 +606,12 @@ impl Render for CheatConverter {
                     .child(to_menu)
                     .child(div().flex_1())
                     .child(
-                        button(
+                        tool(
                             "cc-copy",
                             icons::COPY,
-                            if self.copied { "Copied" } else { "Copy" },
+                            Some((if self.copied { "Copied" } else { "Copy" }).into()),
+                            has_output,
+                            false,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !copy_text.is_empty() {
@@ -671,18 +622,24 @@ impl Render for CheatConverter {
                         })),
                     )
                     .child(
-                        button("cc-open", icons::GO_TO_FILE, "Open in Editor")
-                            .tooltip(tip("Open the result in a new editor tab"))
-                            .on_click(move |_, window, cx| {
-                                if !open_text.is_empty() {
-                                    commands::execute_with(
-                                        "workbench.action.files.newUntitledFile",
-                                        Some(open_text.clone().into()),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }),
+                        tool(
+                            "cc-open",
+                            icons::GO_TO_FILE,
+                            Some("Open in Editor".into()),
+                            has_output,
+                            false,
+                        )
+                        .tooltip(tip("Open the result in a new editor tab"))
+                        .on_click(move |_, window, cx| {
+                            if !open_text.is_empty() {
+                                commands::execute_with(
+                                    "workbench.action.files.newUntitledFile",
+                                    Some(open_text.clone().into()),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
                     ),
             )
             .child(text_box(&self.output, true));
@@ -702,8 +659,8 @@ impl Render for CheatConverter {
         let mut inner = div()
             .max_w(px(980.))
             .mx_auto()
-            .px(px(32.))
-            .pt(px(32.))
+            .px(px(18.))
+            .pt(px(18.))
             .pb(px(48.))
             .child(title)
             .children(option_row)
@@ -735,15 +692,14 @@ impl Render for CheatConverter {
             );
         }
         if !text_empty && from.is_none() {
-            inner = inner.child(muted(
-                "The format was not recognised: choose it under From.",
-            ));
+            inner = inner
+                .child(muted("The format was not recognised: choose it under From.").mt(px(10.)));
         }
         if let Some(f) = from.filter(|f| !f.description.is_empty()) {
-            inner = inner.child(muted(format!("{}: {}", f.name, f.description)));
+            inner = inner.child(muted(format!("{}: {}", f.name, f.description)).mt(px(10.)));
         }
         if let Some(t) = to.filter(|t| !t.description.is_empty() && Some(*t) != from) {
-            inner = inner.child(muted(format!("{}: {}", t.name, t.description)));
+            inner = inner.child(muted(format!("{}: {}", t.name, t.description)).mt(px(10.)));
         }
         page.child(inner)
     }

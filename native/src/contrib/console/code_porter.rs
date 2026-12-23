@@ -17,8 +17,6 @@ use gpui_kit::{
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window,
     component::{
-        Sizable,
-        button::Button,
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
         tooltip::Tooltip,
@@ -35,11 +33,15 @@ use super::{
 };
 use crate::{
     base::{
-        icons::{self, Glyph, icon},
+        icons::{self, icon},
         storage,
     },
     platform::{contributions::EditorInput, dialogs, output},
-    theme, workbench,
+    theme,
+    workbench::{
+        self,
+        page::{self, muted, tool},
+    },
 };
 
 pub const CODE_PORTER: &str = "console.codePorter";
@@ -347,48 +349,48 @@ impl CodePorter {
             .collect();
         let weak = cx.entity().downgrade();
         let current = value.clone();
-        let picker = Button::new(if to { "porter-to" } else { "porter-from" })
-            .label(side_label(value))
-            .dropdown_caret(true)
-            .small()
-            .dropdown_menu(move |mut menu, _, _| {
-                let set = |side: Side| {
-                    let weak = weak.clone();
-                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                        let _ = weak.update(cx, |this, cx| {
-                            *this.side_mut(to) = side.clone();
-                            cx.notify();
-                        });
-                    }
-                };
-                menu = menu.item(
-                    PopupMenuItem::new("Choose…")
-                        .checked(current == Side::None)
-                        .on_click(set(Side::None)),
-                );
-                if connected {
-                    menu = menu.item(
-                        PopupMenuItem::new("Memory now (the running game)")
-                            .checked(current == Side::Now)
-                            .on_click(set(Side::Now)),
-                    );
-                }
-                for s in &snaps {
-                    let side = Side::Snapshot(Box::new(s.clone()));
-                    menu = menu.item(
-                        PopupMenuItem::new(side_label(&side))
-                            .checked(current == side)
-                            .on_click(set(side.clone())),
-                    );
-                }
-                if let Side::File(_) = &current {
-                    menu = menu.item(PopupMenuItem::new(side_label(&current)).checked(true));
-                }
+        let picker = page::picker(
+            if to { "porter-to" } else { "porter-from" },
+            side_label(value),
+        )
+        .dropdown_menu(move |mut menu, _, _| {
+            let set = |side: Side| {
                 let weak = weak.clone();
-                menu.item(PopupMenuItem::new("Dump file…").on_click(move |_, _, cx| {
-                    let _ = weak.update(cx, |this, cx| this.browse(to, cx));
-                }))
-            });
+                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                    let _ = weak.update(cx, |this, cx| {
+                        *this.side_mut(to) = side.clone();
+                        cx.notify();
+                    });
+                }
+            };
+            menu = menu.item(
+                PopupMenuItem::new("Choose…")
+                    .checked(current == Side::None)
+                    .on_click(set(Side::None)),
+            );
+            if connected {
+                menu = menu.item(
+                    PopupMenuItem::new("Memory now (the running game)")
+                        .checked(current == Side::Now)
+                        .on_click(set(Side::Now)),
+                );
+            }
+            for s in &snaps {
+                let side = Side::Snapshot(Box::new(s.clone()));
+                menu = menu.item(
+                    PopupMenuItem::new(side_label(&side))
+                        .checked(current == side)
+                        .on_click(set(side.clone())),
+                );
+            }
+            if let Side::File(_) = &current {
+                menu = menu.item(PopupMenuItem::new(side_label(&current)).checked(true));
+            }
+            let weak = weak.clone();
+            menu.item(PopupMenuItem::new("Dump file…").on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.browse(to, cx));
+            }))
+        });
         let note = match value {
             Side::None => "EE RAM of this version, at the same moment as the other.".to_owned(),
             other => side_label(other),
@@ -491,28 +493,6 @@ async fn read_side(
     }
 }
 
-fn tool(
-    id: &'static str,
-    glyph: Glyph,
-    label: &'static str,
-    enabled: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(px(3.))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::toolbar_hover()))
-        })
-        .when(!enabled, |d| d.opacity(0.5))
-        .child(icon(glyph, px(14.)))
-        .child(label)
-}
-
 impl Focusable for CodePorter {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -554,32 +534,39 @@ impl Render for CodePorter {
                             .child("Codes"),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_color(theme::description_foreground())
-                            .child(format!(
-                                "{}, {}",
-                                plural(blocks.len(), "block"),
-                                plural(line_count, "line")
-                            )),
-                    )
+                    .child(muted(format!(
+                        "{}, {}",
+                        plural(blocks.len(), "block"),
+                        plural(line_count, "line")
+                    )))
                     .when(connected, |d| {
                         d.child(
-                            tool("porter-from-list", icons::SPARKLE, "From Cheat List", true)
-                                .tooltip(|w, cx| {
-                                    Tooltip::new("The running game's cheat lists").build(w, cx)
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.take_cheat_list(window, cx)
-                                })),
+                            tool(
+                                "porter-from-list",
+                                icons::SPARKLE,
+                                Some("From Cheat List".into()),
+                                true,
+                                false,
+                            )
+                            .tooltip(|w, cx| {
+                                Tooltip::new("The running game's cheat lists").build(w, cx)
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.take_cheat_list(window, cx)),
+                            ),
                         )
                     })
                     .child(
-                        tool("porter-clear", icons::CLEAR_ALL, "Clear", has_codes).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.codes.update(cx, |s, cx| s.set_value("", window, cx))
-                            }),
-                        ),
+                        tool(
+                            "porter-clear",
+                            icons::CLEAR_ALL,
+                            Some("Clear".into()),
+                            has_codes,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.codes.update(cx, |s, cx| s.set_value("", window, cx))
+                        })),
                     ),
             )
             .child(
@@ -606,9 +593,7 @@ impl Render for CodePorter {
                                 }
                             })),
                     )
-                    .when_some(self.busy.clone(), |d, b| {
-                        d.child(div().text_color(theme::description_foreground()).child(b))
-                    }),
+                    .when_some(self.busy.clone(), |d, b| d.child(muted(b))),
             );
 
         let results: AnyElement = match &self.result {
@@ -631,18 +616,18 @@ impl Render for CodePorter {
                     .child(format!("{found} of {} lines ported", lines.len()))
                     .child(div().flex_1())
                     .child(
-                        tool("porter-log", icons::OUTPUT, if self.show_log { "Results" } else { "Log" }, true)
+                        tool("porter-log", icons::OUTPUT, Some((if self.show_log { "Results" } else { "Log" }).into()), true, false)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_log = !this.show_log;
                                 cx.notify();
                             })),
                     )
-                    .child(tool("porter-copy", icons::COPY, "Copy", true).on_click(move |_, _, cx| {
+                    .child(tool("porter-copy", icons::COPY, Some("Copy".into()), true, false).on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(output_text.clone()));
                         output::log(cx, "Copied the ported codes.");
                     }))
                     .child(
-                        tool("porter-add", icons::ADD, "Add to Cheat List", connected)
+                        tool("porter-add", icons::ADD, Some("Add to Cheat List".into()), connected, false)
                             .tooltip(move |w, cx| {
                                 Tooltip::new(if connected {
                                     "Into the running game's cheat list"
@@ -713,10 +698,7 @@ impl Render for CodePorter {
                                 }
                                 let weak = cx.entity().downgrade();
                                 let current = p.clone();
-                                Button::new(SharedString::from(format!("porter-pick-{key}")))
-                                    .label(p.clone())
-                                    .dropdown_caret(true)
-                                    .xsmall()
+                                page::picker(SharedString::from(format!("porter-pick-{key}")), p.clone())
                                     .dropdown_menu(move |mut menu, _, _| {
                                         for o in &options {
                                             let (weak, key, o2) = (weak.clone(), key.clone(), o.clone());
@@ -734,7 +716,7 @@ impl Render for CodePorter {
                                     .into_any_element()
                             }
                             (Some(p), true) => div().child(p.clone()).into_any_element(),
-                            _ => div().text_color(theme::description_foreground()).child("not found").into_any_element(),
+                            _ => muted("not found").into_any_element(),
                         };
                         let how = match &l.note {
                             Some(n) => format!("{} · {n}", l.method),
@@ -794,19 +776,7 @@ impl Render for CodePorter {
             .text_size(px(13.))
             .text_color(theme::foreground())
             .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("Code Porter"),
-                    )
-                    .child(div().text_color(theme::description_foreground()).child(
-                        "Moves raw codes from one version of a game to another, by finding each address again in the other version's memory.",
-                    )),
+                page::header("Code Porter", "Moves raw codes from one version of a game to another, by finding each address again in the other version's memory."),
             )
             .child(
                 div()

@@ -12,20 +12,21 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder,
-    px,
+    px, rgb,
 };
 
-use super::{
-    hook_wizard::{heading, note, tool},
-    target,
-};
+use super::target;
 use crate::{
     base::{
-        icons::{self, icon},
+        icons::{self},
         storage,
     },
     platform::{commands, contributions::EditorInput},
-    theme, workbench,
+    theme,
+    workbench::{
+        self,
+        page::{self, muted, section_title, tool},
+    },
 };
 
 pub const CODE_HUNTER: &str = "console.codeHunter";
@@ -385,11 +386,7 @@ impl Render for CodeHunter {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(
-                    div()
-                        .text_color(theme::description_foreground())
-                        .child(label),
-                )
+                .child(muted(label))
                 .child(Input::new(input).small())
         };
         let press = self.press_buttons;
@@ -410,18 +407,11 @@ impl Render for CodeHunter {
                     .flex_col()
                     .gap(px(14.))
                     .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(12.))
-                            .child(div().text_size(px(20.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Code Hunter"))
-                            .child(div().text_color(theme::description_foreground()).child(
-                                "Claude finds a value in the running game and makes a cheat for it.",
-                            )),
+                        page::header("Code Hunter", "Claude finds a value in the running game and makes a cheat for it."),
                     )
-                    .child(div().flex().flex_col().gap(px(6.)).child(heading("1. What to find")).child(chips))
+                    .child(div().flex().flex_col().gap(px(6.)).child(section_title("1. What to find")).child(chips))
                     .child(row("Describe it", &self.describe))
-                    .child(heading("2. What you know"))
+                    .child(section_title("2. What you know"))
                     .child(row("Its value now", &self.value_now))
                     .child(row("It changes when I…", &self.how))
                     .child(row("The cheat…", &self.cheat))
@@ -433,16 +423,7 @@ impl Render for CodeHunter {
                             .gap(px(6.))
                             .cursor_pointer()
                             .child(
-                                div()
-                                    .size(px(16.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(3.))
-                                    .border_1()
-                                    .border_color(theme::input_border())
-                                    .bg(theme::input_bg())
-                                    .when(press, |d| d.child(icon(icons::CHECK, px(14.)))),
+                                page::check(press, false),
                             )
                             .child("Claude may press the controller's buttons to change the value")
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -457,29 +438,23 @@ impl Render for CodeHunter {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                tool("hunt-start", icons::SPARKLE, "Start Hunting", connected)
+                                tool("hunt-start", icons::SPARKLE, Some("Start Hunting".into()), connected, true)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if connected {
                                             this.start(window, cx)
                                         }
                                     })),
                             )
-                            .child(note(
-                                if connected {
+                            .child(muted(if connected {
                                     "Opens a new chat. Claude uses the emulator's debugger tools, so keep the game running."
                                 } else {
                                     "Start the game first: Claude hunts in its memory."
-                                },
-                                None,
-                            )),
+                                })),
                     )
                     .when(!emulator_tools_in_chat(cx), |d| {
-                        d.child(note(
-                            "Chats don't have the emulator's debugger tools: set the emulator's path, and keep its server's In chat switch on in MCP Servers. Claude cannot search the game's memory without them.",
-                            Some(0xcca700),
-                        ))
+                        d.child(muted("Chats don't have the emulator's debugger tools: set the emulator's path, and keep its server's In chat switch on in MCP Servers. Claude cannot search the game's memory without them.").text_color(rgb(0xcca700)))
                     })
-                    .child(heading("What Claude is asked"))
+                    .child(section_title("What Claude is asked"))
                     .child(
                         div()
                             .p(px(8.))
