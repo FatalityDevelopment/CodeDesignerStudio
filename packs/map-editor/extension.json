@@ -1,7 +1,7 @@
 {
   "id": "map-editor",
   "name": "Map Editor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "Code Designer",
   "description": "Opens the maps of the SOCOM games, Star Wars: Battlefront and Grand Theft Auto: San Andreas: see one in 3D, move, copy, place and delete its props, clutter and points, and save it or make a memory card pack. Its MCP server gives Claude the same.",
   "feature": "map-editor",
@@ -28,6 +28,17 @@
           "minimum": 0,
           "maximum": 60,
           "description": "Keeps unsaved edits every so many minutes, to put back if Studio ends before they are saved. The map's own files are not touched. 0 does not keep them."
+        },
+        "mapEditor.background": {
+          "type": "string",
+          "enum": ["dark", "blueprint"],
+          "enumDescriptions": [
+            "Dark grey.",
+            "Blue paper with a grid: dark models are easier to see on it."
+          ],
+          "default": "dark",
+          "description": "What is behind the 3D views of maps, models, animations and assets. Their View menus have it too.",
+          "common": true
         },
         "mapEditor.moveSpeed": {
           "type": "number",

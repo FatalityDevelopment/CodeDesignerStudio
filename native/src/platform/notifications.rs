@@ -81,7 +81,7 @@ pub fn with_action(
     );
 }
 
-fn push(
+pub fn push(
     cx: &mut App,
     severity: Severity,
     text: SharedString,
