@@ -11,7 +11,7 @@ pub mod pb {
     tonic::include_proto!("consoledbg.v1");
 }
 
-/// The PS2's network capture and online servers' services (`ps2debug.v1`: `Network`, `Online`), served beside CDP
+/// The PS2's network capture (`ps2debug.v1.Network`), served beside CDP
 /// by Ps2Emulator and by the standalone online server.
 #[allow(clippy::all, dead_code)]
 pub mod ps2pb {
@@ -106,25 +106,17 @@ impl Cdp {
             .max_encoding_message_size(MAX_MESSAGE)
     }
 
-    /// The online servers' state and log (`ps2debug.v1.Online`).
-    pub fn online_client(&self) -> ps2pb::online_client::OnlineClient<Channel> {
-        ps2pb::online_client::OnlineClient::new(self.channel.clone())
-            .max_decoding_message_size(MAX_MESSAGE)
-            .max_encoding_message_size(MAX_MESSAGE)
-    }
-
-    /// A channel to `address` with no hello: a standalone online server's control port serves Network and
-    /// Online, not CDP's Target.
-    pub async fn open(address: String) -> Result<Cdp, String> {
-        let endpoint = Endpoint::from_shared(format!("http://{address}"))
-            .map_err(|e| e.to_string())?
+    /// A channel to a port on this machine, connected when it is first used, with no hello: the online servers'
+    /// control port serves Network, not CDP's Target.
+    pub fn local(port: u16) -> Cdp {
+        let _in_runtime = runtime().enter();
+        let endpoint = Endpoint::from_shared(format!("http://127.0.0.1:{port}"))
+            .expect("a port makes an address")
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30));
-        let channel = endpoint
-            .connect()
-            .await
-            .map_err(|e| format!("Could not connect to {address}: {e}"))?;
-        Ok(Cdp { channel })
+        Cdp {
+            channel: endpoint.connect_lazy(),
+        }
     }
 }
 

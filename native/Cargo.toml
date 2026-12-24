@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 # The Map Editor, a program and repository of its own: its library, shown in tabs here. Moving to a newer one: README.md.
 map-editor-app = { git = "https://github.com/FatalityDevelopment/MapEditor", rev = "e147a230747f547ff1272d9b1f17c725893fe316" }
+# The PS2's online servers, a program and repository of its own: the library with their page, shown in a tab here.
+ps2-online-app = { git = "https://github.com/FatalityDevelopment/PS2Online", rev = "9ac575af16252978d546e07b89469249f3cba4a2" }
 gpui-kit = { version = "=0.13.0", features = [
     "tree-sitter",
     "tree-sitter-bash",

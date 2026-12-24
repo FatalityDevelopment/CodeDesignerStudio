@@ -112,8 +112,9 @@ This lists both builds; "(native)" marks what only the native app has.
   those messages into a captured frame (fields by name, encrypted with a session key if you like, checksums fixed)
   and injects it to the PS2 or sends it from the PS2. The server ports follow `network.serverPorts`; the Medius
   tables are generated from Code Designer's multiplayer server (`web/scripts/gen-medius-tables.mjs`).
-- **PS2 Online:** Ps2Emulator's private online servers (DNS, DNAS, patch, MUIS, MAS, MLS, NAT, DME), set up under
-  Settings → Consoles → PlayStation 2 → PS2 Online: DNAS certificates and captured packets, the data folder (Code
+- **PS2 Online** (the PS2Online repository's, in the native app only: `native/README.md`): the private online servers (DNS,
+  DNAS, patch, MUIS, MAS, MLS, NAT, DME), an extension pack set up under Settings → PS2 Online: DNAS certificates and
+  captured packets, the data folder (Code
   Designer's multiplayer server's `server-data.json` carries over), the universe's name and news, and its rooms and
   games. The Online Servers screen shows each server's state and traffic and who is online; their log is the PS2
   Online output channel.

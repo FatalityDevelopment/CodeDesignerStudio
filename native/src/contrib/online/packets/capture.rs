@@ -275,7 +275,7 @@ pub fn redissect(cx: &mut App) {
 }
 
 /// The channel a source is read through.
-fn channel(source: &Source, cx: &App) -> Result<Cdp, String> {
+fn channel(source: &Source, cx: &mut App) -> Result<Cdp, String> {
     match source {
         Source::Emulator => target::is_connected(cx)
             .then(|| target::connection(cx))

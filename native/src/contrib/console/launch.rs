@@ -249,7 +249,7 @@ pub fn resolve(
 
 /// Writes a settings section (`ps2Online`) as the JSON file the emulator reads (`--online-settings`), in the
 /// temporary folder, as the web build's server does; the path, or None when it cannot be written.
-fn write_section_file(cx: &App, section: &str) -> Option<String> {
+pub fn write_section_file(cx: &App, section: &str) -> Option<String> {
     let name: String = section
         .chars()
         .map(|c| {
@@ -315,19 +315,6 @@ fn with_online_servers(config: &LaunchConfig, cx: &App) -> (LaunchConfig, Vec<St
     )
 }
 
-/// Fills `config`'s placeholders from the settings (no file dialogs), as a launch does: other programs Studio
-/// starts the same way (a pack's online server) use it.
-pub fn resolve_from_settings(config: &LaunchConfig, cx: &App) -> Resolve {
-    let workspace = super::super::files::folder(cx)
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-    let setting = |k: &str| setting_text(cx, k);
-    let (config, off) = with_online_servers(config, cx);
-    let flag = |k: &str| !off.iter().any(|o| o == k) && configuration::get_bool(cx, k);
-    let section_file = |section: &str| write_section_file(cx, section);
-    resolve(&config, &[], &setting, &flag, &section_file, &workspace)
-}
-
 /// Resolves `config` (asking for the files it names) and launches it.
 pub fn start(config: LaunchConfig, window: &mut Window, cx: &mut App) {
     start_with_files(config, Vec::new(), window, cx);
@@ -388,12 +375,12 @@ fn start_online_first(
         if service::state(cx, key) == Some(RunState::Starting) {
             continue;
         }
-        if let Some(s) = services.iter().find(|s| &s.key == key) {
+        if let Some(s) = services.iter().find(|s| s.key == key) {
             crate::platform::output::log(
                 cx,
                 format!("Starting {} before \"{}\".", s.name, config.name),
             );
-            service::start(s, cx);
+            service::start(key, cx);
         }
     }
     let (config, picked) = (config.clone(), picked.to_vec());
