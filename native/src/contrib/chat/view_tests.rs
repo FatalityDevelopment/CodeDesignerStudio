@@ -224,3 +224,58 @@ fn the_input_and_the_pickers_are_the_engines(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// Up and Down choose among what the input suggests, Enter puts it in, and Esc puts the list away.
+#[gpui_kit::test]
+fn the_arrow_keys_choose_a_suggestion(cx: &mut TestAppContext) {
+    let (view, cx) = opened(vec![user("u", "hi")], HashMap::new(), cx);
+    cx.update(|window, cx| {
+        let v = view.read(cx);
+        let (session, input) = (v.session.clone(), v.input.clone());
+        session.update(cx, |s, _| {
+            s.capabilities = Some(json!({ "commands": [{ "name": "one" }, { "name": "two" }] }));
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+    });
+    let typed = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).input.read(cx).value().to_string())
+    };
+    cx.simulate_input("/");
+    cx.simulate_keystrokes("down enter");
+    cx.simulate_input("more");
+    assert_eq!(typed(cx), "/two more");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input("/");
+    // Up from the first is the last.
+    cx.simulate_keystrokes("up enter");
+    assert_eq!(typed(cx), "/compact ");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input("/");
+    cx.simulate_keystrokes("escape");
+    let left = view.update(cx, |v, cx| v.suggestions(cx).len());
+    assert_eq!(left, 0);
+    // Typed anew, it suggests again.
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("/");
+    assert_eq!(view.update(cx, |v, cx| v.suggestions(cx).len()), 3);
+}
+
+/// Scrolled up, a button leads back to the end.
+#[gpui_kit::test]
+fn a_button_leads_back_to_the_end(cx: &mut TestAppContext) {
+    let items = (0..60)
+        .map(|i| reply(&format!("r{i}"), "One line.\n\nAnd another."))
+        .collect();
+    let (view, cx) = opened(items, HashMap::new(), cx);
+    assert!(cx.debug_bounds("chat-to-end").is_none());
+    view.update(cx, |v, cx| {
+        v.list.scroll_by(px(-900.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("chat-to-end").expect("shown");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.list.is_following_tail()));
+    assert!(cx.debug_bounds("chat-to-end").is_none());
+}

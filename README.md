@@ -51,6 +51,9 @@ This lists both builds; "(native)" marks what only the native app has.
 - **Chat edits and checkpoints:** each turn that changed files ends with a "N files changed" card: Keep or Undo
   each file or all, and click a file for a diff of Claude's changes (Keep / Undo in its title bar). Hovering your
   message offers Restore, which puts every file Claude changed since then back as it was.
+- **It reads as Claude's own apps do:** replies fade in word by word; Copy, Edit and Restore show on a message under
+  the mouse, Copy and Retry under a turn; a button leads back to the end after scrolling up. The arrow keys choose
+  among what / and @ suggest.
 - **In the chat:** Claude's plan (TodoWrite) as a checklist, its thinking (collapsed), hook runs, time and tokens
   per turn; code blocks have Copy, Insert at Cursor and Run in Terminal. All its text, tool
   calls and their results included, is selected with the mouse and copied with Ctrl+C. Add Context attaches workspace files, the

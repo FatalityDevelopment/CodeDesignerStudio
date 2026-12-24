@@ -65,7 +65,7 @@ pub fn commands(capabilities: Option<&Value>, query: &str) -> Vec<Mention> {
             })
         })
         .collect();
-    if "compact".starts_with(&q) {
+    if "compact".starts_with(&q) && !out.iter().any(|m| m.insert == "/compact") {
         out.push(Mention {
             label: "/compact".into(),
             detail: "Summarise the conversation so far, to free the context".into(),
