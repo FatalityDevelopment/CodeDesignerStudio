@@ -19,6 +19,7 @@ pub type Glyph = &'static [u8];
 codicons! {
     ACCOUNT = "account",
     ADD = "add",
+    ARROW_DOWN = "arrow-down",
     ARROW_LEFT = "arrow-left",
     ARROW_RIGHT = "arrow-right",
     ARROW_SWAP = "arrow-swap",

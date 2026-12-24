@@ -98,9 +98,20 @@ pub fn styles(lang: &str, code: &str, palette: &Palette, theme: &HighlightTheme)
         let spans = tokens.into_iter().map(|(r, t)| (r, palette.get(t)));
         return coloured(spans.collect());
     }
-    let mut highlighter = SyntaxHighlighter::new(lang);
-    highlighter.update(None, &Rope::from_str(code), None);
-    highlighter.styles(&(0..code.len()), theme)
+    // Making a language's highlighter compiles its queries, which takes many times what colouring a block does, and a
+    // block is coloured again with every word Claude adds to it.
+    thread_local! {
+        static MADE: RefCell<HashMap<String, SyntaxHighlighter>> = RefCell::default();
+    }
+    MADE.with(|made| {
+        let mut made = made.borrow_mut();
+        if !made.contains_key(lang) {
+            made.insert(lang.to_owned(), SyntaxHighlighter::new(lang));
+        }
+        let highlighter = made.get_mut(lang).expect("made above");
+        highlighter.update(None, &Rope::from_str(code), None);
+        highlighter.styles(&(0..code.len()), theme)
+    })
 }
 
 /// The highlighter for the code colours and the editor's theme now. The same one is handed out while neither
@@ -511,6 +522,28 @@ mod tests {
                 .iter()
                 .all(|(_, s)| *s == HighlightStyle::default())
         );
+    }
+
+    #[test]
+    fn a_block_is_coloured_alike_whatever_came_before_it() {
+        let palette = Palette::default_colours();
+        let theme = HighlightTheme::default_dark();
+        let texts = [
+            "fn main() {}",
+            "fn main() {\n    let a = \"b\";",
+            "// all\nstruct B(u8);",
+            "",
+            "fn main() {}",
+        ];
+        for text in texts {
+            let mut fresh = SyntaxHighlighter::new("rust");
+            fresh.update(None, &Rope::from_str(text), None);
+            assert_eq!(
+                styles("rust", text, &palette, &theme),
+                fresh.styles(&(0..text.len()), &*theme),
+                "{text}"
+            );
+        }
     }
 
     fn colour_at(text: &str, spans: &[(Range<usize>, Rgba)], word: &str) -> Option<Rgba> {
