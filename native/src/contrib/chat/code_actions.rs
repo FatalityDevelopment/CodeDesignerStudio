@@ -216,7 +216,8 @@ fn inline_ask(window: &mut Window, cx: &mut App) {
     };
     quick_input::prompt(
         format!(
-            "Ask Claude about {} (e.g. \"make this faster\", \"why does this crash?\")",
+            "Ask {} about {} (e.g. \"make this faster\", \"why does this crash?\")",
+            super::Engine::chosen(cx).name(),
             context.label()
         ),
         |question, window, cx| {
@@ -240,13 +241,9 @@ pub fn activate(cx: &mut App) {
     let has_code = |cx: &App| active_code(cx).is_some();
     commands::register(
         cx,
-        Command::new(
-            "chat.inlineAsk",
-            "Ask Claude about This Code...",
-            inline_ask,
-        )
-        .category("Chat")
-        .enabled(has_code),
+        Command::new("chat.inlineAsk", "Ask about This Code...", inline_ask)
+            .category("Chat")
+            .enabled(has_code),
     );
     keybindings::register(cx, "ctrl+i", "chat.inlineAsk");
     for (id, title, prompt) in CODE_ACTIONS {
@@ -255,7 +252,7 @@ pub fn activate(cx: &mut App) {
             Command::new(id, command_title(title), move |window, cx| {
                 ask_about_code(prompt, window, cx)
             })
-            .category("Claude")
+            .category("Chat")
             .enabled(has_code),
         );
     }
@@ -277,7 +274,7 @@ pub fn activate(cx: &mut App) {
         cx,
         Command::new(
             "chat.attachSelection",
-            "Claude: Add Selection to Chat",
+            "Add Selection to Chat",
             attach_selection,
         )
         .category("Chat")

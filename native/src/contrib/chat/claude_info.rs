@@ -1,10 +1,11 @@
-//! What Claude Code offers for the open folder and account (`server/src/chat/capabilities.ts`,
+//! What Claude Code, Codex or Gemini CLI offers for the open folder and account (`server/src/chat/capabilities.ts`,
 //! `web/src/contrib/chat/claudeInfo.ts`): its models, each with the exact model it runs and the effort levels it
 //! takes, its agents and its commands (skills). Claude Code reports these in its answer to the control channel's
 //! `initialize` request, so this starts it briefly, asks, and stops it; asked again when the account, Claude Code's
-//! path or the folder changes, and after a few minutes.
+//! path or the folder changes, and after a few minutes. Codex and Gemini CLI are asked for their models the same way.
 
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Command, Stdio},
@@ -15,7 +16,13 @@ use std::{
 use gpui_kit::{App, Global};
 use serde_json::{Value, json};
 
-use super::{accounts::Auth, session::find_claude_cli};
+use super::{
+    accounts::Auth,
+    codex,
+    engine::{self, Engine, Launch},
+    gemini,
+    session::{find_claude_cli, home},
+};
 use crate::platform::configuration;
 
 const TTL: Duration = Duration::from_secs(5 * 60);
@@ -33,16 +40,27 @@ pub struct Model {
 }
 
 #[derive(Default)]
+struct All(HashMap<&'static str, Caps>);
+
+impl Global for All {}
+
+fn caps(engine: Engine, cx: &mut App) -> &mut Caps {
+    cx.default_global::<All>().0.entry(engine.id()).or_default()
+}
+
+fn known(engine: Engine, cx: &App) -> Option<&Caps> {
+    cx.try_global::<All>()?.0.get(engine.id())
+}
+
+#[derive(Default)]
 struct Caps {
-    /// What the answer depends on: Claude Code's path, the folder and the account.
+    /// What the answer depends on: the program's path, the folder and the account.
     key: String,
     answer: Option<Value>,
     error: Option<String>,
     loading: bool,
     at: Option<Instant>,
 }
-
-impl Global for Caps {}
 
 pub fn parse_models(answer: &Value) -> Vec<Model> {
     let text = |v: &Value, k: &str| {
@@ -152,51 +170,184 @@ fn probe(path: PathBuf, cwd: PathBuf, auth: Auth) -> Result<Value, String> {
     answer.map_err(|_| "Claude Code did not answer within 20 seconds.".into())
 }
 
-fn key(cx: &App) -> String {
+/// Asks Codex which models there are (it tells them signed out, too).
+fn probe_codex(launch: Launch, cwd: PathBuf) -> Result<Value, String> {
+    let mut command = launch.command();
+    command.arg("app-server").current_dir(cwd);
+    let answers = ask(command, &[("model/list", json!({}))])?;
+    Ok(codex::capabilities(&answers[0]))
+}
+
+/// Asks Codex who is signed in: `account/read`'s answer.
+pub fn codex_account(launch: &Launch) -> Result<Value, String> {
+    let mut command = launch.command();
+    command.arg("app-server").current_dir(home());
+    Ok(ask(command, &[("account/read", json!({}))])?.remove(0))
+}
+
+/// Begins a conversation with Gemini CLI, which tells its models then, and leaves it at that.
+fn probe_gemini(launch: Launch, cwd: PathBuf, key: Option<String>) -> Result<Value, String> {
+    let mut command = launch.command();
+    command
+        .arg("--acp")
+        .env("GEMINI_CLI_NO_RELAUNCH", "true")
+        .current_dir(&cwd);
+    if let Some(key) = key {
+        command.env("GEMINI_API_KEY", key);
+    }
+    let answers = ask(
+        command,
+        &[("session/new", json!({ "cwd": cwd, "mcpServers": [] }))],
+    )?;
+    Ok(gemini::capabilities(&answers[0]["models"]))
+}
+
+/// Starts a program that speaks JSON-RPC, greets it, asks these one after another, and stops it (20 seconds at most).
+fn ask(mut command: Command, questions: &[(&str, Value)]) -> Result<Vec<Value>, String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("it could not start: {e}"))?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        return Err("it could not start.".into());
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(message) = serde_json::from_str::<Value>(&line)
+                && message.get("method").is_none()
+                && tx.send(message).is_err()
+            {
+                return;
+            }
+        }
+    });
+    // Each program takes what of this is its own.
+    let greeting = json!({
+        "protocolVersion": 1,
+        "clientInfo": { "name": "code-designer-studio", "title": "Code Designer Studio", "version": env!("CARGO_PKG_VERSION") },
+        "clientCapabilities": {},
+        "capabilities": { "experimentalApi": true, "requestAttestation": false },
+    });
+    let end = Instant::now() + Duration::from_secs(20);
+    let run = || -> Result<Vec<Value>, String> {
+        let mut answers = Vec::new();
+        for (id, (method, params)) in std::iter::once(&("initialize", greeting))
+            .chain(questions)
+            .enumerate()
+        {
+            let question =
+                json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            writeln!(stdin, "{question}")
+                .and_then(|()| stdin.flush())
+                .map_err(|e| format!("it stopped: {e}"))?;
+            let answer = loop {
+                let left = end.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(left) {
+                    Ok(m) if m["id"] == id => break m,
+                    Ok(_) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        return Err("it did not answer within 20 seconds.".into());
+                    }
+                    Err(_) => return Err("it stopped without an answer.".into()),
+                }
+            };
+            if let Some(e) = answer.get("error") {
+                return Err(engine::text(e, "message"));
+            }
+            if id == 0 {
+                // Gemini CLI has no use for it, and says nothing.
+                let _ = writeln!(
+                    stdin,
+                    "{}",
+                    json!({ "jsonrpc": "2.0", "method": "initialized" })
+                );
+            } else {
+                answers.push(answer["result"].clone());
+            }
+        }
+        Ok(answers)
+    };
+    let answers = run();
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    answers
+}
+
+fn key(engine: Engine, cx: &App) -> String {
+    let account = match engine {
+        Engine::Claude => configuration::get_string(cx, "chat.claude.account").to_string(),
+        _ => String::new(),
+    };
     format!(
-        "{}|{}|{}",
-        configuration::get_string(cx, "chat.claude.path"),
+        "{}|{}|{account}",
+        configuration::get_string(cx, engine.path_key()),
         crate::contrib::files::folder(cx)
             .map(|p| p.display().to_string().to_lowercase())
             .unwrap_or_default(),
-        configuration::get_string(cx, "chat.claude.account"),
     )
 }
 
-/// Asks Claude Code when there is no answer for the account and folder yet, or it is old (views call this).
-pub fn ensure(cx: &mut App) {
-    let key = key(cx);
-    let caps = cx.default_global::<Caps>();
+/// Asks when there is no answer for the account and folder yet, or it is old (views call this).
+pub fn ensure(engine: Engine, cx: &mut App) {
+    let key = key(engine, cx);
+    let caps = caps(engine, cx);
     let fresh = caps.key == key
-        && caps
-            .at
-            .is_some_and(|at| at.elapsed() < if caps.answer.is_some() { TTL } else { RETRY });
+        && caps.at.is_some_and(|at| {
+            // Gemini CLI takes a while to say that it has no sign-in: not asked as often.
+            let retry = if engine == Engine::Claude {
+                RETRY
+            } else {
+                RETRY * 6
+            };
+            at.elapsed() < if caps.answer.is_some() { TTL } else { retry }
+        });
     if caps.loading || fresh {
         return;
     }
-    load(cx, key);
+    load(engine, cx, key);
 }
 
 /// Asks again now (Agents & Skills' Refresh).
-pub fn reload(cx: &mut App) {
-    let key = key(cx);
-    load(cx, key);
+pub fn reload(engine: Engine, cx: &mut App) {
+    let key = key(engine, cx);
+    load(engine, cx, key);
 }
 
-fn load(cx: &mut App, key: String) {
-    let path = configuration::get_string(cx, "chat.claude.path").to_string();
-    let Some(path) = find_claude_cli((!path.is_empty()).then(|| PathBuf::from(&path)).as_deref())
-    else {
-        let caps = cx.default_global::<Caps>();
-        caps.key = key;
-        caps.error = Some("Claude Code is not installed.".into());
-        caps.at = Some(Instant::now());
-        return;
-    };
-    let auth = match super::accounts::chat_auth(cx) {
-        Ok(a) => a,
+/// A program to ask, ready to run in the background.
+type Probe = Box<dyn FnOnce(PathBuf) -> Result<Value, String> + Send>;
+
+fn prepare(engine: Engine, cx: &App) -> Result<Probe, String> {
+    let path = configuration::get_string(cx, engine.path_key()).to_string();
+    let path = (!path.is_empty()).then(|| PathBuf::from(&path));
+    let missing = || format!("{} is not installed.", engine.program());
+    Ok(match engine {
+        Engine::Claude => {
+            let path = find_claude_cli(path.as_deref()).ok_or_else(missing)?;
+            let auth = super::accounts::chat_auth(cx)?;
+            Box::new(move |cwd| probe(path, cwd, auth))
+        }
+        Engine::ChatGpt => {
+            let launch = engine::find(engine, path.as_deref()).ok_or_else(missing)?;
+            Box::new(move |cwd| probe_codex(launch, cwd))
+        }
+        Engine::Gemini => {
+            let launch = engine::find(engine, path.as_deref()).ok_or_else(missing)?;
+            let key = super::accounts::gemini_key()?;
+            Box::new(move |cwd| probe_gemini(launch, cwd, key))
+        }
+    })
+}
+
+fn load(engine: Engine, cx: &mut App, key: String) {
+    let probe = match prepare(engine, cx) {
+        Ok(p) => p,
         Err(e) => {
-            let caps = cx.default_global::<Caps>();
+            let caps = caps(engine, cx);
             caps.key = key;
             caps.error = Some(e);
             caps.at = Some(Instant::now());
@@ -205,10 +356,9 @@ fn load(cx: &mut App, key: String) {
     };
     let cwd = crate::contrib::files::folder(cx)
         .filter(|p| p.is_dir())
-        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
+        .unwrap_or_else(home);
     {
-        let caps = cx.default_global::<Caps>();
+        let caps = caps(engine, cx);
         // Another account's or folder's answer is not this one's.
         if caps.key != key {
             caps.answer = None;
@@ -216,13 +366,11 @@ fn load(cx: &mut App, key: String) {
         caps.key = key.clone();
         caps.loading = true;
     }
-    let task = cx
-        .background_executor()
-        .spawn(async move { probe(path, cwd, auth) });
+    let task = cx.background_executor().spawn(async move { probe(cwd) });
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
-            let caps = cx.default_global::<Caps>();
+            let caps = caps(engine, cx);
             if caps.key != key {
                 return;
             }
@@ -241,27 +389,28 @@ fn load(cx: &mut App, key: String) {
     .detach();
 }
 
-/// Claude Code's answer for this account and folder: the running chat's own when it has one, else the probe's.
-pub fn answer(cx: &App) -> Option<Value> {
-    let caps = cx.try_global::<Caps>();
-    let probed = caps
-        .filter(|c| c.key == key(cx))
+/// The answer for this account and folder: the running chat's own when it has one, else the probe's.
+pub fn answer(engine: Engine, cx: &App) -> Option<Value> {
+    let probed = known(engine, cx)
+        .filter(|c| c.key == key(engine, cx))
         .and_then(|c| c.answer.clone());
-    super::session_capabilities(cx).or(probed)
+    super::session_capabilities(engine, cx).or(probed)
 }
 
-pub fn models(cx: &App) -> Vec<Model> {
-    answer(cx).map(|a| parse_models(&a)).unwrap_or_default()
+pub fn models(engine: Engine, cx: &App) -> Vec<Model> {
+    answer(engine, cx)
+        .map(|a| parse_models(&a))
+        .unwrap_or_default()
 }
 
-pub fn problem(cx: &App) -> Option<String> {
-    cx.try_global::<Caps>()
+pub fn problem(engine: Engine, cx: &App) -> Option<String> {
+    known(engine, cx)
         .filter(|c| c.answer.is_none())
         .and_then(|c| c.error.clone())
 }
 
-pub fn loading(cx: &App) -> bool {
-    cx.try_global::<Caps>().is_some_and(|c| c.loading)
+pub fn loading(engine: Engine, cx: &App) -> bool {
+    known(engine, cx).is_some_and(|c| c.loading)
 }
 
 #[cfg(test)]

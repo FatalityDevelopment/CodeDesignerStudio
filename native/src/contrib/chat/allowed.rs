@@ -20,8 +20,18 @@ const FILE_TOOLS: [&str; 8] = [
     "Grep",
     "LS",
 ];
-/// What decides how Claude or git runs: changes to it are asked about each time.
-const GUARDED: [&str; 4] = [".git", ".claude", ".mcp.json", "CLAUDE.md"];
+/// What decides how Claude, Codex, Gemini or git runs: changes to it are asked about each time.
+const GUARDED: [&str; 9] = [
+    ".git",
+    ".claude",
+    ".mcp.json",
+    "CLAUDE.md",
+    ".codex",
+    ".agents",
+    "AGENTS.md",
+    ".gemini",
+    "GEMINI.md",
+];
 
 /// `path` with its links followed as far as it exists.
 fn real(path: &Path) -> PathBuf {

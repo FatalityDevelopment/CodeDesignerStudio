@@ -1222,10 +1222,10 @@ impl CustomizationsEditor {
             out.push(c.into_any_element());
         } else if matches!(kind, Kind::Agent | Kind::Skill) && super::capabilities(cx).is_none() {
             out.push(
-                muted(if super::claude_info::loading(cx) {
+                muted(if super::claude_info::loading(super::Engine::Claude, cx) {
                     "Asking Claude Code for its built-in and plugin ones…".to_owned()
                 } else {
-                    super::claude_info::problem(cx)
+                    super::claude_info::problem(super::Engine::Claude, cx)
                         .map(|p| format!("Claude Code did not list its built-in ones: {p}"))
                         .unwrap_or_default()
                 })
@@ -1315,7 +1315,7 @@ impl Focusable for CustomizationsEditor {
 
 impl Render for CustomizationsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        super::claude_info::ensure(cx);
+        super::claude_info::ensure(super::Engine::Claude, cx);
         let (tab, _, glyph, blurb) = TABS
             .iter()
             .copied()
@@ -1383,7 +1383,7 @@ impl Render for CustomizationsEditor {
                         .child(
                             button("custom-refresh", "Refresh", false).on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    super::claude_info::reload(cx);
+                                    super::claude_info::reload(super::Engine::Claude, cx);
                                     this.load(cx)
                                 },
                             )),
