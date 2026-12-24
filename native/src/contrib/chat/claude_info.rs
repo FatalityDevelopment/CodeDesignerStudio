@@ -2,18 +2,22 @@
 //! `web/src/contrib/chat/claudeInfo.ts`): its models, each with the exact model it runs and the effort levels it
 //! takes, its agents and its commands (skills). Claude Code reports these in its answer to the control channel's
 //! `initialize` request, so this starts it briefly, asks, and stops it; asked again when the account, Claude Code's
-//! path or the folder changes, and after a few minutes. Codex and Gemini CLI are asked for their models the same way.
+//! path or the folder changes, once it was updated, and after a few minutes. Codex and Gemini CLI are asked for
+//! their models the same way.
+//!
+//! Each lists the models it knew of when it was released: an old one leaves the new models out. So its newest version is
+//! looked up too (npm's registry, a few times a day), and the chat offers to update it.
 
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, PromptLevel, Window};
 use serde_json::{Value, json};
 
 use super::{
@@ -23,10 +27,17 @@ use super::{
     gemini,
     session::{find_claude_cli, home},
 };
-use crate::platform::configuration;
+use crate::{
+    base::http,
+    platform::{configuration, dialogs, notifications},
+};
 
 const TTL: Duration = Duration::from_secs(5 * 60);
 const RETRY: Duration = Duration::from_secs(5);
+/// How often the newest version is looked up.
+const LOOK_UP: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long an update may take that is waited for.
+const UPDATE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
@@ -60,6 +71,58 @@ struct Caps {
     error: Option<String>,
     loading: bool,
     at: Option<Instant>,
+    /// The program that was asked, and when its file was written: an update changes it.
+    program: Option<(PathBuf, Option<SystemTime>)>,
+    installed: Option<Installed>,
+    newest: Option<String>,
+    looked_up: Option<Instant>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Installed {
+    program: PathBuf,
+    version: String,
+    /// What updates it, to run in a terminal; none when it was put there by hand.
+    update: Option<String>,
+}
+
+fn written(path: &Path) -> Option<SystemTime> {
+    path.metadata().and_then(|m| m.modified()).ok()
+}
+
+/// "2.1.289" as numbers to compare; none when it is not one.
+fn numbers(version: &str) -> Option<Vec<u64>> {
+    version.split('.').map(|n| n.parse().ok()).collect()
+}
+
+fn is_newer(newest: &str, installed: &str) -> bool {
+    matches!((numbers(newest), numbers(installed)), (Some(n), Some(i)) if n > i)
+}
+
+/// The newest version of `engine`'s program; none while offline.
+fn look_up(engine: Engine) -> Option<String> {
+    let newest = format!("https://registry.npmjs.org/{}/latest", engine.package());
+    let mut response = http::agent().get(&newest).call().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(&response.body_mut().read_to_string().ok()?).ok()?;
+    let version = answer["version"].as_str()?;
+    numbers(version).map(|_| version.to_owned())
+}
+
+/// What updates the program, to run in a terminal. npm's is not asked to replace itself: Windows does not let a program
+/// that runs be replaced. Gemini CLI has no command for it.
+fn update_command(engine: Engine, launch: &Launch) -> Option<String> {
+    let path = launch.shown();
+    if Path::new(&path)
+        .components()
+        .any(|c| c.as_os_str() == "node_modules")
+    {
+        return Some(format!("npm install -g {}@latest", engine.package()));
+    }
+    let is_program = launch.args.is_empty() && engine != Engine::Gemini;
+    is_program.then(|| format!("& '{}' update", path.replace('\'', "''")))
 }
 
 pub fn parse_models(answer: &Value) -> Vec<Model> {
@@ -296,16 +359,18 @@ fn key(engine: Engine, cx: &App) -> String {
 pub fn ensure(engine: Engine, cx: &mut App) {
     let key = key(engine, cx);
     let caps = caps(engine, cx);
-    let fresh = caps.key == key
-        && caps.at.is_some_and(|at| {
-            // Gemini CLI takes a while to say that it has no sign-in: not asked as often.
-            let retry = if engine == Engine::Claude {
-                RETRY
-            } else {
-                RETRY * 6
-            };
-            at.elapsed() < if caps.answer.is_some() { TTL } else { retry }
-        });
+    let valid = match engine {
+        _ if caps.error.is_none() => TTL,
+        Engine::Claude => RETRY,
+        // Gemini CLI takes a while to say that it has no sign-in: not asked as often.
+        _ => RETRY * 6,
+    };
+    let updated = caps.error.is_none()
+        && caps
+            .program
+            .as_ref()
+            .is_some_and(|(path, at)| written(path) != *at);
+    let fresh = caps.key == key && !updated && caps.at.is_some_and(|at| at.elapsed() < valid);
     if caps.loading || fresh {
         return;
     }
@@ -321,30 +386,77 @@ pub fn reload(engine: Engine, cx: &mut App) {
 /// A program to ask, ready to run in the background.
 type Probe = Box<dyn FnOnce(PathBuf) -> Result<Value, String> + Send>;
 
-fn prepare(engine: Engine, cx: &App) -> Result<Probe, String> {
+/// How `engine`'s program is started, when it is here.
+fn launch(engine: Engine, cx: &App) -> Option<Launch> {
     let path = configuration::get_string(cx, engine.path_key()).to_string();
     let path = (!path.is_empty()).then(|| PathBuf::from(&path));
-    let missing = || format!("{} is not installed.", engine.program());
+    match engine {
+        Engine::Claude => find_claude_cli(path.as_deref()).map(Launch::of),
+        _ => engine::find(engine, path.as_deref()),
+    }
+}
+
+fn prepare(engine: Engine, launch: Launch, cx: &App) -> Result<Probe, String> {
     Ok(match engine {
         Engine::Claude => {
-            let path = find_claude_cli(path.as_deref()).ok_or_else(missing)?;
             let auth = super::accounts::chat_auth(cx)?;
-            Box::new(move |cwd| probe(path, cwd, auth))
+            Box::new(move |cwd| probe(launch.program, cwd, auth))
         }
-        Engine::ChatGpt => {
-            let launch = engine::find(engine, path.as_deref()).ok_or_else(missing)?;
-            Box::new(move |cwd| probe_codex(launch, cwd))
-        }
+        Engine::ChatGpt => Box::new(move |cwd| probe_codex(launch, cwd)),
         Engine::Gemini => {
-            let launch = engine::find(engine, path.as_deref()).ok_or_else(missing)?;
             let key = super::accounts::gemini_key()?;
             Box::new(move |cwd| probe_gemini(launch, cwd, key))
         }
     })
 }
 
+/// Reads which version is installed, and looks up the newest when that was not done for a while (Accounts calls this for
+/// each).
+pub fn check_version(engine: Engine, cx: &mut App) {
+    if cfg!(test) {
+        return;
+    }
+    let Some(launch) = launch(engine, cx) else {
+        caps(engine, cx).installed = None;
+        return;
+    };
+    let caps_now = caps(engine, cx);
+    let due = caps_now.looked_up.is_none_or(|at| at.elapsed() > LOOK_UP);
+    if due {
+        caps_now.looked_up = Some(Instant::now());
+    }
+    let task = cx.background_executor().spawn(async move {
+        let installed = launch.version().map(|version| Installed {
+            program: launch.shown().into(),
+            update: update_command(engine, &launch),
+            version,
+        });
+        (installed, due.then(|| look_up(engine)))
+    });
+    cx.spawn(async move |cx| {
+        let (installed, newest) = task.await;
+        cx.update(|cx| {
+            let caps = caps(engine, cx);
+            caps.installed = installed;
+            match newest {
+                Some(Some(v)) => caps.newest = Some(v),
+                // Offline: the next time again.
+                Some(None) => caps.looked_up = None,
+                None => {}
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
 fn load(engine: Engine, cx: &mut App, key: String) {
-    let probe = match prepare(engine, cx) {
+    let launch = launch(engine, cx);
+    let program = launch.as_ref().map(|l| PathBuf::from(l.shown()));
+    let probe = launch
+        .ok_or_else(|| format!("{} is not installed.", engine.program()))
+        .and_then(|l| prepare(engine, l, cx));
+    let probe = match probe {
         Ok(p) => p,
         Err(e) => {
             let caps = caps(engine, cx);
@@ -365,7 +477,9 @@ fn load(engine: Engine, cx: &mut App, key: String) {
         }
         caps.key = key.clone();
         caps.loading = true;
+        caps.program = program.map(|p| (p.clone(), written(&p)));
     }
+    check_version(engine, cx);
     let task = cx.background_executor().spawn(async move { probe(cwd) });
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -397,10 +511,88 @@ pub fn answer(engine: Engine, cx: &App) -> Option<Value> {
     super::session_capabilities(engine, cx).or(probed)
 }
 
+/// The models `engine` offers. A chat that has run since before its program was updated still has the old list, so
+/// the newer answer comes first.
 pub fn models(engine: Engine, cx: &App) -> Vec<Model> {
-    answer(engine, cx)
-        .map(|a| parse_models(&a))
-        .unwrap_or_default()
+    let probed = known(engine, cx)
+        .filter(|c| c.key == key(engine, cx))
+        .and_then(|c| c.answer.as_ref())
+        .map(parse_models)
+        .unwrap_or_default();
+    if probed.is_empty() {
+        return answer(engine, cx)
+            .map(|a| parse_models(&a))
+            .unwrap_or_default();
+    }
+    probed
+}
+
+/// The installed version of `engine`'s program, once it was read.
+pub fn version(engine: Engine, cx: &App) -> Option<String> {
+    Some(known(engine, cx)?.installed.as_ref()?.version.clone())
+}
+
+/// The installed version of `engine`'s program and the newest, when that is newer and there is a way to get it.
+pub fn update(engine: Engine, cx: &App) -> Option<(String, String)> {
+    let caps = known(engine, cx)?;
+    let installed = caps.installed.as_ref().filter(|i| i.update.is_some())?;
+    let newest = caps.newest.clone()?;
+    is_newer(&newest, &installed.version).then(|| (installed.version.clone(), newest))
+}
+
+/// Asks, then updates the program in a terminal. No chat may run it meanwhile, or its file cannot be replaced.
+pub fn run_update(engine: Engine, window: &mut Window, cx: &mut App) {
+    let Some((installed, newest)) = update(engine, cx) else {
+        return;
+    };
+    let known = known(engine, cx).and_then(|c| c.installed.clone());
+    let Some((program, command)) = known.and_then(|i| Some((i.program, i.update?))) else {
+        return;
+    };
+    let answer = dialogs::prompt(
+        window,
+        cx,
+        PromptLevel::Info,
+        &format!("Update {} from {installed} to {newest}?", engine.program()),
+        Some(&format!(
+            "It is updated for your terminals too. This runs in a terminal: {command}"
+        )),
+        &["Update", "Cancel"],
+    );
+    window
+        .spawn(cx, async move |cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let before = written(&program);
+            let began = cx.update(|window, cx| {
+                let began = super::stop_idle_chats(engine, cx);
+                if began {
+                    crate::contrib::terminal::run_in_new_terminal(None, &command, window, cx);
+                } else {
+                    notifications::info(
+                        cx,
+                        format!(
+                            "{} is working in a chat: update {} once it is done.",
+                            engine.name(),
+                            engine.program()
+                        ),
+                    );
+                }
+                began
+            });
+            // The offer goes once the new one is in its place.
+            let end = Instant::now() + UPDATE;
+            while began.as_ref().is_ok_and(|b| *b) && Instant::now() < end {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let now = written(&program);
+                if now.is_some() && now != before {
+                    let _ = cx.update(|_, cx| check_version(engine, cx));
+                    return;
+                }
+            }
+        })
+        .detach();
 }
 
 pub fn problem(engine: Engine, cx: &App) -> Option<String> {
@@ -429,5 +621,60 @@ mod tests {
         assert_eq!(m[0].effort_levels, ["low", "medium", "high"]);
         assert_eq!(m[1].display_name, "opus");
         assert!(m[1].effort_levels.is_empty());
+    }
+
+    #[test]
+    fn knows_an_update_and_how_to_make_it() {
+        assert!(is_newer("2.1.357", "2.1.289") && is_newer("2.2.0", "2.1.999"));
+        assert!(!is_newer("2.1.289", "2.1.289") && !is_newer("2.1.9", "2.1.10"));
+        assert!(!is_newer("next", "2.1.289") && !is_newer("2.1.357", ""));
+        let command = |engine, path: &str| update_command(engine, &Launch::of(path.into()));
+        let script = |path: &str| Launch {
+            program: r"C:\nodejs\node.exe".into(),
+            args: vec![path.into()],
+        };
+        let npm = r"C:\npm\node_modules\@openai\codex\vendor\x\bin\codex.exe";
+        let codex = command(Engine::ChatGpt, npm);
+        assert_eq!(codex.unwrap(), "npm install -g @openai/codex@latest");
+        let gemini = script(r"C:\npm\node_modules\@google\gemini-cli\bundle\gemini.js");
+        let gemini = update_command(Engine::Gemini, &gemini);
+        assert_eq!(gemini.unwrap(), "npm install -g @google/gemini-cli@latest");
+        let own = command(Engine::Claude, r"C:\O'Neil\.local\bin\claude.exe");
+        assert_eq!(own.unwrap(), r"& 'C:\O''Neil\.local\bin\claude.exe' update");
+        let own = command(Engine::ChatGpt, r"C:\bin\codex.exe");
+        assert_eq!(own.unwrap(), r"& 'C:\bin\codex.exe' update");
+        // No way to update these is known.
+        assert_eq!(command(Engine::Gemini, r"C:\bin\gemini.exe"), None);
+        assert_eq!(
+            update_command(Engine::ChatGpt, &script(r"C:\src\codex.js")),
+            None
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_newer_answer_has_the_models(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            for engine in Engine::ALL {
+                assert!(models(engine, cx).is_empty() && update(engine, cx).is_none());
+                let key = key(engine, cx);
+                *caps(engine, cx) = Caps {
+                    key,
+                    answer: Some(json!({ "models": [{ "value": engine.id() }] })),
+                    installed: Some(Installed {
+                        program: PathBuf::new(),
+                        version: "2.1.289".into(),
+                        update: Some("update it".into()),
+                    }),
+                    newest: Some("2.1.357".into()),
+                    ..Caps::default()
+                };
+                assert_eq!(models(engine, cx)[0].value, engine.id());
+                let versions = ("2.1.289".to_owned(), "2.1.357".to_owned());
+                assert_eq!(update(engine, cx), Some(versions));
+                // Nothing is offered that Studio cannot do.
+                caps(engine, cx).installed.as_mut().unwrap().update = None;
+                assert_eq!(update(engine, cx), None);
+            }
+        });
     }
 }

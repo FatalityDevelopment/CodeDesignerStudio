@@ -118,6 +118,9 @@ The same split as `web/src`:
   calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,
   Always Allow, Deny), with cards for Claude's questions and plans; a turn ends with its time, tokens and cost.
   Model, effort and permission mode pickers; messages sent while Claude works wait in a queue; Stop interrupts.
+  The model menu lists what the installed program (Claude Code, Codex or Gemini CLI) offers the account. An older one does
+  not know the newest models, so the menu (and Accounts) offers its update when there is one; the list is read again once
+  it is in.
   Chats are saved where the web build saves them and continue with --resume (Show Chats..., New Chat), in the folder
   they began in with the open one beside it (--add-dir). A chat is saved as Claude works, so one cut off (Studio
   closed or crashed) offers Continue; when Claude Code no longer has the conversation, or another account is chosen,

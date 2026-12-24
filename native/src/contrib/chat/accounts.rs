@@ -420,18 +420,7 @@ pub fn claude_status(explicit: Option<&Path>, config_dir: Option<&Path>) -> Clau
     let Some(path) = find_claude_cli(explicit) else {
         return ClaudeStatus::default();
     };
-    let version = claude_command(&path, None)
-        .arg("--version")
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_owned()
-        })
-        .filter(|v| !v.is_empty());
+    let version = Launch::of(path.clone()).version();
     let status: Value = claude_command(&path, config_dir)
         .args(["auth", "status", "--json"])
         .output()
@@ -647,6 +636,9 @@ impl AccountsEditor {
             return;
         }
         self.loading = true;
+        for engine in Engine::ALL {
+            claude_info::check_version(engine, cx);
+        }
         let explicit = Self::explicit(cx);
         let codex = Self::path_of(Engine::ChatGpt, cx);
         let gemini = Self::path_of(Engine::Gemini, cx);
@@ -1212,6 +1204,19 @@ impl AccountsEditor {
     }
 }
 
+/// Offers the newer version of a program, when there is one.
+fn update_button(engine: Engine, cx: &App) -> Option<gpui_kit::Div> {
+    let (_, newest) = claude_info::update(engine, cx)?;
+    let id = format!("update-{}", engine.id());
+    let title = format!("Update {} to {newest}", engine.program());
+    Some(
+        div().flex().child(
+            button(id, title, true)
+                .on_click(move |_, window, cx| claude_info::run_update(engine, window, cx)),
+        ),
+    )
+}
+
 /// A program that is not here, and how to get it.
 fn install(card: gpui_kit::Div, engine: Engine, then: &str) -> gpui_kit::Div {
     let command = format!("npm install -g {}", engine.package());
@@ -1250,7 +1255,8 @@ impl AccountsEditor {
             "The chat runs OpenAI's Codex CLI on this machine ({}) with its own sign-in, the one your terminals use: a \
              ChatGPT plan, or an OpenAI API key (codex login --with-api-key).",
             launch.shown()
-        )));
+        )))
+        .children(update_button(Engine::ChatGpt, cx));
         let who = match &s.account {
             Some(Ok(answer)) => codex_who(answer),
             Some(Err(e)) => {
@@ -1323,6 +1329,7 @@ impl AccountsEditor {
              organisations: a personal Google account or a Google AI plan no longer works there.",
             launch.shown()
         )))
+        .children(update_button(Engine::Gemini, cx))
         .child(match &s.gemini_key {
             Some(masked) => div()
                 .flex()
@@ -1389,9 +1396,10 @@ impl Render for AccountsEditor {
             let mut c = claude.child(muted(format!(
                 "The chat runs Claude Code {} on this machine ({}) with a subscription's own sign-in, so that plan's usage \
                  applies. Each account keeps its own sign-in; pick the one the chat uses.",
-                s.claude.version.clone().unwrap_or_default(),
+                claude_info::version(Engine::Claude, cx).or(s.claude.version.clone()).unwrap_or_default(),
                 s.claude.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
             )));
+            c = c.children(update_button(Engine::Claude, cx));
             c = c.child(self.claude_account(None, &s.claude, cx));
             for (a, status) in &s.added {
                 c = c.child(self.claude_account(Some(a.clone()), status, cx));
