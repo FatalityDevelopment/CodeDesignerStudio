@@ -49,7 +49,8 @@ This lists both builds; "(native)" marks what only the native app has.
   each file or all, and click a file for a diff of Claude's changes (Keep / Undo in its title bar). Hovering your
   message offers Restore, which puts every file Claude changed since then back as it was.
 - **In the chat:** Claude's plan (TodoWrite) as a checklist, its thinking (collapsed), hook runs, time and tokens
-  per turn; code blocks have Copy, Insert at Cursor and Run in Terminal. Add Context attaches workspace files, the
+  per turn; code blocks have Copy, Insert at Cursor and Run in Terminal. All its text, tool
+  calls and their results included, is selected with the mouse and copied with Ctrl+C. Add Context attaches workspace files, the
   selection or the current file. The tools picker turns tools (built-in and each MCP server's) off for new
   messages (`chat.disabledTools`).
 - **As Claude Code does:** images pasted or dropped on the input go to Claude as images and show in your

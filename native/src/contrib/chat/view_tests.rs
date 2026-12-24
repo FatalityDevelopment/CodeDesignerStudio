@@ -1,0 +1,203 @@
+//! The chat's view as it is used: typing in a long chat, copying what it shows, its pictures.
+
+use std::{collections::HashMap, time::Instant};
+
+use gpui_kit::{
+    AppContext, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
+    base::TextSelection, point, px,
+};
+use serde_json::json;
+
+use super::{
+    Chat, ChatView,
+    session::ChatSession,
+    transcript::{ChatItem, ToolStatus, Transcript},
+};
+
+/// A chat with these items, in a window as Studio's.
+fn opened(
+    items: Vec<ChatItem>,
+    images: HashMap<String, Vec<String>>,
+    cx: &mut TestAppContext,
+) -> (Entity<ChatView>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        super::register_settings(cx);
+        let session = cx.new(|_| {
+            let mut s = ChatSession::load("view-tests-none");
+            // Nothing of a test is kept.
+            s.mark_deleted();
+            s.transcript = Transcript::new(items);
+            s.transcript.images = images;
+            s
+        });
+        cx.set_global(Chat {
+            session,
+            view: None,
+            tabs: Vec::new(),
+            background: Vec::new(),
+        });
+    });
+    let mut view = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let chat = cx.new(|cx| ChatView::new(false, window, cx));
+        view = Some(chat.clone());
+        gpui_kit::base::Root::new(chat, window, cx)
+    });
+    cx.run_until_parked();
+    (view.unwrap(), cx)
+}
+
+fn user(id: &str, text: &str) -> ChatItem {
+    ChatItem::User {
+        id: id.into(),
+        text: text.into(),
+        queued: false,
+    }
+}
+
+fn reply(id: &str, text: &str) -> ChatItem {
+    ChatItem::Text {
+        id: id.into(),
+        text: text.into(),
+        parent: None,
+    }
+}
+
+fn tool(id: &str, name: &str, input: serde_json::Value, result: &str) -> ChatItem {
+    ChatItem::Tool {
+        id: id.into(),
+        name: name.into(),
+        input,
+        status: ToolStatus::Done,
+        result: Some(result.into()),
+        parent: None,
+        result_tokens: None,
+    }
+}
+
+/// What typing a character takes, in microseconds, in a chat of `turns` turns.
+fn keystroke(turns: usize, cx: &mut TestAppContext) -> u128 {
+    let mut items = Vec::new();
+    for i in 0..turns {
+        items.push(user(&format!("u{i}"), "What does `sub_00123450` do?"));
+        items.push(tool(
+            &format!("t{i}"),
+            "Bash",
+            json!({ "command": "ls" }),
+            &"00100000  lw v0, 0(a0)\n".repeat(200),
+        ));
+        items.push(reply(
+            &format!("r{i}"),
+            "It **loads** a word.\n\n- one\n- two\n\n```c\nint x = 1;\n```\n",
+        ));
+    }
+    let (view, cx) = opened(items, HashMap::new(), cx);
+    cx.update(|window, cx| {
+        let input = view.read(cx).input.clone();
+        input.update(cx, |s, cx| s.focus(window, cx));
+    });
+    cx.simulate_input("a");
+    let start = Instant::now();
+    for _ in 0..10 {
+        cx.simulate_input("x");
+    }
+    start.elapsed().as_micros() / 10
+}
+
+#[gpui_kit::test]
+fn typing_costs_the_same_in_a_long_chat(cx: &mut TestAppContext) {
+    let short = keystroke(10, cx);
+    let long = keystroke(400, &mut cx.new_app());
+    eprintln!("a keystroke: {short} us with 10 turns, {long} us with 400");
+    assert!(long < short.max(1000) * 5, "{short} us, then {long} us");
+}
+
+/// The first and the last place in the window where text can be selected, in reading order.
+fn text_ends(cx: &mut VisualTestContext) -> [Point<Pixels>; 2] {
+    let size = cx.update(|window, _| window.viewport_size());
+    let mut selectable = |at: &Point<Pixels>| {
+        // A text is only found under the mouse.
+        cx.simulate_mouse_move(*at, None, Modifiers::default());
+        cx.update(|window, cx| TextSelection::is_selectable_at(*at, window, cx))
+    };
+    let places: Vec<Point<Pixels>> = (0..f32::from(size.height) as usize)
+        .step_by(6)
+        .flat_map(|y| {
+            (0..f32::from(size.width) as usize)
+                .step_by(24)
+                .map(move |x| point(px(x as f32), px(y as f32)))
+        })
+        .collect();
+    let first = places.iter().find(|at| selectable(at));
+    let last = places.iter().rev().find(|at| selectable(at));
+    [*first.expect("text"), *last.expect("text")]
+}
+
+fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Drags over all of the chat's text and copies.
+fn copied(cx: &mut VisualTestContext) -> String {
+    let [first, last] = text_ends(cx);
+    drag(first, last, cx);
+    cx.simulate_keystrokes("ctrl-c");
+    cx.read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn copies_what_it_shows_in_its_order(cx: &mut TestAppContext) {
+    let (view, cx) = opened(
+        vec![
+            user("u", "my question"),
+            reply("r", "the **first** reply"),
+            tool("t", "Bash", json!({ "command": "ls" }), "00123450 result"),
+            reply("s", "the last reply"),
+        ],
+        HashMap::new(),
+        cx,
+    );
+    view.update(cx, |v, cx| {
+        v.open.insert("t".into());
+        cx.notify();
+    });
+    // As in use: the message box has the keyboard.
+    cx.update(|window, cx| {
+        let input = view.read(cx).input.clone();
+        input.update(cx, |s, cx| s.focus(window, cx));
+    });
+    cx.run_until_parked();
+    let text = copied(cx);
+    let mut at = 0;
+    for part in [
+        "question",
+        "the first reply",
+        "ls",
+        "00123450 result",
+        "the last reply",
+    ] {
+        let found = text[at..].find(part);
+        assert!(found.is_some(), "{part:?} is not next in {text:?}");
+        at += found.unwrap();
+    }
+}
+
+/// A picture Claude read shows as it was when it was read: once, and not as its file is now.
+#[gpui_kit::test]
+fn a_picture_read_is_shown_once(cx: &mut TestAppContext) {
+    let returned = "kept/by-its-content.png".to_owned();
+    let read = json!({ "file_path": "C:\\shots\\screen.png" });
+    let (_, cx) = opened(
+        vec![user("u", "look"), tool("t", "Read", read, "")],
+        HashMap::from([("t".to_owned(), vec![returned])]),
+        cx,
+    );
+    assert!(cx.debug_bounds("pic-t-0").is_some());
+    assert!(cx.debug_bounds("pic-t-1").is_none());
+}

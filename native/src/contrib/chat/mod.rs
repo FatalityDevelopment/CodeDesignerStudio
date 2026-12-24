@@ -20,15 +20,19 @@ mod manager;
 mod mcp;
 mod patch_card;
 mod resume;
+mod rows;
 mod session;
 mod stop_card;
 mod struct_card;
 pub mod studio;
 mod suggest;
 mod tab;
+mod text;
 mod transcript;
 pub mod ui_control;
 mod usage;
+#[cfg(test)]
+mod view_tests;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -38,16 +42,16 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, ClipboardEntry, Context, Entity, ExternalPaths,
-    FocusHandle, Focusable, Global, ImageFormat, InteractiveElement, InteractiveText, IntoElement,
-    KeyDownEvent, ObjectFit, ParentElement, PathPromptOptions, Render, Rgba, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription,
+    FocusHandle, Focusable, FollowMode, Global, ImageFormat, InteractiveElement, IntoElement,
+    KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, PathPromptOptions, Render,
+    Rgba, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task,
     WeakEntity, Window,
     component::{
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
         tooltip::Tooltip,
     },
-    div, img,
+    div, img, list,
     prelude::FluentBuilder,
     px, rgb, rgba,
 };
@@ -72,6 +76,7 @@ use crate::{
 use code::As;
 use display::{Diff, DiffKind, describe_tool, edit_diff, permission_question};
 use look::colour;
+use rows::{Kind as RowKind, Row};
 use session::{ChatSession, Decision, Options};
 use transcript::{Answer, ChatItem, ToolStatus};
 
@@ -467,12 +472,15 @@ fn app_servers(cx: &App) -> Option<String> {
 pub struct ChatView {
     session: Entity<ChatSession>,
     input: Entity<TextareaState>,
-    scroll: ScrollHandle,
+    /// Where the conversation is scrolled to, and its rows as last drawn. It follows its end until scrolled up.
+    list: ListState,
+    rows: Vec<Row>,
+    /// What of the settings the rows' heights go by, as last drawn.
+    look: Vec<bool>,
     /// Tool cards and thinking opened by the user.
     open: HashSet<String>,
     /// A question card's choices: permission id → question → labels.
     choices: HashMap<String, HashMap<String, Vec<String>>>,
-    seen: usize,
     /// Pictures waiting to go with the next message.
     attachments: Vec<String>,
     /// The subagent whose own conversation is shown (its Task call's id); None for the chat.
@@ -498,11 +506,16 @@ pub struct ChatView {
     editing: Option<String>,
     /// Busy at the last draw, to tell when a turn ends.
     was_busy: bool,
+    /// The next step of the spinner and shimmer, while Claude works.
+    tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 /// How wide the conversation and the input get in a chat tab.
 const COLUMN: f32 = 860.;
+
+/// How often the spinner and shimmer move.
+const TICK: Duration = Duration::from_millis(60);
 
 impl ChatView {
     fn new(wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -525,10 +538,11 @@ impl ChatView {
         let mut view = Self {
             session: session.clone(),
             input,
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            rows: Vec::new(),
+            look: Vec::new(),
             open: HashSet::new(),
             choices: HashMap::new(),
-            seen: 0,
             attachments: Vec::new(),
             agent: None,
             busy_since: None,
@@ -541,8 +555,11 @@ impl ChatView {
             files: None,
             editing: None,
             was_busy: false,
+            tick: None,
             _subscriptions: vec![enter],
         };
+        let id = cx.entity_id();
+        cx.on_release(move |_, cx| text::forget(id, cx)).detach();
         view.attach(session, cx);
         view
     }
@@ -552,14 +569,37 @@ impl ChatView {
         self._subscriptions
             .push(cx.observe(&session, |_, _, cx| cx.notify()));
         self.session = session;
-        self.seen = 0;
+        text::forget(cx.entity_id(), cx);
         self.open.clear();
         self.choices.clear();
-        self.agent = None;
+        self.show_agent(None, cx);
         self.editing = None;
         self.thinking.clear();
         self.tasks_closed = None;
         self.preview = None;
+        cx.notify();
+    }
+
+    /// Shows a subagent's own conversation, or the chat's (None), at its end.
+    fn show_agent(&mut self, agent: Option<String>, cx: &mut Context<Self>) {
+        self.agent = agent;
+        self.rows.clear();
+        self.list.reset(0);
+        self.follow();
+        cx.notify();
+    }
+
+    /// Goes to the end of the conversation, and with it as it grows.
+    fn follow(&self) {
+        self.list.set_follow_mode(FollowMode::Tail);
+    }
+
+    /// Opens or folds a card, a thinking block or a run of tools, where it is on the screen.
+    fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.open.remove(key) {
+            self.open.insert(key.to_owned());
+        }
+        self.list.pause_following_tail();
         cx.notify();
     }
 
@@ -625,8 +665,10 @@ impl ChatView {
         storage::set("chat.active", self.session.read(cx).id.as_str());
         self.session
             .update(cx, |s, cx| s.send(text, pictures, options, cx));
-        self.agent = None;
-        self.scroll.scroll_to_bottom();
+        if self.agent.is_some() {
+            self.show_agent(None, cx);
+        }
+        self.follow();
     }
 
     fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -659,15 +701,17 @@ impl ChatView {
                     open_session(branch.clone(), cx);
                     branch.update(cx, |s, cx| s.send(text, attachments, options, cx));
                 });
-                self.scroll.scroll_to_bottom();
+                self.follow();
                 return;
             }
         }
         storage::set("chat.active", self.session.read(cx).id.as_str());
         self.session
             .update(cx, |s, cx| s.send(text, attachments, options, cx));
-        self.agent = None;
-        self.scroll.scroll_to_bottom();
+        if self.agent.is_some() {
+            self.show_agent(None, cx);
+        }
+        self.follow();
     }
 
     /// Adds pictures to the next message (files that are not images are left out).
@@ -788,31 +832,17 @@ fn mono_box() -> gpui_kit::Div {
         .text_size(px(12.))
 }
 
-fn mono_block(text: String) -> gpui_kit::Div {
-    mono_box().child(text)
-}
-
 /// Longer texts stay plain: colours and links are for what one reads.
 const MOST_COLOURED: usize = 60_000;
 
 /// Code or a tool's answer as mono text in its colours, its addresses links that open Disassembly there.
-fn code_block(id: String, text: &str, how: &As, cx: &App) -> gpui_kit::Div {
+fn code_block(id: impl Into<SharedString>, text: &str, how: &As) -> gpui_kit::Div {
     let text = text.trim_end();
-    if text.len() > MOST_COLOURED {
-        return mono_block(text.to_owned());
-    }
-    let shown = code::shown(text, how, cx);
-    let styled = StyledText::new(text.to_owned()).with_highlights(shown.runs.iter().cloned());
-    if shown.links.is_empty() {
-        return mono_box().child(styled);
-    }
-    let ranges = shown.links.iter().map(|l| l.0.clone()).collect();
-    mono_box().child(
-        InteractiveText::new(SharedString::from(id), styled)
-            .on_click(ranges, move |i, window, cx| {
-                links::show_code(shown.links[i].1, window, cx)
-            }),
-    )
+    mono_box().child(if text.len() > MOST_COLOURED {
+        text::plain(id, text)
+    } else {
+        text::code(id, text, how)
+    })
 }
 
 /// How a call's result is coloured: a file read in its language, a script as one, the rest by its lines.
@@ -828,17 +858,21 @@ fn result_as(name: &str, input: &Value) -> As {
 }
 
 /// A call's result: its text in its colours.
-fn result_block(id: &str, name: &str, input: &Value, result: &str, cx: &App) -> gpui_kit::Div {
+fn result_block(id: &str, name: &str, input: &Value, result: &str) -> gpui_kit::Div {
     if result.is_empty() {
-        return mono_block("(no output)".into());
+        return mono_box().child("(no output)");
     }
-    code_block(format!("out-{id}"), result, &result_as(name, input), cx)
+    code_block(format!("out-{id}"), result, &result_as(name, input))
 }
 
 /// A call's input, all of it: code as code, each other argument on its line.
-fn input_block(id: &str, name: &str, input: &Value, cx: &App) -> AnyElement {
+fn input_block(id: &str, name: &str, input: &Value) -> AnyElement {
     let Some(map) = input.as_object().filter(|m| !m.is_empty()) else {
-        return mono_block(serde_json::to_string_pretty(input).unwrap_or_default())
+        return mono_box()
+            .child(text::plain(
+                format!("in-{id}"),
+                &serde_json::to_string_pretty(input).unwrap_or_default(),
+            ))
             .into_any_element();
     };
     let studio = look::mcp_parts(name).is_some_and(|(server, _)| server == "studio");
@@ -881,7 +915,13 @@ fn input_block(id: &str, name: &str, input: &Value, cx: &App) -> AnyElement {
                                 .text_color(colour::argument())
                                 .child(key.clone()),
                         )
-                        .child(div().min_w_0().text_color(tint).child(text)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(tint)
+                                .child(text::plain(format!("in-{id}-{key}"), &text)),
+                        ),
                 );
             }
         }
@@ -891,7 +931,7 @@ fn input_block(id: &str, name: &str, input: &Value, cx: &App) -> AnyElement {
         rows = rows.child(mono_box().child(lines));
     }
     for (key, text, lang) in blocks {
-        let block = code_block(format!("in-{id}-{key}"), &text, &As::Lang(lang.into()), cx);
+        let block = code_block(format!("in-{id}-{key}"), &text, &As::Lang(lang.into()));
         rows = rows
             .when(!one, |d| {
                 d.child(
@@ -929,41 +969,6 @@ fn button(
                 .hover(|s| s.bg(theme::dropdown_border()))
         })
         .child(label)
-}
-
-/// Markdown, its code blocks coloured as the rest of Studio colours code, with what can be done with each at its
-/// corner; its addresses and files open here.
-fn markdown(id: impl Into<SharedString>, text: &str, cx: &App) -> AnyElement {
-    use gpui_kit::base::text::{TextView, TextViewStyle};
-    let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
-        .with_link(theme::text_link().into())
-        .with_code_block(
-            gpui_kit::StyleRefinement::default()
-                .pt(px(32.))
-                .pb(px(10.))
-                .px(px(12.))
-                .text_size(px(12.)),
-        );
-    TextView::markdown(
-        gpui_kit::ElementId::Name(id.into()),
-        links::with_addresses(text).into_owned(),
-    )
-    .selectable(true)
-    .style(style)
-    .shared_code_block_highlighter(code::highlighter(cx))
-    .code_block_actions(|block, _, _| {
-        fence_actions(&block.lang().unwrap_or_default(), &block.code())
-    })
-    .on_link_click(|url, _, window, cx| {
-        let folder = session(cx)
-            .read(cx)
-            .folder
-            .clone()
-            .or_else(|| crate::contrib::files::folder(cx));
-        links::open(url, folder, window, cx)
-    })
-    .text_size(px(13.))
-    .into_any_element()
 }
 
 /// A small text button in a card's or a code block's corner.
@@ -1036,8 +1041,11 @@ fn fence_actions(lang: &str, text: &str) -> impl IntoElement + use<> {
         ))
 }
 
+/// How high a line of an edit is.
+const DIFF_LINE: f32 = 18.;
+
 /// An edit's changed lines, in the file's language over what was removed and added.
-fn diff_lines(lines: Diff, lang: &str, cx: &App) -> gpui_kit::Div {
+fn diff_lines(id: &str, lines: Diff, lang: &str, cx: &App) -> gpui_kit::Div {
     const MAX: usize = 60;
     let more = lines.len().saturating_sub(MAX);
     // Each side coloured as a whole, so a comment or string over lines keeps its colour.
@@ -1054,48 +1062,68 @@ fn diff_lines(lines: Diff, lang: &str, cx: &App) -> gpui_kit::Div {
         (code::shown(&text, &As::Lang(lang.to_owned()), cx), starts)
     };
     let (old, new) = (side(DiffKind::Added), side(DiffKind::Removed));
-    let rows: Vec<AnyElement> = lines
-        .iter()
-        .take(MAX)
-        .enumerate()
-        .map(|(i, (kind, text))| {
-            let (shown, starts) = if *kind == DiffKind::Removed {
-                &old
-            } else {
-                &new
-            };
-            let (start, end) = (starts[i], starts[i] + text.len());
-            let first = shown.runs.partition_point(|(r, _)| r.end <= start);
-            let runs: Vec<_> = shown.runs[first..]
+    // One text over the lines' colours, so a selection runs over them.
+    let (mut code, mut runs) = (String::new(), Vec::new());
+    let mut rows = Vec::new();
+    for (i, (kind, text)) in lines.iter().take(MAX).enumerate() {
+        let (runs_of, starts) = if *kind == DiffKind::Removed {
+            &old
+        } else {
+            &new
+        };
+        let (start, end) = (starts[i], starts[i] + text.len());
+        let first = runs_of.partition_point(|(r, _)| r.end <= start);
+        let at = code.len();
+        // A line without text of its own has no colours either.
+        let own = *kind != DiffKind::Gap;
+        runs.extend(
+            runs_of[first..]
                 .iter()
-                .take_while(|(r, _)| r.start < end)
-                .map(|(r, s)| (r.start.max(start) - start..r.end.min(end) - start, *s))
-                .collect();
-            let (mark, bg, tint) = match kind {
-                DiffKind::Added => ("+", rgba(0x2ea04333), rgb(0x89d185)),
-                DiffKind::Removed => ("-", rgba(0xf8514933), rgb(0xf48771)),
-                DiffKind::Same => (" ", rgba(0), muted()),
-                DiffKind::Gap => ("⋯", rgba(0), muted()),
-            };
+                .take_while(|(r, _)| own && r.start < end)
+                .map(|(r, s)| {
+                    (
+                        at + r.start.max(start) - start..at + r.end.min(end) - start,
+                        *s,
+                    )
+                }),
+        );
+        code.push_str(text);
+        code.push('\n');
+        let (mark, bg, tint) = match kind {
+            DiffKind::Added => ("+", rgba(0x2ea04333), rgb(0x89d185)),
+            DiffKind::Removed => ("-", rgba(0xf8514933), rgb(0xf48771)),
+            DiffKind::Same => (" ", rgba(0), muted()),
+            DiffKind::Gap => ("⋯", rgba(0), muted()),
+        };
+        rows.push(
             div()
-                .flex()
+                .h(px(DIFF_LINE))
                 .px(px(8.))
-                .min_h(px(16.))
-                .whitespace_nowrap()
-                .overflow_hidden()
                 .bg(bg)
-                .child(div().flex_none().w(px(14.)).text_color(tint).child(mark))
-                .child(StyledText::new(text.clone()).with_highlights(runs))
-                .into_any_element()
-        })
-        .collect();
+                .text_color(tint)
+                .child(mark),
+        );
+    }
+    code.pop();
     div()
         .py(px(4.))
         .rounded(px(4.))
         .bg(theme::editor_bg())
         .font_family(theme::MONO_FONT)
         .text_size(px(12.))
-        .children(rows)
+        .line_height(px(DIFF_LINE))
+        .child(
+            div().relative().children(rows).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(22.))
+                    .right(px(8.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(text::plain(format!("diff-{id}"), &code).runs(runs)),
+            ),
+        )
         .when(more > 0, |d| {
             d.child(
                 div()
@@ -1112,9 +1140,9 @@ fn call_input(id: &str, name: &str, input: &Value, cx: &App) -> AnyElement {
         Some(lines) => {
             let path = input.get("file_path").and_then(Value::as_str);
             let lang = code::language_of(path.unwrap_or_default());
-            diff_lines(lines, lang, cx).into_any_element()
+            diff_lines(id, lines, lang, cx).into_any_element()
         }
-        None => input_block(id, name, input, cx),
+        None => input_block(id, name, input),
     }
 }
 
@@ -1207,7 +1235,7 @@ fn render_card(id: &str, card: &cards::Card, cx: &App) -> AnyElement {
             .whitespace_nowrap()
             .flex()
             .child(
-                code_block(key("text"), text, &how, cx)
+                code_block(key("text"), text, &how)
                     .flex_none()
                     .min_w_full()
                     .rounded(px(0.)),
@@ -1331,7 +1359,7 @@ fn render_card(id: &str, card: &cards::Card, cx: &App) -> AnyElement {
                 .when(!said.is_empty(), |d| {
                     // The compiled codes, or where it went.
                     d.child(
-                        code_block(key("said"), said, &As::Output, cx)
+                        code_block(key("said"), said, &As::Output)
                             .rounded(px(0.))
                             .border_t_1()
                             .border_color(colour::border()),
@@ -1465,7 +1493,7 @@ impl ChatView {
                                 .border_1()
                                 .border_color(theme::input_border())
                                 .when(*queued, |d| d.opacity(0.7))
-                                .children(stop_card::message(&id, text, cx))
+                                .children(stop_card::message(&id, text))
                                 .when(*queued, |d| {
                                     d.child(
                                         div()
@@ -1568,7 +1596,7 @@ impl ChatView {
             }
             ChatItem::Text { id, text, parent } => div()
                 .when(parent.is_some() && self.agent.is_none(), |d| d.ml(px(18.)))
-                .child(markdown(format!("md-{id}"), text, cx))
+                .child(text::markdown(format!("md-{id}"), text))
                 .into_any_element(),
             ChatItem::Thinking { id, text, .. } => {
                 let open = self.open.contains(id);
@@ -1597,10 +1625,7 @@ impl ChatView {
                             )
                             .children(self.thinking_label(id, cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if !this.open.remove(&key) {
-                                    this.open.insert(key.clone());
-                                }
-                                cx.notify();
+                                this.toggle(&key, cx);
                             })),
                     )
                     .when(open, |d| {
@@ -1612,7 +1637,7 @@ impl ChatView {
                                 .border_l_2()
                                 .border_color(theme::widget_border())
                                 .italic()
-                                .child(text.clone()),
+                                .child(text::plain(format!("thought-{id}"), text)),
                         )
                     })
                     .into_any_element()
@@ -1673,10 +1698,7 @@ impl ChatView {
                             )
                             .child(status_mark(*status))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if !this.open.remove(&key) {
-                                    this.open.insert(key.clone());
-                                }
-                                cx.notify();
+                                this.toggle(&key, cx);
                             })),
                     )
                     .when(open, |el| {
@@ -1700,7 +1722,7 @@ impl ChatView {
                                             .id(SharedString::from(format!("result-{id}")))
                                             .max_h(px(260.))
                                             .overflow_y_scroll()
-                                            .child(result_block(id, name, input, &r, cx)),
+                                            .child(result_block(id, name, input, &r)),
                                     )
                                 }),
                         )
@@ -1718,6 +1740,7 @@ impl ChatView {
                 _ => self.render_permission(id, tool_name, input, *status, cx),
             },
             ChatItem::Result {
+                id,
                 is_error,
                 text,
                 cost_usd,
@@ -1728,12 +1751,13 @@ impl ChatView {
             } => {
                 if *is_error {
                     return Some(notice(
+                        id,
                         text.as_deref() != Some(session::STOPPED),
                         text.as_deref().unwrap_or("The request failed."),
                     ));
                 }
                 if !configuration::get_bool(cx, "chat.view.classic") {
-                    return Self::render_turn_footer(item);
+                    return self.render_turn_footer(item);
                 }
                 let parts: Vec<String> = [
                     duration_ms.map(duration),
@@ -1756,11 +1780,11 @@ impl ChatView {
                     .into_any_element()
             }
             ChatItem::Hook {
+                id,
                 event,
                 name,
                 status,
                 output,
-                ..
             } => div()
                 .border_1()
                 .border_dashed()
@@ -1799,11 +1823,11 @@ impl ChatView {
                             .py(px(6.))
                             .bg(rgba(0x00000030))
                             .font_family(theme::MONO_FONT)
-                            .child(o),
+                            .child(text::plain(format!("hook-{id}"), &o)),
                     )
                 })
                 .into_any_element(),
-            ChatItem::Notice { error, text, .. } => notice(*error, text),
+            ChatItem::Notice { id, error, text } => notice(id, *error, text),
             ChatItem::Other { value, .. }
                 if value.get("kind").and_then(Value::as_str) == Some("edits") =>
             {
@@ -1812,7 +1836,7 @@ impl ChatView {
             ChatItem::Other { value, .. }
                 if value.get("kind").and_then(Value::as_str) == Some("patch") =>
             {
-                return patch_card::render(value, self.session.clone(), cx);
+                return patch_card::render(value, self.session.clone());
             }
             ChatItem::Other { .. } => return None,
         })
@@ -2008,6 +2032,7 @@ impl ChatView {
                     let shown = path.clone();
                     div()
                         .id(SharedString::from(format!("pic-{key}-{i}")))
+                        .debug_selector(|| format!("pic-{key}-{i}"))
                         .size(px(size))
                         .rounded(px(6.))
                         .overflow_hidden()
@@ -2153,8 +2178,8 @@ impl ChatView {
                 )
                 .into_any_element(),
         };
-        // A picture a tool read, and pictures a tool returned.
-        let mut paths = self
+        // The pictures the tool returned, as they were then: a file it read may be another picture by now.
+        let paths = self
             .session
             .read(cx)
             .transcript
@@ -2162,13 +2187,6 @@ impl ChatView {
             .get(id)
             .cloned()
             .unwrap_or_default();
-        if name == "Read"
-            && let Some(file) = input.get("file_path").and_then(Value::as_str)
-            && images::media_type(std::path::Path::new(file)).is_some()
-            && std::path::Path::new(file).exists()
-        {
-            paths.insert(0, file.to_owned());
-        }
         let pictures = self.picture_row(id, paths, 120., cx);
         // Open, the row shows the same in full.
         let card = result
@@ -2210,10 +2228,7 @@ impl ChatView {
                         .text_color(muted()),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !this.open.remove(&key) {
-                            this.open.insert(key.clone());
-                        }
-                        cx.notify();
+                        this.toggle(&key, cx);
                     })),
             )
             .when(open, |el| {
@@ -2252,7 +2267,7 @@ impl ChatView {
                                     .id(SharedString::from(format!("result-{id}")))
                                     .max_h(px(260.))
                                     .overflow_y_scroll()
-                                    .child(result_block(id, name, input, &r, cx)),
+                                    .child(result_block(id, name, input, &r)),
                             )
                         }),
                 )
@@ -2401,9 +2416,7 @@ impl ChatView {
                     })),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.agent = Some(key.clone());
-                this.seen = 0;
-                cx.notify();
+                this.show_agent(Some(key.clone()), cx);
             }))
             .into_any_element()
     }
@@ -2451,10 +2464,7 @@ impl ChatView {
                         .text_color(muted()),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !this.open.remove(&key) {
-                            this.open.insert(key.clone());
-                        }
-                        cx.notify();
+                        this.toggle(&key, cx);
                     })),
             )
             .when(open, |d| {
@@ -2464,16 +2474,12 @@ impl ChatView {
     }
 
     /// The latest task list of what is shown, pinned above the input: its progress, folded or closed at will.
-    fn render_task_panel(
-        &mut self,
-        items: &[ChatItem],
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn render_task_panel(&mut self, busy: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !view_on(cx, "chat.view.tasks") {
             return None;
         }
         let scope = self.agent.clone();
+        let items = &self.session.read(cx).transcript.items;
         let (id, input) = items.iter().rev().find_map(|i| match i {
             ChatItem::Tool {
                 id,
@@ -2637,7 +2643,7 @@ impl ChatView {
     }
 
     /// While Claude works: its spinner, a shimmering word, the clock and what is running.
-    fn render_status(&self, items: &[ChatItem], cx: &App) -> AnyElement {
+    fn render_status(&self, cx: &App) -> AnyElement {
         let since = self.busy_since.map(|t| t.elapsed()).unwrap_or_default();
         if !view_on(cx, "chat.view.status") {
             return div()
@@ -2651,7 +2657,9 @@ impl ChatView {
                 .into_any_element();
         }
         let scope = self.agent.as_deref();
-        let thinking = matches!(items.last(), Some(ChatItem::Thinking { .. }));
+        let items = &self.session.read(cx).transcript.items;
+        let last = items.iter().rev().find(|i| item_parent(i) == scope);
+        let thinking = matches!(last, Some(ChatItem::Thinking { .. }));
         let word = if thinking {
             "Thinking"
         } else {
@@ -2785,7 +2793,7 @@ impl ChatView {
     }
 
     /// A turn's cost and size as Claude shows it: small icon-and-value chips, the breakdown on hover.
-    fn render_turn_footer(item: &ChatItem) -> Option<AnyElement> {
+    fn render_turn_footer(&self, item: &ChatItem) -> Option<AnyElement> {
         let ChatItem::Result {
             id,
             cost_usd,
@@ -2836,6 +2844,7 @@ impl ChatView {
         }
         let tip = tip.join("\n");
         let cached = tokens.cache_read.filter(|n| *n > 0);
+        let (session, copied) = (self.session.clone(), id.clone());
         Some(
             div()
                 .flex()
@@ -2872,6 +2881,22 @@ impl ChatView {
                             d.child(chip(icons::PULSE, format!("${c:.3}"), colour::target()))
                         })
                         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("copy-turn-{id}")))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .text_size(px(11.))
+                        .text_color(muted())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme::foreground()))
+                        .child("Copy")
+                        .tooltip(|w, cx| Tooltip::new("Copy what Claude wrote").build(w, cx))
+                        .on_click(move |_, _, cx| {
+                            let text = turn_text(&session.read(cx).transcript.items, &copied);
+                            cards::copy(&text, cx)
+                        }),
                 )
                 .into_any_element(),
         )
@@ -3190,7 +3215,7 @@ impl ChatView {
                     .child(icon(icons::CHECKLIST, px(14.)).text_color(theme::foreground()))
                     .child("Claude's plan"),
             )
-            .child(markdown(format!("plan-{id}"), &plan, cx))
+            .child(text::markdown(format!("plan-{id}"), &plan))
             .child(if status == Answer::Pending {
                 div()
                     .flex()
@@ -3516,7 +3541,7 @@ fn item_parent(item: &ChatItem) -> Option<&str> {
     }
 }
 
-fn notice(error: bool, text: &str) -> AnyElement {
+fn notice(id: &str, error: bool, text: &str) -> AnyElement {
     div()
         .flex()
         .items_start()
@@ -3538,16 +3563,20 @@ fn notice(error: bool, text: &str) -> AnyElement {
                 muted()
             }),
         )
-        .child(div().flex_1().min_w_0().child(text.to_owned()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(text::plain(format!("notice-{id}"), text)),
+        )
         .into_any_element()
 }
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (all_items, busy, model, servers) = {
+        let (busy, model, servers) = {
             let s = self.session.read(cx);
             (
-                s.transcript.items.clone(),
                 s.busy,
                 s.transcript.model.clone(),
                 s.transcript.mcp_servers.clone(),
@@ -3570,93 +3599,22 @@ impl Render for ChatView {
             (false, Some(_)) => self.busy_since = None,
             _ => {}
         }
-        let last_id = all_items.last().map(|i| i.id().to_owned());
-        for item in &all_items {
-            if let ChatItem::Thinking { id, .. } = item {
-                let live = busy && last_id.as_deref() == Some(id.as_str());
-                match self.thinking.get_mut(id) {
-                    None if live => {
-                        self.thinking.insert(id.clone(), (Instant::now(), None));
-                    }
-                    Some((start, took @ None)) if !live => *took = Some(start.elapsed()),
-                    _ => {}
-                }
-            }
-        }
-        // The subagent opened, if it is still there.
-        let agent = self
-            .agent
-            .clone()
-            .and_then(|a| match all_items.iter().find(|i| i.id() == a) {
-                Some(ChatItem::Tool {
-                    input,
-                    status,
-                    result,
-                    ..
-                }) => Some((a, input.clone(), *status, result.clone())),
-                _ => None,
-            });
-        if agent.is_none() {
-            self.agent = None;
-        }
-        let cards = view_on(cx, "chat.view.agentCards");
-        // What is shown: the subagent's own items, or the chat without its subagents' (they are on their cards).
-        let items: Vec<ChatItem> = match &agent {
-            Some((a, ..)) => all_items
-                .iter()
-                .filter(|i| item_parent(i) == Some(a.as_str()))
-                .cloned()
-                .collect(),
-            None if cards => all_items
-                .iter()
-                .filter(|i| item_parent(i).is_none())
-                .cloned()
-                .collect(),
-            None => all_items.clone(),
-        };
-        // Find in Chat: only what holds the query.
-        let query = self
-            .find
-            .as_ref()
-            .map(|f| f.read(cx).value().trim().to_lowercase())
-            .filter(|q| !q.is_empty());
-        let items: Vec<ChatItem> = match &query {
-            Some(q) => items
-                .into_iter()
-                .filter(|i| item_text(i).to_lowercase().contains(q))
-                .collect(),
-            None => items,
-        };
+        let (query, found, agent) = self.lay_out_rows(busy, classic, cx);
         // A turn that ends while Studio is in the background flashes its taskbar button.
         if self.was_busy && !busy && !window.is_window_active() {
             flash(window);
         }
         self.was_busy = busy;
-        // New items follow the end of the chat, unless the user scrolled up.
-        if items.len() != self.seen {
-            let near_end = {
-                let max = f32::from(self.scroll.max_offset().y);
-                let at = -f32::from(self.scroll.offset().y);
-                max - at < 40.
-            };
-            if near_end || self.seen == 0 {
-                self.scroll.scroll_to_bottom();
-            }
-            self.seen = items.len();
-        } else if busy {
-            let max = f32::from(self.scroll.max_offset().y);
-            if max + f32::from(self.scroll.offset().y) < 60. {
-                self.scroll.scroll_to_bottom();
-            }
+        // The spinner and shimmer move while Claude works, a few times a second: each step draws the window.
+        if busy && !classic && self.tick.is_none() {
+            self.tick = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(TICK).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.tick = None;
+                    cx.notify();
+                });
+            }));
         }
-        // The spinner and shimmer move while Claude works.
-        if busy && !classic {
-            window.request_animation_frame();
-        }
-        let streaming = matches!(
-            items.last(),
-            Some(ChatItem::Text { .. } | ChatItem::Thinking { .. })
-        );
         let meter = usage::context_meter(cx);
         let header = (agent.is_none()
             && (model.is_some() || !servers.is_empty() || meter.is_some()))
@@ -3761,7 +3719,7 @@ impl Render for ChatView {
                         .text_size(px(11.))
                         .text_color(muted())
                         .child(match &query {
-                            Some(_) => format!("{} found", items.len()),
+                            Some(_) => format!("{found} found"),
                             None => String::new(),
                         }),
                 )
@@ -3777,7 +3735,7 @@ impl Render for ChatView {
                 )
         });
         // In a subagent: the way back, what it is, and what it was asked.
-        let agent_bar = agent.as_ref().map(|(_, input, status, _)| {
+        let agent_bar = agent.as_ref().map(|(input, status)| {
             let label = session::agent_label(input);
             div()
                 .flex()
@@ -3805,9 +3763,7 @@ impl Render for ChatView {
                         .child(icon(icons::ARROW_LEFT, px(13.)).text_color(theme::text_link()))
                         .child("Chat")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.agent = None;
-                            this.seen = 0;
-                            cx.notify();
+                            this.show_agent(None, cx);
                         })),
                 )
                 .child(icon(icons::CHEVRON_RIGHT, px(12.)).text_color(muted()))
@@ -3823,137 +3779,11 @@ impl Render for ChatView {
                 )
                 .child(status_mark(*status))
         });
-        let mut list: Vec<AnyElement> = Vec::new();
-        if let Some((a, input, _, _)) = &agent
-            && let Some(prompt) = input.get("prompt").and_then(Value::as_str)
-        {
-            list.push(
-                div()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
-                    .bg(colour::panel())
-                    .border_1()
-                    .border_color(colour::border())
-                    .child(
-                        div()
-                            .mb(px(4.))
-                            .font_family(theme::MONO_FONT)
-                            .text_size(px(10.5))
-                            .text_color(colour::label())
-                            .child("TASK"),
-                    )
-                    .child(markdown(format!("agent-prompt-{a}"), prompt, cx))
-                    .into_any_element(),
-            );
-        }
-        if items.is_empty() && agent.is_none() {
-            list.push(welcome());
-        }
-        let grouping = view_on(cx, "chat.view.groupTools");
-        let kept = view_on(cx, "chat.view.cards");
-        let plain_tool = |i: &ChatItem| {
-            matches!(i, ChatItem::Tool { name, status, .. }
-                if name != "TodoWrite"
-                    && !(kept && cards::keeps(name))
-                    && !(cards && session::is_agent_tool(name))
-                    && *status != ToolStatus::Running)
-        };
-        let mut i = 0;
-        while i < items.len() {
-            let item = &items[i];
-            if repeats_next_error(item, items.get(i + 1)) {
-                i += 1;
-                continue;
-            }
-            // Three or more finished tool calls in a row fold to one line, as Claude shows them.
-            if grouping && plain_tool(item) {
-                let run = items[i..].iter().take_while(|x| plain_tool(x)).count();
-                if run >= 3 {
-                    let key = format!("group-{}", item.id());
-                    let open = self.open.contains(&key);
-                    list.push(self.render_group(&key, &items[i..i + run], open, cx));
-                    if open {
-                        for x in &items[i..i + run] {
-                            if let Some(el) = self.render_item(x, cx) {
-                                list.push(div().ml(px(14.)).child(el).into_any_element());
-                            }
-                        }
-                    }
-                    i += run;
-                    continue;
-                }
-            }
-            if let Some(el) = self.render_item(item, cx) {
-                list.push(el);
-            }
-            i += 1;
-        }
-        // After a turn: Retry sends the last message again. One cut off (Studio closed meanwhile) can go on.
-        let ended = matches!(
-            items.last(),
-            Some(ChatItem::Result { .. } | ChatItem::Notice { error: true, .. })
-        );
-        if agent.is_none() && query.is_none() && !busy {
-            if self.session.read(cx).cut_off() {
-                list.push(self.render_cut_off(&items, cx));
-            } else if ended && let Some((text, pictures)) = self.last_sent(cx) {
-                list.push(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .text_size(px(11.))
-                        .text_color(muted())
-                        .child(
-                            div()
-                                .id("chat-retry")
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(theme::foreground()))
-                                .child("Retry")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.send_text(text.clone(), pictures.clone(), cx)
-                                })),
-                        )
-                        .into_any_element(),
-                );
-            }
-        }
-        // A finished subagent's answer to the chat.
-        if let Some((_, _, status, Some(result))) = &agent
-            && *status != ToolStatus::Running
-            && !result.is_empty()
-        {
-            list.push(
-                div()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(colour::border())
-                    .child(
-                        div()
-                            .mb(px(4.))
-                            .font_family(theme::MONO_FONT)
-                            .text_size(px(10.5))
-                            .text_color(colour::done())
-                            .child("REPORT"),
-                    )
-                    .child(markdown("agent-report", result, cx))
-                    .into_any_element(),
-            );
-        }
-        let agent_running = agent.as_ref().is_some_and(|a| a.2 == ToolStatus::Running);
-        if (busy && !streaming && agent.is_none())
-            || agent_running
-            || (busy && !classic && agent.is_none())
-        {
-            list.push(self.render_status(&items, cx));
-        }
         let wide = self.wide;
         let tasks = if wide {
             None
         } else {
-            self.render_task_panel(&all_items, busy, cx)
+            self.render_task_panel(busy, cx)
         };
         let stop = stop_card::render(self, cx).map(|card| {
             div()
@@ -3998,6 +3828,7 @@ impl Render for ChatView {
                     cx.notify();
                 }))
         });
+        let view = cx.entity();
         div()
             .id("chat-root")
             .relative()
@@ -4041,24 +3872,14 @@ impl Render for ChatView {
             .children(find_bar)
             .children(agent_bar)
             .child(
-                div()
-                    .id("chat-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(px(14.))
-                    .pt(px(8.))
-                    .pb(px(12.))
-                    .child(
-                        div()
-                            .w_full()
-                            .when(wide, |d| d.max_w(px(COLUMN)).mx_auto().pt(px(8.)))
-                            .flex()
-                            .flex_col()
-                            .gap(px(if classic { 10. } else { 8. }))
-                            .children(list.into_iter().map(|el| div().flex_shrink_0().child(el))),
-                    ),
+                div().id("chat-list").flex_1().min_h_0().child(
+                    list(self.list.clone(), move |ix, _, cx| {
+                        view.update(cx, |this, cx| this.render_row(ix, cx))
+                    })
+                    .size_full()
+                    .pt(px(if wide { 16. } else { 8. }))
+                    .pb(px(4.)),
+                ),
             )
             .children(tasks)
             .children(stop)
@@ -4073,7 +3894,256 @@ impl Render for ChatView {
     }
 }
 
+/// The subagent shown: what it was asked and whether it is done.
+type Agent = (Value, ToolStatus);
+
 impl ChatView {
+    /// The conversation's rows as they are now, and what changed of them told to the list: the query of Find in Chat
+    /// and how many items hold it, and the subagent shown.
+    fn lay_out_rows(
+        &mut self,
+        busy: bool,
+        classic: bool,
+        cx: &mut Context<Self>,
+    ) -> (Option<String>, usize, Option<Agent>) {
+        let items = &self.session.read(cx).transcript.items;
+        // How long each thinking block took, as seen here.
+        let last_id = items.last().map(ChatItem::id);
+        for item in items {
+            if let ChatItem::Thinking { id, .. } = item {
+                let live = busy && last_id == Some(id.as_str());
+                match self.thinking.get_mut(id) {
+                    None if live => {
+                        self.thinking.insert(id.clone(), (Instant::now(), None));
+                    }
+                    Some((start, took @ None)) if !live => *took = Some(start.elapsed()),
+                    _ => {}
+                }
+            }
+        }
+        // The subagent opened, if it is still there.
+        let agent = self.agent.as_ref().and_then(|a| {
+            items.iter().find_map(|i| match i {
+                ChatItem::Tool {
+                    id,
+                    input,
+                    status,
+                    result,
+                    ..
+                } if id == a => Some((
+                    (input.clone(), *status),
+                    result.as_ref().is_some_and(|r| !r.is_empty()),
+                )),
+                _ => None,
+            })
+        });
+        if self.agent.is_some() && agent.is_none() {
+            self.show_agent(None, cx);
+        }
+        // Find in Chat: only what holds the query.
+        let query = self
+            .find
+            .as_ref()
+            .map(|f| f.read(cx).value().trim().to_lowercase())
+            .filter(|q| !q.is_empty());
+        let look: Vec<bool> = [
+            "agentCards",
+            "groupTools",
+            "cards",
+            "tasks",
+            "thumbnails",
+            "status",
+            "highlightMcp",
+        ]
+        .iter()
+        .map(|k| view_on(cx, &format!("chat.view.{k}")))
+        .chain([classic])
+        .collect();
+        let s = self.session.read(cx);
+        let items = &s.transcript.items;
+        let (shown, found) = rows::of_items(
+            items,
+            &rows::Showing {
+                agent: self.agent.as_deref(),
+                agent_cards: look[0],
+                grouping: look[1],
+                kept_cards: look[2],
+                query: query.as_deref(),
+                open: &self.open,
+                images: &s.transcript.images,
+            },
+        );
+        let last = shown.last().and_then(|r| match r.kind {
+            RowKind::Item { ix, .. } => items.get(ix),
+            _ => None,
+        });
+        let streaming = matches!(
+            last,
+            Some(ChatItem::Text { .. } | ChatItem::Thinking { .. })
+        );
+        let ended = matches!(
+            last,
+            Some(ChatItem::Result { .. } | ChatItem::Notice { error: true, .. })
+        );
+        let mut rows = Vec::new();
+        if let Some(((input, _), _)) = &agent
+            && input.get("prompt").is_some_and(Value::is_string)
+        {
+            rows.push(Row::fixed(RowKind::Prompt));
+        }
+        if found == 0 && agent.is_none() {
+            rows.push(Row::fixed(RowKind::Welcome));
+        }
+        rows.extend(shown);
+        // After a turn: Retry sends the last message again. One cut off (Studio closed meanwhile) can go on.
+        if agent.is_none() && query.is_none() && !busy {
+            if s.cut_off() {
+                rows.push(Row::fixed(RowKind::CutOff));
+            } else if ended && self.last_sent(cx).is_some() {
+                rows.push(Row::fixed(RowKind::Retry));
+            }
+        }
+        let status = agent.as_ref().map(|a| a.0.1);
+        // A finished subagent's answer to the chat.
+        if status.is_some_and(|s| s != ToolStatus::Running) && agent.as_ref().is_some_and(|a| a.1) {
+            rows.push(Row::fixed(RowKind::Report));
+        }
+        if status == Some(ToolStatus::Running)
+            || (busy && agent.is_none() && (!streaming || !classic))
+        {
+            rows.push(Row::fixed(RowKind::Status));
+        }
+        let (gone, came, resized) = rows::changes(&self.rows, &rows);
+        if !gone.is_empty() || came > 0 {
+            self.list.splice(gone, came);
+        }
+        for ix in resized {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+        self.rows = rows;
+        // Rows out of sight keep the height they had.
+        if text::take_parsed(cx.entity_id(), cx) || self.look != look {
+            self.list.remeasure_items(0..self.rows.len());
+            self.look = look;
+        }
+        (query, found, agent.map(|a| a.0))
+    }
+
+    /// A row of the conversation, drawn when it comes into sight.
+    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(kind) = self.rows.get(ix).map(|r| r.kind.clone()) else {
+            return gpui_kit::Empty.into_any_element();
+        };
+        let mut set_in = false;
+        let element = match kind {
+            RowKind::Welcome => Some(welcome()),
+            RowKind::Status => Some(self.render_status(cx)),
+            RowKind::CutOff => Some(self.render_cut_off(cx)),
+            RowKind::Retry => self.render_retry(cx),
+            RowKind::Prompt | RowKind::Report => {
+                self.render_agent_text(kind == RowKind::Report, cx)
+            }
+            RowKind::Group(run) => {
+                let items = &self.session.read(cx).transcript.items;
+                let calls: Vec<(String, ToolStatus)> = run
+                    .iter()
+                    .filter_map(|n| match items.get(*n)? {
+                        ChatItem::Tool { name, status, .. } => Some((name.clone(), *status)),
+                        _ => None,
+                    })
+                    .collect();
+                run.first()
+                    .and_then(|n| items.get(*n))
+                    .map(rows::group_key)
+                    .map(|key| {
+                        let open = self.open.contains(&key);
+                        self.render_group(&key, &calls, open, cx)
+                    })
+            }
+            RowKind::Item { ix, indented } => {
+                set_in = indented;
+                let item = self.session.read(cx).transcript.items.get(ix).cloned();
+                item.and_then(|i| self.render_item(&i, cx))
+            }
+        };
+        let Some(element) = element else {
+            return gpui_kit::Empty.into_any_element();
+        };
+        let gap = if configuration::get_bool(cx, "chat.view.classic") {
+            10.
+        } else {
+            8.
+        };
+        div()
+            .w_full()
+            .px(px(14.))
+            .pb(px(gap))
+            .child(
+                div()
+                    .w_full()
+                    .when(self.wide, |d| d.max_w(px(COLUMN)).mx_auto())
+                    .child(div().when(set_in, |d| d.ml(px(14.))).child(element)),
+            )
+            .into_any_element()
+    }
+
+    /// What the subagent shown was asked, or what it answered.
+    fn render_agent_text(&self, report: bool, cx: &App) -> Option<AnyElement> {
+        let agent = self.agent.as_ref()?;
+        let items = &self.session.read(cx).transcript.items;
+        let text = items.iter().find_map(|i| match i {
+            ChatItem::Tool { id, result, .. } if report && id == agent => result.as_deref(),
+            ChatItem::Tool { id, input, .. } if id == agent => input.get("prompt")?.as_str(),
+            _ => None,
+        })?;
+        let (title, tint) = if report {
+            ("REPORT", colour::done())
+        } else {
+            ("TASK", colour::label())
+        };
+        Some(
+            div()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .when(!report, |d| d.bg(colour::panel()))
+                .border_1()
+                .border_color(colour::border())
+                .child(
+                    div()
+                        .mb(px(4.))
+                        .font_family(theme::MONO_FONT)
+                        .text_size(px(10.5))
+                        .text_color(tint)
+                        .child(title),
+                )
+                .child(text::markdown(format!("agent-{title}-{agent}"), text))
+                .into_any_element(),
+        )
+    }
+
+    fn render_retry(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (text, pictures) = self.last_sent(cx)?;
+        Some(
+            div()
+                .flex()
+                .justify_end()
+                .text_size(px(11.))
+                .text_color(muted())
+                .child(
+                    div()
+                        .id("chat-retry")
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme::foreground()))
+                        .child("Retry")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.send_text(text.clone(), pictures.clone(), cx)
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Over the input while an earlier message is edited: what sending does, and a way out.
     fn render_editing(&self, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.editing.as_ref()?;
@@ -4113,7 +4183,8 @@ impl ChatView {
     }
 
     /// Under a chat whose last turn was cut off: Continue, or the message again when Claude had not begun.
-    fn render_cut_off(&self, items: &[ChatItem], cx: &mut Context<Self>) -> AnyElement {
+    fn render_cut_off(&self, cx: &mut Context<Self>) -> AnyElement {
+        let items = &self.session.read(cx).transcript.items;
         let begun = !matches!(items.last(), Some(ChatItem::User { .. }));
         let (label, text) = if begun {
             ("Continue", "Claude was cut off here.")
@@ -4152,25 +4223,23 @@ impl ChatView {
     fn render_group(
         &mut self,
         key: &str,
-        run: &[ChatItem],
+        run: &[(String, ToolStatus)],
         open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut counts: Vec<(String, usize, bool)> = Vec::new();
         let mut failed = 0;
-        for item in run {
-            if let ChatItem::Tool { name, status, .. } = item {
-                if *status == ToolStatus::Error {
-                    failed += 1;
-                }
-                let (what, mcp) = match look::mcp_parts(name) {
-                    Some((server, _)) => (server.to_owned(), true),
-                    None => (name.clone(), false),
-                };
-                match counts.iter_mut().find(|c| c.0 == what && c.2 == mcp) {
-                    Some(c) => c.1 += 1,
-                    None => counts.push((what, 1, mcp)),
-                }
+        for (name, status) in run {
+            if *status == ToolStatus::Error {
+                failed += 1;
+            }
+            let (what, mcp) = match look::mcp_parts(name) {
+                Some((server, _)) => (server.to_owned(), true),
+                None => (name.clone(), false),
+            };
+            match counts.iter_mut().find(|c| c.0 == what && c.2 == mcp) {
+                Some(c) => c.1 += 1,
+                None => counts.push((what, 1, mcp)),
             }
         }
         let key = key.to_owned();
@@ -4223,10 +4292,7 @@ impl ChatView {
                 )
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !this.open.remove(&key) {
-                    this.open.insert(key.clone());
-                }
-                cx.notify();
+                this.toggle(&key, cx);
             }))
             .into_any_element()
     }
@@ -4239,6 +4305,30 @@ fn repeats_next_error(item: &ChatItem, next: Option<&ChatItem>) -> bool {
         (ChatItem::Text { text, .. }, Some(ChatItem::Result { is_error: true, text: Some(error), .. }))
             if text.trim() == error.trim()
     )
+}
+
+/// What Claude wrote in the turn that a result ended, as markdown.
+fn turn_text(items: &[ChatItem], result: &str) -> String {
+    let end = items.iter().position(|i| i.id() == result).unwrap_or(0);
+    let start = items[..end]
+        .iter()
+        .rposition(|i| {
+            matches!(
+                i,
+                ChatItem::User { queued: false, .. } | ChatItem::Result { .. }
+            )
+        })
+        .map_or(0, |n| n + 1);
+    let said: Vec<&str> = items[start..end]
+        .iter()
+        .filter_map(|i| match i {
+            ChatItem::Text {
+                text, parent: None, ..
+            } => Some(text.trim()),
+            _ => None,
+        })
+        .collect();
+    said.join("\n\n")
 }
 
 /// An item's words, for Find in Chat.
@@ -4468,7 +4558,7 @@ fn register_settings(cx: &mut App) {
                     "chat.view.thumbnails",
                     Kind::Boolean,
                     json!(true),
-                    "Show pictures (attached, read or returned by tools) as thumbnails; a click shows one large. Off: a count of them.",
+                    "Show pictures (attached, or returned by tools) as thumbnails; a click shows one large. Off: a count of them.",
                 )
                 .order(16),
             ],
