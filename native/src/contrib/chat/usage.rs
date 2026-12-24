@@ -314,6 +314,35 @@ pub struct Totals {
     pub tools: Vec<ToolTotal>,
 }
 
+/// What the context meter needs of the totals: it is drawn with every key typed.
+struct Fill {
+    turns: usize,
+    context: Option<u64>,
+    context_window: Option<u64>,
+}
+
+fn fill(items: &[ChatItem]) -> Fill {
+    let mut fill = Fill {
+        turns: 0,
+        context: None,
+        context_window: None,
+    };
+    for item in items {
+        if let ChatItem::Result {
+            is_error: false,
+            input_tokens: Some(_),
+            tokens,
+            ..
+        } = item
+        {
+            fill.turns += 1;
+            fill.context = tokens.context.or(fill.context);
+            fill.context_window = tokens.context_window.or(fill.context_window);
+        }
+    }
+    fill
+}
+
 pub fn totals(items: &[ChatItem]) -> Totals {
     let mut t = Totals::default();
     let mut tools: HashMap<String, ToolTotal> = HashMap::new();
@@ -511,13 +540,13 @@ pub struct Summary {
 
 /// How full the context is: the report when it is about the chat as it is now, else the latest turn's numbers.
 pub fn context_summary(cx: &App) -> Option<Summary> {
-    let (chat_id, items, _, _) = chat_now(cx)?;
-    let t = totals(&items);
+    let session = cx.try_global::<Chat>()?.session.read(cx);
+    let t = fill(&session.transcript.items);
     let report = cx
         .try_global::<UsageState>()
         .and_then(|s| s.report.as_ref())
-        .filter(|r| r.chat_id == chat_id);
-    let current = report.filter(|r| r.turns == t.turns.len() && r.context.total > 0);
+        .filter(|r| r.chat_id == session.id);
+    let current = report.filter(|r| r.turns == t.turns && r.context.total > 0);
     let (tokens, max) = match current {
         Some(r) => (
             r.context.total,

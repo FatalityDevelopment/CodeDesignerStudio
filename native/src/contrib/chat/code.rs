@@ -37,6 +37,20 @@ pub type Highlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightSty
 /// Coloured stretches of a text, in order.
 pub type Runs = Vec<(Range<usize>, HighlightStyle)>;
 
+/// The fence names of texts that are in no language: as they are, a tool's answer, a file as Read gives it.
+pub const PLAIN: &str = "studio-plain";
+const OUTPUT: &str = "studio-output";
+const NUMBERED: &str = "studio-numbered-";
+
+/// The fence name that has the highlighter colour a block so.
+pub fn fence_language(how: &As) -> String {
+    match how {
+        As::Output => OUTPUT.into(),
+        As::Lang(lang) => lang.clone(),
+        As::Numbered(lang) => format!("{NUMBERED}{lang}"),
+    }
+}
+
 fn coloured(spans: Vec<(Range<usize>, Rgba)>) -> Runs {
     spans
         .into_iter()
@@ -52,6 +66,15 @@ fn coloured(spans: Vec<(Range<usize>, Rgba)>) -> Runs {
 
 /// The styles of `code` in the language `lang`: Code Designer's languages in `palette`, the rest in `theme`.
 pub fn styles(lang: &str, code: &str, palette: &Palette, theme: &HighlightTheme) -> Runs {
+    if lang == PLAIN {
+        return Vec::new();
+    }
+    if let Some(lang) = lang.strip_prefix(NUMBERED) {
+        return numbered(lang, code, palette, theme);
+    }
+    if lang == OUTPUT {
+        return coloured(output_spans(code, palette));
+    }
     if matches!(
         lang.to_ascii_lowercase().as_str(),
         "listing"
@@ -353,10 +376,15 @@ pub enum As {
     Numbered(String),
 }
 
-/// A text's colours, and the addresses in it that are links.
-pub struct Shown {
-    pub runs: Runs,
-    pub links: Vec<(Range<usize>, u64)>,
+/// The addresses in what a tool answered.
+pub fn links(text: &str) -> Vec<(Range<usize>, u64)> {
+    suggest::addresses(text)
+        .into_iter()
+        .filter_map(|(a, b)| {
+            let address = crate::platform::ai_tools::parse_hex(&text[a..b])?;
+            Some((a..b, address))
+        })
+        .collect()
 }
 
 /// A line of a file Read gave: how long its number and the mark after it are.
@@ -405,8 +433,8 @@ fn numbered(lang: &str, text: &str, palette: &Palette, theme: &HighlightTheme) -
 
 /// A text's colours now, kept while neither it nor the colours change: a chat is drawn many times a second while
 /// Claude works.
-pub fn shown(text: &str, how: &As, cx: &App) -> Rc<Shown> {
-    type Kept = (Palette, Arc<HighlightTheme>, HashMap<u64, Rc<Shown>>);
+pub fn shown(text: &str, how: &As, cx: &App) -> Rc<Runs> {
+    type Kept = (Palette, Arc<HighlightTheme>, HashMap<u64, Rc<Runs>>);
     const MOST: usize = 256;
     thread_local! {
         static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) };
@@ -428,22 +456,11 @@ pub fn shown(text: &str, how: &As, cx: &App) -> Rc<Shown> {
             .2;
         map.entry(key)
             .or_insert_with(|| {
-                let runs = match how {
+                Rc::new(match how {
                     As::Output => coloured(output_spans(text, &palette)),
                     As::Lang(lang) => styles(lang, text, &palette, &theme),
                     As::Numbered(lang) => numbered(lang, text, &palette, &theme),
-                };
-                let links = match how {
-                    As::Output => suggest::addresses(text)
-                        .into_iter()
-                        .filter_map(|(a, b)| {
-                            let address = crate::platform::ai_tools::parse_hex(&text[a..b])?;
-                            Some((a..b, address))
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                Rc::new(Shown { runs, links })
+                })
             })
             .clone()
     })

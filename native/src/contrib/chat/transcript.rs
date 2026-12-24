@@ -653,14 +653,20 @@ impl Transcript {
                         .unwrap_or(false);
                     let content = block.get("content").unwrap_or(&Value::Null);
                     let text = result_text(content);
-                    let pictures: Vec<String> = content
+                    let mut pictures: Vec<String> = Vec::new();
+                    for picture in content
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter(|b| b.get("type").and_then(Value::as_str) == Some("image"))
                         .filter_map(super::images::store_block)
                         .map(|p| p.to_string_lossy().into_owned())
-                        .collect();
+                    {
+                        // Kept by content: one given twice is shown once.
+                        if !pictures.contains(&picture) {
+                            pictures.push(picture);
+                        }
+                    }
                     if !pictures.is_empty() {
                         self.images.insert(id.clone(), pictures);
                     }
