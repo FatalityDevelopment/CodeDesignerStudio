@@ -12,6 +12,7 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use gpui_kit::{
@@ -20,7 +21,7 @@ use gpui_kit::{
     RenderOnce, SharedString, StyleRefinement, Styled, ViewElement, Window,
     base::{
         TextSelection,
-        text::{CaretAffinity, TextView, TextViewState, TextViewStyle},
+        text::{CaretAffinity, TextView, TextViewMotion, TextViewState, TextViewStyle},
     },
     div,
     prelude::FluentBuilder,
@@ -88,6 +89,29 @@ pub struct ChatText {
     text: String,
     how: How,
     runs: Option<Runs>,
+    live: bool,
+}
+
+/// How long the words Claude writes take to come up, and how far apart those that came together start.
+const FADE: Duration = Duration::from_millis(280);
+const FADE_APART: Duration = Duration::from_millis(22);
+
+/// The longest word waited for (in bytes): writing without spaces is shown as it comes.
+const LONGEST_WORD: usize = 48;
+
+/// What to show of a text still being written: its whole words. One half there would change as its rest came: an
+/// address is a link only once all its digits are, and marks only once they are closed.
+pub fn whole_words(text: &str) -> &str {
+    let end = text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    if text.len() - end > LONGEST_WORD {
+        text
+    } else {
+        &text[..end]
+    }
 }
 
 /// Claude's markdown.
@@ -112,7 +136,14 @@ impl ChatText {
             text: text.to_owned(),
             how,
             runs: None,
+            live: false,
         }
+    }
+
+    /// Still being written: what is added to it fades in, word by word.
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = live;
+        self
     }
 
     /// Coloured as told.
@@ -211,7 +242,16 @@ impl RenderOnce for ChatText {
             let clickable = !links.is_empty();
             let state = match state {
                 Some(state) => {
-                    state.update(cx, |s, cx| s.set_text(&text, cx));
+                    state.update(cx, |s, cx| {
+                        if self.live {
+                            s.set_motion(
+                                TextViewMotion::default()
+                                    .with_stream_fade(FADE)
+                                    .with_stream_fade_stagger(FADE_APART),
+                            );
+                        }
+                        s.set_text(&text, cx)
+                    });
                     state
                 }
                 None => {
@@ -282,6 +322,7 @@ impl RenderOnce for ChatText {
                             .pt(px(32.))
                             .pb(px(10.))
                             .px(px(12.))
+                            .rounded(px(8.))
                             .text_size(px(12.)),
                     ),
                 )
@@ -296,7 +337,6 @@ impl RenderOnce for ChatText {
                         .or_else(|| crate::contrib::files::folder(cx));
                     links::open(url, folder, window, cx)
                 })
-                .text_size(px(13.))
                 .into_any_element();
         }
         // The style around it, over that of a block of code.
@@ -348,6 +388,16 @@ mod tests {
         let (block, at) = fenced("x", "```c\nb\n```");
         assert_eq!(block, "````x\n```c\nb\n```\n````");
         assert!(block[at..].starts_with("```c"));
+    }
+
+    #[test]
+    fn a_text_being_written_grows_by_whole_words() {
+        assert_eq!(whole_words("at 0x0012"), "at ");
+        assert_eq!(whole_words("at 0x00123450 "), "at 0x00123450 ");
+        assert_eq!(whole_words("one\ntw"), "one\n");
+        assert_eq!(whole_words("on"), "");
+        let long = "漢".repeat(20);
+        assert_eq!(whole_words(&long), long);
     }
 
     #[test]

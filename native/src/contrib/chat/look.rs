@@ -136,6 +136,39 @@ pub fn elapsed_text(d: Duration) -> String {
     }
 }
 
+/// A model as Claude's own apps name it: `claude-opus-5-5` → Opus 5.5. None for an id of another shape.
+pub fn model_name(id: &str) -> Option<String> {
+    let id = id.split('[').next()?.strip_prefix("claude-")?;
+    // A date at the end is the model's build.
+    let parts: Vec<&str> = id
+        .split('-')
+        .filter(|p| p.len() != 8 || !p.bytes().all(|b| b.is_ascii_digit()))
+        .collect();
+    let is_number = |p: &&&str| p.bytes().all(|b| b.is_ascii_digit());
+    let version: Vec<&str> = parts.iter().filter(is_number).copied().collect();
+    let family = parts.iter().find(|p| !is_number(p))?;
+    if version.len() + 1 != parts.len() {
+        return None;
+    }
+    let mut letters = family.chars();
+    let first = letters.next()?.to_uppercase();
+    let name = format!("{first}{}", letters.as_str());
+    Some(if version.is_empty() {
+        name
+    } else {
+        format!("{name} {}", version.join("."))
+    })
+}
+
+/// "Good morning", by the hour of the day.
+pub fn greeting(hour: i64) -> &'static str {
+    match hour {
+        5..12 => "Good morning",
+        12..18 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
 /// An MCP tool's server and tool (`mcp__ps2__read_memory` → ps2, read_memory).
 pub fn mcp_parts(name: &str) -> Option<(&str, &str)> {
     let rest = name.strip_prefix("mcp__")?;
