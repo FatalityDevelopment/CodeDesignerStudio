@@ -198,12 +198,17 @@ fn find_in(engine: Engine, explicit: Option<&Path>, folders: &[PathBuf]) -> Opti
     })
 }
 
+/// The path with the system's separators only: it is shown, and `start` of cmd takes it.
+fn native(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
 /// A program npm installed with its shims in `dir`.
 fn installed(engine: Engine, dir: &Path, folders: &[PathBuf]) -> Option<Launch> {
     // Windows keeps the packages beside the shims, the others in `lib`.
     let package = [dir.join("node_modules"), dir.join("../lib/node_modules")]
         .into_iter()
-        .map(|m| m.join(engine.package()))
+        .map(|m| native(&m.join(engine.package())))
         .find(|p| p.is_dir())?;
     match engine {
         Engine::Claude => None,
@@ -227,7 +232,7 @@ fn installed(engine: Engine, dir: &Path, folders: &[PathBuf]) -> Option<Launch> 
                 .map(|triple| triple.path().join("bin").join(&program))
                 .find(|p| p.is_file())
                 .map(|program| Launch {
-                    program,
+                    program: native(&program),
                     args: Vec::new(),
                 })
         }
@@ -834,7 +839,7 @@ pub mod tests {
         let node = put(&format!("node/{}", exe("node")));
         let gemini = find_in(Engine::Gemini, None, &folders).unwrap();
         assert_eq!(gemini.program, node);
-        assert_eq!(gemini.args, [script.display().to_string()]);
+        assert_eq!(gemini.args, [native(&script).display().to_string()]);
         // A path that is set and not there is not looked for elsewhere.
         let gone = root.join("gone.exe");
         assert_eq!(find_in(Engine::ChatGpt, Some(&gone), &folders), None);
