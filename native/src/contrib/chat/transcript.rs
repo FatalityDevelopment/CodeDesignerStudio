@@ -385,10 +385,14 @@ impl Transcript {
         format!("{prefix}-{now:x}-{:x}", self.counter)
     }
 
-    fn text_of(&self, id: &str) -> String {
-        match self.get(id) {
-            Some(ChatItem::Text { text, .. } | ChatItem::Thinking { text, .. }) => text.clone(),
-            _ => String::new(),
+    /// Adds what came next of a text or a thinking block, where it is; false when there is none yet.
+    fn add_to(&mut self, id: &str, more: &str) -> bool {
+        match self.at.get(id).map(|i| &mut self.items[*i]) {
+            Some(ChatItem::Text { text, .. } | ChatItem::Thinking { text, .. }) => {
+                text.push_str(more);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -531,22 +535,24 @@ impl Transcript {
                                 });
                             }
                             (_, Some("text_delta")) => {
-                                let text = self.text_of(&key)
-                                    + &delta.and_then(|d| s(d, "text")).unwrap_or_default();
-                                self.upsert(ChatItem::Text {
-                                    id: key,
-                                    text,
-                                    parent,
-                                });
+                                let text = delta.and_then(|d| s(d, "text")).unwrap_or_default();
+                                if !self.add_to(&key, &text) {
+                                    self.upsert(ChatItem::Text {
+                                        id: key,
+                                        text,
+                                        parent,
+                                    });
+                                }
                             }
                             (_, Some("thinking_delta")) => {
-                                let text = self.text_of(&key)
-                                    + &delta.and_then(|d| s(d, "thinking")).unwrap_or_default();
-                                self.upsert(ChatItem::Thinking {
-                                    id: key,
-                                    text,
-                                    parent,
-                                });
+                                let text = delta.and_then(|d| s(d, "thinking")).unwrap_or_default();
+                                if !self.add_to(&key, &text) {
+                                    self.upsert(ChatItem::Thinking {
+                                        id: key,
+                                        text,
+                                        parent,
+                                    });
+                                }
                             }
                             _ => {}
                         }

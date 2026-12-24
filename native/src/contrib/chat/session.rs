@@ -285,6 +285,9 @@ fn summary(path: &Path) -> Option<Summary> {
 /// While Claude works, the chat is saved this often, so a crash loses little of it.
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 
+/// While Claude writes, its words are shown this often.
+const TOLD_EVERY: Duration = Duration::from_millis(50);
+
 /// How long an ended Claude Code's last words (why it ended) are waited for.
 const LAST_WORDS: Duration = Duration::from_millis(500);
 
@@ -335,6 +338,8 @@ pub struct ChatSession {
     /// The user stopped this turn: its end is no error.
     interrupted: bool,
     saved_at: Option<Instant>,
+    /// What was written since is shown when this is done.
+    telling: Option<Task<()>>,
     /// How many times it was saved, and which of them the file holds: one written in the background never takes the
     /// place of a later one.
     saves: u64,
@@ -551,6 +556,7 @@ impl ChatSession {
             deleted: false,
             interrupted: false,
             saved_at: None,
+            telling: None,
             saves: 0,
             written: Arc::default(),
             process: None,
@@ -1172,9 +1178,13 @@ impl ChatSession {
             // The branch has its own conversation now.
             self.fork = None;
         }
-        self.track_edits();
-        self.track_patches(cx);
-        self.log_agents(cx);
+        // The next words of a text, many times a second, end no tool call: nothing to look through the chat for.
+        let words = line["event"]["type"] == "content_block_delta";
+        if !words {
+            self.track_edits();
+            self.track_patches(cx);
+            self.log_agents(cx);
+        }
         let kind = |k: &str| line.get(k).and_then(Value::as_str);
         // Now the conversation can be gone on with: kept at once, not only when the turn ends.
         if kind("type") == Some("system") && kind("subtype") == Some("init")
@@ -1191,8 +1201,28 @@ impl ChatSession {
             // The turn is over: what shows AI activity goes back (unless a queued message started another).
             cx.refresh_windows();
         }
+        if words {
+            self.tell_soon(cx);
+            return;
+        }
         cx.emit(Changed);
         cx.notify();
+    }
+
+    /// Shows what was written since a moment ago, all at once: each telling draws the window, and Claude's words
+    /// come faster than that is worth.
+    fn tell_soon(&mut self, cx: &mut Context<Self>) {
+        if self.telling.is_some() {
+            return;
+        }
+        self.telling = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOLD_EVERY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.telling = None;
+                cx.emit(Changed);
+                cx.notify();
+            });
+        }));
     }
 
     fn cwd(&self) -> Option<std::path::PathBuf> {
@@ -1955,6 +1985,50 @@ fn lost_conversation(result: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Claude's words come many times a second; what they add is shown together.
+    #[gpui_kit::test]
+    fn words_that_come_together_are_shown_together(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext;
+        let session = cx.update(|cx| {
+            cx.new(|_| {
+                let mut s = ChatSession::new("words-test".into());
+                s.mark_deleted();
+                s
+            })
+        });
+        let told = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = told.clone();
+        cx.update(|cx| {
+            cx.observe(&session, move |_, _| count.set(count.get() + 1))
+                .detach();
+        });
+        let event = |event: Value| json!({ "type": "stream_event", "event": event });
+        let delta = |text: &str| {
+            event(
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+            )
+        };
+        session.update(cx, |s, cx| {
+            s.handle(
+                event(json!({ "type": "message_start", "message": { "id": "m" } })),
+                cx,
+            );
+            for word in ["one ", "two ", "three"] {
+                s.handle(delta(word), cx);
+            }
+        });
+        cx.run_until_parked();
+        let before = told.get();
+        cx.executor().advance_clock(TOLD_EVERY);
+        cx.run_until_parked();
+        assert_eq!(told.get(), before + 1);
+        session.read_with(cx, |s, _| {
+            assert!(
+                matches!(s.transcript.items.as_slice(), [ChatItem::Text { text, .. }] if text == "one two three")
+            );
+        });
+    }
+
     #[test]
     fn an_older_save_does_not_take_the_place_of_a_later_one() {
         let path = std::env::temp_dir().join(format!("cds-save-{}.json", std::process::id()));
