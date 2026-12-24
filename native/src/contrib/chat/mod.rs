@@ -500,8 +500,13 @@ pub struct ChatView {
     wide: bool,
     /// Find in Chat (Ctrl+F): the query's field, while open.
     find: Option<Entity<gpui_kit::component::input::InputState>>,
-    /// The open folder's files, for @ (read when @ is typed, again after a while).
+    /// The open folder's files, for @ (read in the background when @ is typed, again after a while).
     files: Option<(Instant, Vec<String>)>,
+    files_look: Option<Task<()>>,
+    /// The suggestion chosen with the arrow keys, for this text of the input; None in its place: put away with Esc.
+    chosen: Option<(String, Option<usize>)>,
+    /// What was copied last, shown at its button for a moment.
+    copied: Option<(String, Task<()>)>,
     /// The message being asked differently: what is sent next begins a branch of the chat before it.
     editing: Option<String>,
     /// Busy at the last draw, to tell when a turn ends.
@@ -514,8 +519,15 @@ pub struct ChatView {
 /// How wide the conversation and the input get in a chat tab.
 const COLUMN: f32 = 860.;
 
-/// How often the spinner and shimmer move.
-const TICK: Duration = Duration::from_millis(60);
+/// How often the spinner and shimmer move, and in a window that is not in front.
+const TICK: Duration = Duration::from_millis(100);
+const TICK_BEHIND: Duration = Duration::from_millis(500);
+
+/// How long a Copy button shows that it did.
+const COPIED: Duration = Duration::from_millis(1500);
+
+/// How old the list of the folder's files may be.
+const FILES_KEPT: Duration = Duration::from_secs(30);
 
 impl ChatView {
     fn new(wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -523,15 +535,18 @@ impl ChatView {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
                 .submit_on_enter(true)
-                .placeholder("Ask Claude, or type / for commands")
+                .placeholder("Ask Claude, / for commands, @ for files")
         });
         let enter = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
-                // Enter puts in the first suggestion while there are some (after / or @), else sends.
-                match this.suggestions(cx).first().map(|m| m.insert.clone()) {
-                    Some(insert) => this.take_suggestion(&insert, window, cx),
-                    None => this.send(window, cx),
-                }
+                this.send(window, cx);
+            }
+            // What was chosen, or put away, was for the text before.
+            let text = this.input.read(cx).value();
+            if matches!(event, InputEvent::Change)
+                && this.chosen.as_ref().is_some_and(|(of, _)| **of != *text)
+            {
+                this.chosen = None;
             }
         });
         let session = session(cx);
@@ -553,6 +568,9 @@ impl ChatView {
             wide,
             find: None,
             files: None,
+            files_look: None,
+            chosen: None,
+            copied: None,
             editing: None,
             was_busy: false,
             tick: None,
@@ -606,22 +624,16 @@ impl ChatView {
     /// What the input suggests now (after / or @), at most 8.
     fn suggestions(&mut self, cx: &mut Context<Self>) -> Vec<crate::platform::ai_tools::Mention> {
         let text = self.input.read(cx).value().to_string();
+        if matches!(&self.chosen, Some((of, None)) if *of == text) {
+            return Vec::new();
+        }
         match suggest::typing(&text) {
             Some(suggest::Typing::Slash(q)) => {
                 let caps = session_capabilities(cx).or_else(|| capabilities(cx));
                 suggest::commands(caps.as_ref(), &q)
             }
             Some(suggest::Typing::Mention(q)) => {
-                let stale = self
-                    .files
-                    .as_ref()
-                    .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30));
-                if stale {
-                    let files = crate::contrib::files::folder(cx)
-                        .map(|f| suggest::folder_files(&f, 5000))
-                        .unwrap_or_default();
-                    self.files = Some((Instant::now(), files));
-                }
+                self.read_files(cx);
                 let mut out = crate::platform::ai_tools::mentions(cx, &q);
                 if let Some((_, files)) = &self.files {
                     out.extend(suggest::file_mentions(files, &q));
@@ -631,6 +643,92 @@ impl ChatView {
             }
             None => Vec::new(),
         }
+    }
+
+    /// Reads the open folder's files again when they were read a while ago. A big folder takes long: what was read
+    /// before is offered until then.
+    fn read_files(&mut self, cx: &mut Context<Self>) {
+        let fresh = |(at, _): &(Instant, _)| at.elapsed() < FILES_KEPT;
+        if self.files_look.is_some() || self.files.as_ref().is_some_and(fresh) {
+            return;
+        }
+        let folder = crate::contrib::files::folder(cx);
+        self.files_look = Some(cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_executor()
+                .spawn(async move {
+                    folder
+                        .map(|f| suggest::folder_files(&f, 5000))
+                        .unwrap_or_default()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.files = Some((Instant::now(), files));
+                this.files_look = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Which of `count` suggestions is chosen: the first until the arrow keys choose another.
+    fn choice(&self, count: usize, cx: &App) -> usize {
+        match &self.chosen {
+            Some((of, Some(i))) if *of == *self.input.read(cx).value() => {
+                (*i).min(count.saturating_sub(1))
+            }
+            _ => 0,
+        }
+    }
+
+    fn chosen_suggestion(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let suggestions = self.suggestions(cx);
+        let at = self.choice(suggestions.len(), cx);
+        suggestions.get(at).map(|m| m.insert.clone())
+    }
+
+    /// Up and Down in the suggestions, around their ends; false when there are none.
+    fn choose(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let count = self.suggestions(cx).len();
+        if count == 0 {
+            return false;
+        }
+        let at = self.choice(count, cx);
+        let next = if down { at + 1 } else { at + count - 1 } % count;
+        self.chosen = Some((self.input.read(cx).value().to_string(), Some(next)));
+        cx.notify();
+        true
+    }
+
+    /// Copies a text, and shows so at its button.
+    fn copy(&mut self, key: String, text: &str, cx: &mut Context<Self>) {
+        cards::copy(text, cx);
+        let shown = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((key, shown));
+        cx.notify();
+    }
+
+    /// A Copy button's picture: a tick for a moment after it was used.
+    fn copy_glyph(&self, key: &str) -> icons::Glyph {
+        match &self.copied {
+            Some((k, _)) if k == key => icons::CHECK,
+            _ => icons::COPY,
+        }
+    }
+
+    /// Puts a text in the input, to go on with.
+    fn start_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.input.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
     }
 
     /// Puts a suggestion in place of what was typed for it.
@@ -972,6 +1070,55 @@ fn button(
 }
 
 /// A small text button in a card's or a code block's corner.
+/// Quieter than [`muted`]: what is there when looked for.
+fn faint() -> Rgba {
+    Rgba { a: 0.6, ..muted() }
+}
+
+/// A small picture to click, as Claude's under a message.
+fn quiet_button(
+    id: impl Into<SharedString>,
+    glyph: icons::Glyph,
+    tip: &'static str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id.into())
+        .size(px(24.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::toolbar_hover()))
+        .child(icon(glyph, px(14.)).text_color(muted()))
+        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+}
+
+/// A round button of the input: Send and Stop.
+fn round_button(
+    id: &'static str,
+    glyph: icons::Glyph,
+    bg: Rgba,
+    colour: Rgba,
+    tip: &'static str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .size(px(26.))
+        .ml(px(4.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(bg)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(icon(glyph, px(15.)).text_color(colour))
+        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+}
+
 fn small_action(
     id: impl Into<SharedString>,
     label: &'static str,
@@ -1473,7 +1620,9 @@ impl ChatView {
                 let pictures = self.pictures(id, cx);
                 let item_id = id.clone();
                 let id = id.clone();
+                let group = SharedString::from(format!("message-{id}"));
                 div()
+                    .group(group.clone())
                     .flex()
                     .flex_col()
                     .items_end()
@@ -1485,13 +1634,8 @@ impl ChatView {
                                 .max_w(gpui_kit::relative(0.88))
                                 .px(px(12.))
                                 .py(px(8.))
-                                .rounded_tl(px(10.))
-                                .rounded_tr(px(10.))
-                                .rounded_bl(px(10.))
-                                .rounded_br(px(2.))
+                                .rounded(px(12.))
                                 .bg(theme::input_bg())
-                                .border_1()
-                                .border_color(theme::input_border())
                                 .when(*queued, |d| d.opacity(0.7))
                                 .children(stop_card::message(&id, text))
                                 .when(*queued, |d| {
@@ -1526,78 +1670,72 @@ impl ChatView {
                         let restorable = self.session.read(cx).can_restore(&id);
                         let (copy, edit) = (text.clone(), text.clone());
                         let (restore_id, edit_id) = (id.clone(), id.clone());
+                        let key = format!("copy-{id}");
+                        // Shown while the mouse is on the message; their room is always there.
                         d.child(
                             div()
                                 .flex()
-                                .gap(px(10.))
-                                .text_size(px(11.))
-                                .text_color(muted())
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("copy-{id}")))
-                                        .cursor_pointer()
-                                        .hover(|s| s.text_color(theme::foreground()))
-                                        .child("Copy")
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(
-                                                gpui_kit::ClipboardItem::new_string(copy.clone()),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("edit-msg-{id}")))
-                                        .cursor_pointer()
-                                        .hover(|s| s.text_color(theme::foreground()))
-                                        .child("Edit")
-                                        .tooltip(|w, cx| {
-                                            Tooltip::new("Ask this differently, in a branch of the chat from here")
-                                                .build(w, cx)
-                                        })
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, window, cx| {
-                                                let text = edit.clone();
-                                                let pictures = this
-                                                    .session
-                                                    .read(cx)
-                                                    .transcript
-                                                    .images
-                                                    .get(&edit_id)
-                                                    .cloned();
-                                                this.attachments = pictures.unwrap_or_default();
-                                                this.editing = Some(edit_id.clone());
-                                                cx.notify();
-                                                this.input.update(cx, |s, cx| {
-                                                    s.set_value(text, window, cx);
-                                                    s.focus(window, cx);
-                                                });
-                                            },
-                                        )),
-                                )
+                                .gap(px(2.))
+                                .mb(px(-8.))
+                                .opacity(0.)
+                                .group_hover(group.clone(), |s| s.opacity(1.))
                                 .when(restorable, |d| {
                                     d.child(
-                                        div()
-                                            .id(SharedString::from(format!("restore-{id}")))
-                                            .cursor_pointer()
-                                            .hover(|s| s.text_color(theme::foreground()))
-                                            .child("Restore Files to Before This")
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, _, cx| {
-                                                    let id = restore_id.clone();
-                                                    this.session
-                                                        .update(cx, |s, cx| s.restore_to(&id, cx));
-                                                },
-                                            )),
+                                        quiet_button(
+                                            format!("restore-{id}"),
+                                            icons::DISCARD,
+                                            "Restore the files to before this message",
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                let id = restore_id.clone();
+                                                this.session
+                                                    .update(cx, |s, cx| s.restore_to(&id, cx));
+                                            }),
+                                        ),
                                     )
-                                }),
+                                })
+                                .child(
+                                    quiet_button(
+                                        format!("edit-msg-{id}"),
+                                        icons::EDIT,
+                                        "Ask this differently, in a branch of the chat from here",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            let pictures = this
+                                                .session
+                                                .read(cx)
+                                                .transcript
+                                                .images
+                                                .get(&edit_id)
+                                                .cloned();
+                                            this.attachments = pictures.unwrap_or_default();
+                                            this.editing = Some(edit_id.clone());
+                                            this.start_with(&edit, window, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    quiet_button(key.clone(), self.copy_glyph(&key), "Copy")
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                this.copy(key.clone(), &copy, cx)
+                                            },
+                                        )),
+                                ),
                         )
                     })
                     .into_any_element()
             }
-            ChatItem::Text { id, text, parent } => div()
-                .when(parent.is_some() && self.agent.is_none(), |d| d.ml(px(18.)))
-                .child(text::markdown(format!("md-{id}"), text))
-                .into_any_element(),
+            ChatItem::Text { id, text, parent } => {
+                let live = self.is_live(id, cx);
+                let shown = if live { text::whole_words(text) } else { text };
+                div()
+                    .when(parent.is_some() && self.agent.is_none(), |d| d.ml(px(18.)))
+                    .child(text::markdown(format!("md-{id}"), shown).live(live))
+                    .into_any_element()
+            }
             ChatItem::Thinking { id, text, .. } => {
                 let open = self.open.contains(id);
                 let key = id.clone();
@@ -1757,7 +1895,7 @@ impl ChatView {
                     ));
                 }
                 if !configuration::get_bool(cx, "chat.view.classic") {
-                    return self.render_turn_footer(item);
+                    return self.render_turn_footer(item, cx);
                 }
                 let parts: Vec<String> = [
                     duration_ms.map(duration),
@@ -2070,6 +2208,12 @@ impl ChatView {
     }
 
     /// "Thought for 12s", a shimmering "Thinking…" while it goes on, or "Thinking" for a saved chat.
+    /// Whether Claude is still writing this item.
+    fn is_live(&self, id: &str, cx: &App) -> bool {
+        let s = self.session.read(cx);
+        s.busy && s.transcript.items.last().is_some_and(|i| i.id() == id)
+    }
+
     fn thinking_label(&self, id: &str, cx: &App) -> Vec<AnyElement> {
         let fancy = view_on(cx, "chat.view.status");
         match self.thinking.get(id) {
@@ -2660,11 +2804,8 @@ impl ChatView {
         let items = &self.session.read(cx).transcript.items;
         let last = items.iter().rev().find(|i| item_parent(i) == scope);
         let thinking = matches!(last, Some(ChatItem::Thinking { .. }));
-        let word = if thinking {
-            "Thinking"
-        } else {
-            look::verb(since, items.len() % 5)
-        };
+        // A thinking block says so itself, on its row.
+        let word = (!thinking).then(|| look::verb(since, items.len() % 5));
         let doing = items.iter().rev().find_map(|i| match i {
             ChatItem::Tool {
                 name,
@@ -2700,7 +2841,7 @@ impl ChatView {
                     .text_color(colour::claude())
                     .child(look::spinner_frame(since)),
             )
-            .child(shimmer_text(&format!("{word}…"), since, colour::claude()))
+            .children(word.map(|w| shimmer_text(&format!("{w}…"), since, colour::claude())))
             .child(
                 div()
                     .min_w_0()
@@ -2792,8 +2933,21 @@ impl ChatView {
         )
     }
 
-    /// A turn's cost and size as Claude shows it: small icon-and-value chips, the breakdown on hover.
-    fn render_turn_footer(&self, item: &ChatItem) -> Option<AnyElement> {
+    /// Whether this result ended the last turn, and nothing was sent since.
+    fn is_last_turn(&self, id: &str, cx: &App) -> bool {
+        let s = self.session.read(cx);
+        !s.busy
+            && s.transcript
+                .items
+                .iter()
+                .rev()
+                .find(|i| matches!(i, ChatItem::User { .. } | ChatItem::Result { .. }))
+                .is_some_and(|i| i.id() == id)
+    }
+
+    /// Under a turn, as Claude's: Copy and (the last one) Retry, then quietly its time and size, the breakdown on
+    /// hover.
+    fn render_turn_footer(&self, item: &ChatItem, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ChatItem::Result {
             id,
             cost_usd,
@@ -2805,14 +2959,6 @@ impl ChatView {
         } = item
         else {
             return None;
-        };
-        let chip = |glyph: crate::base::icons::Glyph, text: String, colour: Rgba| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(3.))
-                .child(icon(glyph, px(11.)).text_color(muted()))
-                .child(div().text_color(colour).child(text))
         };
         let mut tip = Vec::new();
         if let Some(ms) = duration_ms {
@@ -2843,60 +2989,55 @@ impl ChatView {
             tip.push(format!("Cost: ${c:.4}"));
         }
         let tip = tip.join("\n");
-        let cached = tokens.cache_read.filter(|n| *n > 0);
-        let (session, copied) = (self.session.clone(), id.clone());
+        let sizes: Vec<String> = [
+            duration_ms.map(duration),
+            input_tokens.map(|n| format!("{} in", count(n))),
+            output_tokens.map(|n| format!("{} out", count(n))),
+            cost_usd.map(|c| format!("${c:.3}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let key = format!("copy-turn-{id}");
+        let turn = id.clone();
+        let again = self
+            .is_last_turn(id, cx)
+            .then(|| self.last_sent(cx))
+            .flatten();
         Some(
             div()
                 .flex()
-                .justify_end()
+                .items_center()
+                .gap(px(2.))
+                // The buttons' pictures stand under the text's edge.
+                .ml(px(-5.))
+                .child(
+                    quiet_button(key.clone(), self.copy_glyph(&key), "Copy what Claude wrote")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let text = turn_text(&this.session.read(cx).transcript.items, &turn);
+                            this.copy(key.clone(), &text, cx)
+                        })),
+                )
+                .when_some(again, |d, (text, pictures)| {
+                    d.child(
+                        quiet_button("chat-retry", icons::REFRESH, "Ask again").on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.send_text(text.clone(), pictures.clone(), cx)
+                            }),
+                        ),
+                    )
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!("footer-{id}")))
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .max_w_full()
-                        .items_center()
-                        .gap(px(10.))
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(10.))
-                        .hover(|s| s.bg(rgba(0xffffff0a)))
-                        .font_family(theme::MONO_FONT)
-                        .text_size(px(10.5))
-                        .text_color(muted())
-                        .when_some(*duration_ms, |d, ms| {
-                            d.child(chip(icons::HISTORY, duration(ms), muted()))
-                        })
-                        .when_some(*input_tokens, |d, n| {
-                            d.child(chip(icons::ARROW_UP, count(n), colour::address()))
-                        })
-                        .when_some(*output_tokens, |d, n| {
-                            d.child(chip(icons::CHEVRON_DOWN, count(n), colour::label()))
-                        })
-                        .when_some(cached, |d, n| {
-                            d.child(chip(icons::DATABASE, count(n), muted()))
-                        })
-                        .when_some(*cost_usd, |d, c| {
-                            d.child(chip(icons::PULSE, format!("${c:.3}"), colour::target()))
-                        })
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("copy-turn-{id}")))
                         .px(px(6.))
-                        .py(px(2.))
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(11.))
-                        .text_color(muted())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme::foreground()))
-                        .child("Copy")
-                        .tooltip(|w, cx| Tooltip::new("Copy what Claude wrote").build(w, cx))
-                        .on_click(move |_, _, cx| {
-                            let text = turn_text(&session.read(cx).transcript.items, &copied);
-                            cards::copy(&text, cx)
-                        }),
+                        .text_color(faint())
+                        .hover(|s| s.text_color(muted()))
+                        .child(sizes.join(" · "))
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
                 )
                 .into_any_element(),
         )
@@ -3258,17 +3399,26 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn render_input(&mut self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_input(
+        &mut self,
+        busy: bool,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let picker = |id: &'static str,
                       key: &'static str,
                       choices: Vec<(String, String)>,
                       tip: String,
                       cx: &App| {
             let current = configuration::get_string(cx, key).to_string();
-            let label = choices
+            let label: String = choices
                 .iter()
                 .find(|c| c.0 == current)
-                .map(|c| c.1.clone())
+                .map(|c| {
+                    // A model by its name alone; its id is in the list.
+                    let id = c.1.rsplit(" · ").next().unwrap_or_default();
+                    look::model_name(id).unwrap_or(c.1.clone())
+                })
                 .unwrap_or(current.clone());
             gpui_kit::component::button::Button::new(id)
                 .label(label)
@@ -3349,15 +3499,16 @@ impl ChatView {
             .unwrap_or_default();
         let attachments = self.render_attachments(cx);
         let suggestions = self.suggestions(cx);
-        let first = suggestions.first().map(|m| m.insert.clone());
+        let chosen_at = self.choice(suggestions.len(), cx);
+        let ready = !self.input.read(cx).value().trim().is_empty() || !self.attachments.is_empty();
         let list = (!suggestions.is_empty()).then(|| {
             div()
-                .mb(px(4.))
-                .py(px(2.))
+                .mb(px(6.))
+                .p(px(4.))
                 .border_1()
                 .border_color(theme::input_border())
-                .rounded(px(4.))
-                .bg(theme::editor_bg())
+                .rounded(px(10.))
+                .bg(theme::input_bg())
                 .text_size(px(12.))
                 .children(suggestions.into_iter().enumerate().map(|(i, m)| {
                     let insert = m.insert.clone();
@@ -3366,9 +3517,10 @@ impl ChatView {
                         .flex()
                         .gap(px(8.))
                         .px(px(8.))
-                        .py(px(2.))
+                        .py(px(4.))
+                        .rounded(px(6.))
                         .cursor_pointer()
-                        .when(i == 0, |d| d.bg(rgba(0xffffff10)))
+                        .when(i == chosen_at, |d| d.bg(rgba(0xffffff14)))
                         .hover(|d| d.bg(rgba(0xffffff18)))
                         .child(div().font_family(theme::MONO_FONT).child(m.label))
                         .child(
@@ -3386,9 +3538,10 @@ impl ChatView {
                 .child(
                     div()
                         .px(px(8.))
+                        .pt(px(2.))
                         .text_size(px(10.5))
-                        .text_color(muted())
-                        .child("Enter puts in the first"),
+                        .text_color(faint())
+                        .child("↑ ↓ to choose · Enter to put in · Esc to close"),
                 )
         });
         div()
@@ -3399,8 +3552,8 @@ impl ChatView {
             .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
                 match e.keystroke.key.as_str() {
                     "tab" if !e.keystroke.modifiers.modified() => {
-                        if let Some(insert) = &first {
-                            this.take_suggestion(insert, window, cx);
+                        if let Some(insert) = this.chosen_suggestion(cx) {
+                            this.take_suggestion(&insert, window, cx);
                             cx.stop_propagation();
                         }
                     }
@@ -3411,10 +3564,32 @@ impl ChatView {
             // its MoveUp action, so it is caught on its way there).
             .capture_action(cx.listener(
                 |this, _: &gpui_kit::component::input::MoveUp, window, cx| {
-                    if this.input.read(cx).value().is_empty()
+                    if this.choose(false, cx) {
+                        cx.stop_propagation();
+                    } else if this.input.read(cx).value().is_empty()
                         && let Some((text, _)) = this.last_sent(cx)
                     {
                         this.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                        cx.stop_propagation();
+                    }
+                },
+            ))
+            .capture_action(
+                cx.listener(|this, _: &gpui_kit::component::input::MoveDown, _, cx| {
+                    if this.choose(true, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            // Enter puts in the chosen suggestion while there are some (after / or @), and does not reach the input: it
+            // would send what is typed of it.
+            .capture_action(cx.listener(
+                |this, e: &gpui_kit::component::input::Enter, window, cx| {
+                    if !e.shift
+                        && !e.secondary
+                        && let Some(insert) = this.chosen_suggestion(cx)
+                    {
+                        this.take_suggestion(&insert, window, cx);
                         cx.stop_propagation();
                     }
                 },
@@ -3423,19 +3598,40 @@ impl ChatView {
             .child(
                 div()
                     .border_1()
-                    .border_color(theme::input_border())
-                    .rounded(px(6.))
+                    .border_color(if focused {
+                        rgba(0xffffff38)
+                    } else {
+                        theme::input_border()
+                    })
+                    .rounded(px(14.))
+                    .pt(px(2.))
                     .bg(theme::input_bg())
                     .children(attachments)
-                    .child(Textarea::new(&self.input).appearance(false))
+                    .child(
+                        Textarea::new(&self.input)
+                            .appearance(false)
+                            .text_size(px(if self.wide { 14. } else { 13. })),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .gap(px(2.))
-                            .px(px(6.))
-                            .pb(px(6.))
+                            .px(px(8.))
+                            .pb(px(8.))
+                            .child(
+                                quiet_button(
+                                    "chat-attach",
+                                    icons::ADD,
+                                    "Attach pictures (or paste or drop them here)",
+                                )
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.pick_pictures(cx)
+                                    }),
+                                ),
+                            )
                             .child(picker(
                                 "chat-model",
                                 "chat.claude.model",
@@ -3463,38 +3659,42 @@ impl ChatView {
                                 cx,
                             ))
                             .child(div().flex_1())
-                            .child(
-                                crate::workbench::parts::action_button(
-                                    "chat-attach",
-                                    icons::DEVICE_CAMERA,
+                            .when(busy, |d| {
+                                d.child(
+                                    round_button(
+                                        "chat-stop",
+                                        icons::DEBUG_STOP,
+                                        rgba(0xffffff1f),
+                                        theme::foreground(),
+                                        "Stop (Esc)",
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.session.update(cx, |s, _| s.interrupt())
+                                        },
+                                    )),
                                 )
-                                .tooltip(|w, cx| {
-                                    Tooltip::new("Attach pictures (or paste or drop them here)")
-                                        .build(w, cx)
-                                })
-                                .on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.pick_pictures(cx)
-                                    }),
-                                ),
-                            )
-                            .child(if busy {
-                                crate::workbench::parts::action_button(
-                                    "chat-stop",
-                                    icons::DEBUG_STOP,
+                            })
+                            // While Claude works a message waits its turn.
+                            .when(!busy || ready, |d| {
+                                let (bg, colour) = if ready {
+                                    (colour::claude(), rgb(0xffffff))
+                                } else {
+                                    (rgba(0xffffff14), faint())
+                                };
+                                let tip = if busy {
+                                    "Send when Claude finishes (Enter)"
+                                } else {
+                                    "Send (Enter)"
+                                };
+                                d.child(
+                                    round_button("chat-send", icons::ARROW_UP, bg, colour, tip)
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                this.send(window, cx)
+                                            },
+                                        )),
                                 )
-                                .tooltip(|w, cx| Tooltip::new("Stop").build(w, cx))
-                                .on_click(cx.listener(
-                                    |this, _: &ClickEvent, _, cx| {
-                                        this.session.update(cx, |s, _| s.interrupt())
-                                    },
-                                ))
-                            } else {
-                                crate::workbench::parts::action_button("chat-send", icons::SEND)
-                                    .tooltip(|w, cx| Tooltip::new("Send (Enter)").build(w, cx))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.send(window, cx)
-                                    }))
                             }),
                     ),
             )
@@ -3607,8 +3807,13 @@ impl Render for ChatView {
         self.was_busy = busy;
         // The spinner and shimmer move while Claude works, a few times a second: each step draws the window.
         if busy && !classic && self.tick.is_none() {
+            let tick = if window.is_window_active() {
+                TICK
+            } else {
+                TICK_BEHIND
+            };
             self.tick = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TICK).await;
+                cx.background_executor().timer(tick).await;
                 let _ = this.update(cx, |this, cx| {
                     this.tick = None;
                     cx.notify();
@@ -3652,7 +3857,7 @@ impl Render for ChatView {
                             } else {
                                 colour::claude()
                             }))
-                            .child(m),
+                            .child(look::model_name(&m).unwrap_or(m)),
                     )
                 })
                 .when(!servers.is_empty(), |d| {
@@ -3829,6 +4034,46 @@ impl Render for ChatView {
                 }))
         });
         let view = cx.entity();
+        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        // Scrolled up: the way back to the end, and with it as it grows.
+        let end = self.rows.len().checked_sub(1);
+        let below = end.is_some_and(|row| {
+            self.list
+                .bounds_for_item(row)
+                .is_none_or(|b| b.bottom() > self.list.viewport_bounds().bottom() + px(8.))
+        });
+        let jump = (below && !self.list.is_following_tail()).then(|| {
+            div()
+                .absolute()
+                .bottom(px(8.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("chat-to-end")
+                        .debug_selector(|| "chat-to-end".into())
+                        .occlude()
+                        .size(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(theme::input_bg())
+                        .border_1()
+                        .border_color(theme::input_border())
+                        .shadow_md()
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(muted()))
+                        .child(icon(icons::ARROW_DOWN, px(16.)).text_color(theme::foreground()))
+                        .tooltip(|w, cx| Tooltip::new("To the end").build(w, cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.follow();
+                            cx.notify();
+                        })),
+                )
+        });
         div()
             .id("chat-root")
             .relative()
@@ -3836,7 +4081,7 @@ impl Render for ChatView {
             .flex()
             .flex_col()
             .min_h_0()
-            .text_size(px(13.))
+            .text_size(px(if wide { 14. } else { 13. }))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 let ks = &e.keystroke;
                 if ks.key == "f" && ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.shift
@@ -3855,7 +4100,10 @@ impl Render for ChatView {
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
-                    if this.preview.take().is_some()
+                    if !this.suggestions(cx).is_empty() {
+                        this.chosen = Some((this.input.read(cx).value().to_string(), None));
+                        cx.notify();
+                    } else if this.preview.take().is_some()
                         || this.find.take().is_some()
                         || this.editing.take().is_some()
                     {
@@ -3872,14 +4120,20 @@ impl Render for ChatView {
             .children(find_bar)
             .children(agent_bar)
             .child(
-                div().id("chat-list").flex_1().min_h_0().child(
-                    list(self.list.clone(), move |ix, _, cx| {
-                        view.update(cx, |this, cx| this.render_row(ix, cx))
-                    })
-                    .size_full()
-                    .pt(px(if wide { 16. } else { 8. }))
-                    .pb(px(4.)),
-                ),
+                div()
+                    .id("chat-list")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        list(self.list.clone(), move |ix, _, cx| {
+                            view.update(cx, |this, cx| this.render_row(ix, cx))
+                        })
+                        .size_full()
+                        .pt(px(if wide { 16. } else { 8. }))
+                        .pb(px(4.)),
+                    )
+                    .children(jump),
             )
             .children(tasks)
             .children(stop)
@@ -3888,7 +4142,7 @@ impl Render for ChatView {
                 div()
                     .w_full()
                     .when(wide, |d| d.max_w(px(COLUMN)).mx_auto().pb(px(8.)))
-                    .child(self.render_input(busy, cx)),
+                    .child(self.render_input(busy, focused, cx)),
             )
             .children(preview)
     }
@@ -3983,8 +4237,8 @@ impl ChatView {
         );
         let ended = matches!(
             last,
-            Some(ChatItem::Result { .. } | ChatItem::Notice { error: true, .. })
-        );
+            Some(ChatItem::Result { is_error, .. }) if *is_error || classic
+        ) || matches!(last, Some(ChatItem::Notice { error: true, .. }));
         let mut rows = Vec::new();
         if let Some(((input, _), _)) = &agent
             && input.get("prompt").is_some_and(Value::is_string)
@@ -4036,7 +4290,7 @@ impl ChatView {
         };
         let mut set_in = false;
         let element = match kind {
-            RowKind::Welcome => Some(welcome()),
+            RowKind::Welcome => Some(self.render_welcome(cx)),
             RowKind::Status => Some(self.render_status(cx)),
             RowKind::CutOff => Some(self.render_cut_off(cx)),
             RowKind::Retry => self.render_retry(cx),
@@ -4120,6 +4374,80 @@ impl ChatView {
                 .child(text::markdown(format!("agent-{title}-{agent}"), text))
                 .into_any_element(),
         )
+    }
+
+    /// An empty chat: a greeting, and what one might begin with.
+    fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        const BEGIN: [(&str, &str); 4] = [
+            (
+                "Look at the running game",
+                "Look at the running game and tell me what it is doing right now.",
+            ),
+            (
+                "Explain this project",
+                "Explain what this project does and how it is put together.",
+            ),
+            ("Find where a value is kept", "Find where the game keeps "),
+            ("Write a cheat", "Write a cheat that "),
+        ];
+        let since_1970 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let hour = (since_1970 + crate::platform::output::local_offset_seconds())
+            .div_euclid(3600)
+            .rem_euclid(24);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .px(px(10.))
+            .pt(px(if self.wide { 96. } else { 40. }))
+            .pb(px(24.))
+            .text_color(muted())
+            .child(icon(icons::SPARKLE, px(32.)).text_color(colour::claude()))
+            .child(
+                div()
+                    .text_size(px(if self.wide { 26. } else { 20. }))
+                    .text_color(theme::foreground())
+                    .child(look::greeting(hour)),
+            )
+            .child(div().text_center().child("How can I help you today?"))
+            .child(
+                div()
+                    .mt(px(8.))
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(8.))
+                    .children(BEGIN.iter().map(|(label, text)| {
+                        div()
+                            .id(SharedString::from(format!("begin-{label}")))
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(theme::input_border())
+                            .text_size(px(12.))
+                            .text_color(theme::foreground())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::list_hover()))
+                            .child(*label)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.start_with(text, window, cx)
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .mt(px(8.))
+                    .text_center()
+                    .text_size(px(11.))
+                    .text_color(faint())
+                    .child("Claude Code, with your own sign-in (claude auth login)"),
+            )
+            .into_any_element()
     }
 
     fn render_retry(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -4392,30 +4720,6 @@ fn flash(window: &Window) {
 
 #[cfg(not(windows))]
 fn flash(_: &Window) {}
-
-fn welcome() -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(8.))
-        .px(px(10.))
-        .py(px(24.))
-        .text_color(muted())
-        .child(icon(icons::SPARKLE, px(36.)).text_color(rgb(0xd97757)))
-        .child(div().text_size(px(16.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme::foreground()).child("Ask Claude"))
-        .child(div().text_center().line_height(px(19.)).child(
-            "Claude works in the open folder: it reads and edits files and runs commands. Edits and commands ask for your \
-             approval first.",
-        ))
-        .child(
-            div()
-                .text_center()
-                .text_size(px(12.))
-                .child("Uses Claude Code with your own sign-in (claude auth login). Shift+Enter starts a new line."),
-        )
-        .into_any_element()
-}
 
 /// The chat's view, made once.
 fn render_view(window: &mut Window, cx: &mut App) -> AnyElement {
