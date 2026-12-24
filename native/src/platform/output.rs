@@ -1,6 +1,8 @@
 //! Output channels, as `web/src/platform/output.ts`: features append lines to a named channel; the Output panel
 //! shows one channel at a time.
 
+use std::collections::HashMap;
+
 use gpui_kit::{App, Global, SharedString};
 
 pub const MAIN_CHANNEL: &str = "Code Designer Studio";
@@ -8,6 +10,8 @@ pub const MAIN_CHANNEL: &str = "Code Designer Studio";
 #[derive(Default)]
 pub struct Channels {
     pub channels: Vec<(SharedString, Vec<SharedString>)>,
+    /// How many lines each channel had before the first it still keeps.
+    gone: HashMap<SharedString, usize>,
     /// The Output panel drew these since the last line: the next one has it drawn again.
     shown: bool,
 }
@@ -23,6 +27,18 @@ pub fn note_shown(cx: &mut App) {
 }
 
 impl Global for Channels {}
+
+impl Channels {
+    /// A channel's lines, and the number of the first of them counted from the channel's beginning: that number
+    /// stays a line's own while older ones are dropped.
+    pub fn lines(&self, channel: &str) -> (usize, &[SharedString]) {
+        let lines = self.channels.iter().find(|(n, _)| n == channel);
+        (
+            self.gone.get(channel).copied().unwrap_or(0),
+            lines.map(|(_, l)| l.as_slice()).unwrap_or_default(),
+        )
+    }
+}
 
 pub fn timestamp() -> String {
     // Local wall time from the Windows clock, without a date crate.
@@ -90,7 +106,9 @@ pub fn append(cx: &mut App, channel: &str, line: impl Into<SharedString>) {
         lines.push(text);
     }
     if lines.len() >= MOST_LINES + DROPPED {
-        lines.drain(..lines.len() - MOST_LINES);
+        let drop = lines.len() - MOST_LINES;
+        lines.drain(..drop);
+        *channels.gone.entry(channel.to_owned().into()).or_default() += drop;
     }
     if std::mem::take(&mut channels.shown) {
         cx.refresh_windows();
@@ -120,12 +138,13 @@ pub fn notify_error(cx: &mut App, channel: &'static str, line: &str) {
 }
 
 pub fn clear(cx: &mut App, channel: &str) {
-    if let Some((_, lines)) = cx
-        .default_global::<Channels>()
+    let channels = cx.default_global::<Channels>();
+    if let Some((name, lines)) = channels
         .channels
         .iter_mut()
         .find(|(name, _)| name == channel)
     {
+        *channels.gone.entry(name.clone()).or_default() += lines.len();
         lines.clear();
     }
     cx.refresh_windows();
@@ -147,6 +166,12 @@ mod tests {
             assert_eq!(lines[0].as_ref(), DROPPED.to_string());
             let end: Vec<&str> = lines.iter().rev().take(4).map(|l| l.as_ref()).collect();
             assert_eq!(end, ["c", "b", "a", "11004"]);
+            // A line keeps its number.
+            let (first, lines) = cx.global::<Channels>().lines("t");
+            assert_eq!(lines[0].as_ref(), first.to_string());
+            clear(cx, "t");
+            append(cx, "t", "after");
+            assert_eq!(cx.global::<Channels>().lines("t").0, 11008);
         });
     }
 }

@@ -198,8 +198,8 @@ This lists both builds; "(native)" marks what only the native app has.
   Continue/Pause, Step Over, Step (one instruction), Step Out, Reset, Controller and Stop; drag its gripper sideways
   and it stays there (`debug.toolBarLocation`: floating or hidden). The Run view's Emulator card is grey while
   idle, green while running, red while paused and amber while an AI is at work (the chat, or an agent using
-  Studio's tools). Output follows its last line until you scroll up; a click in it, switching channel or coming back
-  to the window follows it again.
+  Studio's tools). Output follows its last line until you scroll up or select in it; a click on its last
+  line, switching channel or coming back to the window follows it again. Its text copies with Ctrl+C or its menu.
 - **Cheats** (native): the Run view's Cheats pane takes raw codes or Code Designer Script, compiles them with the
   emulator's own compiler (`ps2 cds compile - --json`) and sends them once or to its cheat engine. The Cheat Manager
   keeps a game's cheat lists (`cheats/<serial>/<list>.json` in the open folder, or Studio's folder with none open,
