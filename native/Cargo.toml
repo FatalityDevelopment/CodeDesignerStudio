@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The Map Editor, a program and repository of its own: its library, shown in tabs here. Moving to a newer one: README.md.
-map-editor-app = { git = "https://github.com/FatalityDevelopment/MapEditor", rev = "7fbda951a9c1f4553b92241335e07415b6537700" }
+map-editor-app = { git = "https://github.com/FatalityDevelopment/MapEditor", rev = "2d0965cc67ac88274c46f00a413c482a753e4980" }
 gpui-kit = { version = "=0.13.0", features = [
     "tree-sitter",
     "tree-sitter-bash",
