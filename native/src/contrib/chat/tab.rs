@@ -18,7 +18,9 @@ use gpui_kit::{
 };
 
 use super::{
-    ChatView, accounts, look,
+    ChatView, accounts,
+    engine::Engine,
+    look,
     look::colour,
     muted, session,
     transcript::{ChatItem, ToolStatus},
@@ -116,7 +118,12 @@ impl ChatTab {
             let asked = this.update(cx, |_, cx| {
                 (
                     crate::contrib::files::folder(cx),
-                    configuration::get_string(cx, "chat.claude.account").to_string(),
+                    match Engine::chosen(cx) {
+                        Engine::Claude => {
+                            configuration::get_string(cx, "chat.claude.account").to_string()
+                        }
+                        other => other.id().to_owned(),
+                    },
                 )
             });
             let Ok((folder, account)) = asked else {
@@ -311,6 +318,11 @@ pub fn git_branch(folder: &Path) -> Option<String> {
 
 /// The account the chat signs in with, as Accounts names it.
 fn account_name(chosen: &str) -> String {
+    match Engine::of_account(chosen) {
+        Engine::ChatGpt => return "ChatGPT (Codex's sign-in)".into(),
+        Engine::Gemini => return "Gemini".into(),
+        Engine::Claude => {}
+    }
     if chosen == "apiKey" {
         return "Anthropic API key".into();
     }
@@ -482,7 +494,7 @@ impl Render for ChatTab {
                 div()
                     .px(px(4.))
                     .text_color(muted())
-                    .child("No folder is open: Claude works in your home folder.")
+                    .child("No folder is open: the chat works in your home folder.")
                     .into_any_element(),
             ],
         };
@@ -502,7 +514,7 @@ impl Render for ChatTab {
 
         // Environment: who Claude is and what it may use.
         let setting = |key: &str| configuration::get_string(cx, key).to_string();
-        let model_name = model.unwrap_or_else(|| setting("chat.claude.model"));
+        let model_name = model.unwrap_or_else(|| setting(Engine::chosen(cx).model_key()));
         let failed = servers.iter().filter(|s| s.1 != "connected").count();
         let mcp = if servers.is_empty() {
             "starts with the next message".to_owned()
@@ -540,7 +552,10 @@ impl Render for ChatTab {
                 "chat-env-effort".into(),
                 icons::LIGHTBULB,
                 "Effort",
-                setting("chat.claude.effort"),
+                Engine::chosen(cx)
+                    .effort_key()
+                    .map(setting)
+                    .unwrap_or_else(|| "its own".into()),
                 None,
             ),
             row(

@@ -113,7 +113,7 @@ The same split as `web/src`:
   Export as .psu, Import (.psu, .max, .cbs, .sps, .xps, .psv, folders, drag and drop), Delete, Format; a change keeps
   a copy of the card beside it, and is refused while the card is in a running emulator. A disk's partitions and
   their PFS files with Export, read only. Reopen Editor With Text Editor shows such a file's bytes.
-- Chat: Claude in the secondary side bar (Ctrl+Alt+I; Ctrl+Alt+B shows the bar), running the Claude Code CLI
+- Chat: Claude, ChatGPT or Gemini in the secondary side bar (Ctrl+Alt+I; Ctrl+Alt+B shows the bar). Claude runs the Claude Code CLI
   directly in stream-json mode with your own sign-in, in the open folder. Replies stream in as Markdown; tool
   calls are cards with their input (edits as a diff) and result; approvals are answered in the chat (Allow,
   Always Allow, Deny), with cards for Claude's questions and plans; a turn ends with its time, tokens and cost.
@@ -156,7 +156,7 @@ The same split as `web/src`:
   Claude Code's conversation (`--fork-session`, from the message before it; `resume::branch_point`), or told what was
   said when there is none. The first chat stays, and files and the game are not put back.
 - An approval offers Always in This Project too: a command exactly as it was, a site, a tool, or edits of files inside
-  the folder (not its `.git`, `.claude`, `.mcp.json` or `CLAUDE.md`). It is kept with the user's state, never in the
+  the folder (not its `.git`, `.claude`, `.codex`, `.gemini`, `.mcp.json`, `CLAUDE.md` and the like). It is kept with the user's state, never in the
   folder, which could else allow itself things (`chat/allowed.rs`). Chat > Always Allowed in This Project... takes
   them back.
 - Cards for the game: a **patch** shows what a write to memory changed, before and after, as instructions where it is
@@ -165,13 +165,28 @@ The same split as `web/src`:
   deeper when asked and lists callers (`chat/graph_card.rs`). A **struct** (`struct_show`, `tool_struct_find`) shows
   its fields' values as the game runs, read only while it is on screen (`console/live_struct.rs`).
 - When the game stops at a breakpoint, watchpoint or exception, a card over the chat's input shows why, the code
-  there, the registers that code uses (changed ones marked) and who called it, with Ask Claude Why, Ask… (your own
+  there, the registers that code uses (changed ones marked) and who called it, with Ask Why, Ask… (your own
   question), Continue and the steps. It follows steps, goes when the game runs, folds and closes, and
   `chat.view.stops` turns it off (`chat/stop_card.rs`, read by `console/stopped.rs`). Run > Ask Claude Why the Game
   Stopped asks the same after any pause.
+- ChatGPT and Gemini in the chat (the first picker under the input, or `chat.engine`): each is its own program with its
+  own sign-in, spoken to over stdio and translated to and from Claude Code's messages (`chat/engine.rs`), so approvals,
+  diffs, Undo, Studio's tools and saved chats are the same.
+  - ChatGPT is OpenAI's Codex CLI (`codex app-server`, `chat/codex.rs`; `npm install -g @openai/codex`), with a ChatGPT
+    plan or an OpenAI API key, which Codex keeps. Ask and Edit automatically ask as with Claude; Auto works in Codex's
+    sandbox (the open folder, no network) and asks to go beyond it; Plan lets it only read.
+  - Gemini is Gemini CLI (`gemini --acp`, `chat/gemini.rs`; `npm install -g @google/gemini-cli`), with a Gemini API key
+    from Accounts or Gemini CLI's own sign-in. Its mode that asks about nothing (`yolo`) is never used. It starts no MCP
+    servers in a folder it does not trust: Chat > Trust This Folder for Gemini... asks first, since that also makes it
+    follow the folder's own `.gemini` settings. Google moved its AI plans from Gemini CLI to Antigravity, which is not
+    supported here.
+  - Choosing another engine goes on in a new conversation with the messages so far as text. What fills the context by
+    kind, agents, hooks and Agents & Skills are Claude Code's only; servers set up in Codex or Gemini CLI themselves are
+    switched off there, not by the chat's In chat switch.
 - Accounts (the account button, or the chat's title bar): Claude Code's install and each account's sign-in, Sign In
   (Claude Code's sign-in in its own window) and Sign Out, added Claude accounts (each in a configuration folder of
-  its own), which one the chat uses (chat.claude.account), and an Anthropic API key, shown masked.
+  its own), which one the chat uses (chat.claude.account), and an Anthropic API key, shown masked; Codex's ChatGPT sign-in, and a
+  Gemini API key.
   Kept in the same files as the web build's (a GitHub token saved there is shown to be removed: Studio does not use it).
 - MCP Servers: Code Designer's own servers (studio, those of features such as the Map Editor, and the emulator's debugger once its path is set), then Claude
   Code's (User, and the open folder's), each checked by connecting to it, with its tools, an In chat switch, and a

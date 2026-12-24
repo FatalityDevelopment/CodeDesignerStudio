@@ -9,9 +9,12 @@ mod cards;
 mod claude_info;
 pub mod code;
 mod code_actions;
+mod codex;
 mod customizations;
 mod display;
 mod edits;
+pub mod engine;
+mod gemini;
 mod graph_card;
 mod images;
 mod links;
@@ -36,7 +39,7 @@ mod view_tests;
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -75,6 +78,7 @@ use crate::{
 };
 use code::As;
 use display::{Diff, DiffKind, describe_tool, edit_diff, permission_question};
+use engine::Engine;
 use look::colour;
 use rows::{Kind as RowKind, Row};
 use session::{ChatSession, Decision, Options};
@@ -190,13 +194,14 @@ fn leave_working(session: Entity<ChatSession>, cx: &mut App) {
             return;
         }
         b.told = now.clone();
+        let name = session.read(cx).engine(cx).name();
         let text = match now {
             Told::Nothing => return,
-            Told::Asks(_) => format!("Claude needs your answer in \"{title}\"."),
+            Told::Asks(_) => format!("{name} needs your answer in \"{title}\"."),
             Told::Done => {
                 // Its process is not needed until the chat goes on; what it changed can still be undone.
                 session.update(cx, |s, _| s.stop());
-                format!("Claude finished in \"{title}\".")
+                format!("{name} finished in \"{title}\".")
             }
         };
         crate::platform::notifications::with_action(cx, text, "Open Chat", move |window, cx| {
@@ -304,7 +309,7 @@ fn manage_allowed(window: &mut Window, cx: &mut App) {
     if list.is_empty() {
         return crate::platform::notifications::info(
             cx,
-            "Nothing is always allowed in this project. Choose Always in This Project when Claude asks.",
+            "Nothing is always allowed in this project. Choose Always in This Project when the chat asks.",
         );
     }
     let items = list
@@ -320,7 +325,12 @@ fn manage_allowed(window: &mut Window, cx: &mut App) {
             }
         })
         .collect();
-    quick_input::show("Pick one for Claude to ask about again", items, window, cx);
+    quick_input::show(
+        "Pick one for the chat to ask about again",
+        items,
+        window,
+        cx,
+    );
 }
 
 /// Whether one of the chat's extras is on: its own setting, unless Classic view turns them all off.
@@ -383,14 +393,17 @@ fn delete(id: &str, cx: &mut App) {
 
 /// The options a message goes with: the chat's settings, in the open folder.
 fn options(cx: &App) -> Options {
-    let path = configuration::get_string(cx, "chat.claude.path");
+    let engine = Engine::chosen(cx);
+    let text = |key: &str| configuration::get_string(cx, key).to_string();
+    let path = text(engine.path_key());
     Options {
+        engine,
         cwd: crate::contrib::files::folder(cx),
         add_dir: None,
-        model: configuration::get_string(cx, "chat.claude.model").to_string(),
-        effort: configuration::get_string(cx, "chat.claude.effort").to_string(),
-        permission_mode: configuration::get_string(cx, "chat.claude.permissionMode").to_string(),
-        claude_path: (!path.is_empty()).then(|| path.to_string().into()),
+        model: text(engine.model_key()),
+        effort: engine.effort_key().map(text).unwrap_or_default(),
+        permission_mode: text("chat.claude.permissionMode"),
+        path: (!path.is_empty()).then(|| path.into()),
         mcp_config: app_servers(cx),
         disallowed: disabled_servers(cx)
             .into_iter()
@@ -398,9 +411,73 @@ fn options(cx: &App) -> Options {
             .map(|n| format!("mcp__{n}"))
             .collect(),
         allowed: looking_tools(cx),
-        auth: accounts::chat_auth(cx),
-        account: configuration::get_string(cx, "chat.claude.account").to_string(),
+        auth: match engine {
+            Engine::Claude => accounts::chat_auth(cx),
+            _ => Ok(accounts::Auth::Subscription(None)),
+        },
+        account: match engine {
+            Engine::Claude => text("chat.claude.account"),
+            other => other.id().to_owned(),
+        },
+        gemini_key: match engine {
+            Engine::Gemini => accounts::gemini_key(),
+            _ => Ok(None),
+        },
+        trusted: false,
     }
+}
+
+/// The folders the user lets Gemini CLI trust, kept with the user's own state: a folder cannot say it of itself.
+const GEMINI_TRUSTS: &str = "chat.gemini.trustedFolders";
+
+fn gemini_trusts() -> Vec<String> {
+    storage::get(GEMINI_TRUSTS)
+        .map(|v| engine::strings(&v))
+        .unwrap_or_default()
+}
+
+fn trusts_gemini(folder: &Path) -> bool {
+    gemini_trusts()
+        .iter()
+        .any(|f| edits::same(Path::new(f), folder))
+}
+
+/// Whether Gemini CLI works in a folder without Studio's tools, because nobody said it may trust it.
+fn gemini_distrusts(folder: &Path) -> bool {
+    gemini::trusted(folder, &session::home()) != Some(true)
+        && !(gemini::trusted(folder, &session::home()).is_none() && trusts_gemini(folder))
+}
+
+/// Asks whether Gemini CLI may trust a folder.
+fn trust_for_gemini(folder: PathBuf, window: &mut Window, cx: &mut App) {
+    if !gemini_distrusts(&folder) {
+        return crate::platform::notifications::info(cx, "Gemini CLI trusts this folder already.");
+    }
+    if gemini::trusted(&folder, &session::home()) == Some(false) {
+        return crate::platform::notifications::info(
+            cx,
+            "You told Gemini CLI not to trust this folder. Change that in Gemini CLI, with /permissions.",
+        );
+    }
+    let answer = crate::platform::dialogs::prompt(
+        window,
+        cx,
+        gpui_kit::PromptLevel::Warning,
+        &format!("Let Gemini CLI trust {}?", folder.display()),
+        Some(
+            "It then starts MCP servers here, which is how it gets Studio's tools. It also follows the folder's own \
+             .gemini settings and .env file, which can name programs to run: trust only a folder whose files you trust.",
+        ),
+        &["Trust Folder", "Cancel"],
+    );
+    cx.spawn(async move |_| {
+        if answer.await == Ok(0) {
+            let mut all = gemini_trusts();
+            all.push(folder.display().to_string());
+            storage::set(GEMINI_TRUSTS, json!(all));
+        }
+    })
+    .detach();
 }
 
 /// Studio's tools that only look (its features' read tools, and the UI's looking ones): Claude uses them without
@@ -504,6 +581,8 @@ pub struct ChatView {
     files: Option<(Instant, Vec<String>)>,
     /// The message being asked differently: what is sent next begins a branch of the chat before it.
     editing: Option<String>,
+    /// Whom the input's placeholder names.
+    asks: Engine,
     /// Busy at the last draw, to tell when a turn ends.
     was_busy: bool,
     /// The next step of the spinner and shimmer, while Claude works.
@@ -523,7 +602,7 @@ impl ChatView {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
                 .submit_on_enter(true)
-                .placeholder("Ask Claude, or type / for commands")
+                .placeholder(placeholder(Engine::chosen(cx)))
         });
         let enter = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -554,6 +633,7 @@ impl ChatView {
             find: None,
             files: None,
             editing: None,
+            asks: Engine::chosen(cx),
             was_busy: false,
             tick: None,
             _subscriptions: vec![enter],
@@ -608,8 +688,13 @@ impl ChatView {
         let text = self.input.read(cx).value().to_string();
         match suggest::typing(&text) {
             Some(suggest::Typing::Slash(q)) => {
-                let caps = session_capabilities(cx).or_else(|| capabilities(cx));
-                suggest::commands(caps.as_ref(), &q)
+                let engine = Engine::chosen(cx);
+                claude_info::ensure(engine, cx);
+                let caps = claude_info::answer(engine, cx);
+                let mut out = suggest::commands(caps.as_ref(), &q);
+                // Gemini CLI does it by itself, and only then.
+                out.retain(|m| engine != Engine::Gemini || m.insert != "/compact");
+                out
             }
             Some(suggest::Typing::Mention(q)) => {
                 let stale = self
@@ -1502,7 +1587,7 @@ impl ChatView {
                                             .gap(px(6.))
                                             .text_size(px(11.))
                                             .text_color(muted())
-                                            .child("Queued: sent when Claude finishes")
+                                            .child("Queued: sent when this turn ends")
                                             .child(
                                                 div()
                                                     .id(SharedString::from(format!("unqueue-{id}")))
@@ -1752,7 +1837,7 @@ impl ChatView {
                 if *is_error {
                     return Some(notice(
                         id,
-                        text.as_deref() != Some(session::STOPPED),
+                        !text.as_deref().is_some_and(session::is_stopped),
                         text.as_deref().unwrap_or("The request failed."),
                     ));
                 }
@@ -1883,7 +1968,7 @@ impl ChatView {
             .py(px(5.))
             .bg(rgba(0x00000030))
             .child(div().flex_1().child(match files.len() {
-                0 => "Claude changed the game".to_owned(),
+                0 => "The game was changed".to_owned(),
                 1 => "1 file changed".to_owned(),
                 n => format!("{n} files changed"),
             }))
@@ -1969,7 +2054,7 @@ impl ChatView {
                 .child(div().flex_1().text_color(muted()).child(if loaded {
                     "The game was put back to before this turn."
                 } else {
-                    "The game's state was saved before Claude changed it."
+                    "The game's state was saved before it was changed."
                 }))
                 .when(!loaded, |d| {
                     d.child(
@@ -2579,7 +2664,7 @@ impl ChatView {
                                 icons::CLOSE,
                             )
                             .tooltip(|w, cx| {
-                                Tooltip::new("Close (it comes back when Claude updates the tasks)")
+                                Tooltip::new("Close (it comes back when the tasks change)")
                                     .build(w, cx)
                             })
                             .on_click(cx.listener(
@@ -2892,7 +2977,7 @@ impl ChatView {
                         .cursor_pointer()
                         .hover(|s| s.text_color(theme::foreground()))
                         .child("Copy")
-                        .tooltip(|w, cx| Tooltip::new("Copy what Claude wrote").build(w, cx))
+                        .tooltip(|w, cx| Tooltip::new("Copy this answer").build(w, cx))
                         .on_click(move |_, _, cx| {
                             let text = turn_text(&session.read(cx).transcript.items, &copied);
                             cards::copy(&text, cx)
@@ -2990,6 +3075,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let d = describe_tool(tool, input);
+        let who = self.session.read(cx).engine(cx);
         let (a, b, c) = (id.to_owned(), id.to_owned(), id.to_owned());
         let project = self
             .session
@@ -3005,7 +3091,7 @@ impl ChatView {
                     .gap(px(6.))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(icon(d.icon, px(14.)).text_color(theme::foreground()))
-                    .child(div().min_w_0().child(permission_question(tool, input))),
+                    .child(div().min_w_0().child(permission_question(who.name(), tool, input))),
             )
             .child(call_input(id, tool, input, cx))
             .child(if status == Answer::Pending {
@@ -3061,6 +3147,7 @@ impl ChatView {
                 .and_then(Value::as_str)
                 .is_some_and(|text| chosen.get(text).is_some_and(|l| !l.is_empty()))
         });
+        let who = self.session.read(cx).engine(cx);
         let mut card = Self::permission_card(status).child(
             div()
                 .flex()
@@ -3068,7 +3155,7 @@ impl ChatView {
                 .gap(px(6.))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .child(icon(icons::COMMENT_DISCUSSION, px(14.)).text_color(theme::foreground()))
-                .child("Claude has a question"),
+                .child(format!("{} has a question", who.name())),
         );
         for (qi, q) in questions.iter().enumerate() {
             let text = q
@@ -3213,7 +3300,10 @@ impl ChatView {
                     .gap(px(6.))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(icon(icons::CHECKLIST, px(14.)).text_color(theme::foreground()))
-                    .child("Claude's plan"),
+                    .child(format!(
+                        "{}'s plan",
+                        self.session.read(cx).engine(cx).name()
+                    )),
             )
             .child(text::markdown(format!("plan-{id}"), &plan))
             .child(if status == Answer::Pending {
@@ -3258,7 +3348,12 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn render_input(&mut self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_input(
+        &mut self,
+        busy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let picker = |id: &'static str,
                       key: &'static str,
                       choices: Vec<(String, String)>,
@@ -3293,11 +3388,19 @@ impl ChatView {
         };
         use gpui_kit::component::Sizable;
         use gpui_kit::component::button::ButtonVariants;
+        let engine = Engine::chosen(cx);
+        if self.asks != engine {
+            self.asks = engine;
+            self.input.update(cx, |s, cx| {
+                s.set_placeholder(placeholder(engine), window, cx)
+            });
+        }
+        let engine_tip = "Who answers. The chat goes on with another one in a new conversation, which gets the messages so far as text.";
         // The account's models as Claude Code lists them (Opus · claude-opus-5-5), the chosen one kept when it is
         // not listed; the effort levels the chosen model takes.
-        claude_info::ensure(cx);
-        let models = claude_info::models(cx);
-        let current = configuration::get_string(cx, "chat.claude.model").to_string();
+        claude_info::ensure(engine, cx);
+        let models = claude_info::models(engine, cx);
+        let current = configuration::get_string(cx, engine.model_key()).to_string();
         let current = if current.is_empty() {
             "default".to_owned()
         } else {
@@ -3323,13 +3426,14 @@ impl ChatView {
             model_choices.push((current.clone(), label));
         }
         let chosen = models.iter().find(|m| m.value == current);
-        let model_tip = match (chosen, claude_info::problem(cx)) {
+        let model_tip = match (chosen, claude_info::problem(engine, cx)) {
             (Some(m), _) => format!("{}: {}\n{}", m.display_name, m.resolved, m.description),
             (None, Some(p)) => format!(
-                "The model the chat uses. Claude Code did not list the account's models: {p}"
+                "The model the chat uses. {} did not list its models: {p}",
+                engine.program()
             ),
-            (None, None) if claude_info::loading(cx) => {
-                "Asking Claude Code which models this account has…".into()
+            (None, None) if claude_info::loading(engine, cx) => {
+                format!("Asking {} which models there are…", engine.program())
             }
             _ => "The model the chat uses".into(),
         };
@@ -3437,21 +3541,34 @@ impl ChatView {
                             .px(px(6.))
                             .pb(px(6.))
                             .child(picker(
+                                "chat-engine",
+                                engine::SETTING,
+                                Engine::ALL
+                                    .iter()
+                                    .map(|e| (e.id().to_owned(), e.name().to_owned()))
+                                    .collect(),
+                                engine_tip.into(),
+                                cx,
+                            ))
+                            .child(picker(
                                 "chat-model",
-                                "chat.claude.model",
+                                engine.model_key(),
                                 model_choices,
                                 model_tip,
                                 cx,
                             ))
-                            .when(!effort_choices.is_empty(), |d| {
-                                d.child(picker(
-                                    "chat-effort",
-                                    "chat.claude.effort",
-                                    effort_choices,
-                                    "How hard Claude thinks before answering".into(),
-                                    cx,
-                                ))
-                            })
+                            .when_some(
+                                engine.effort_key().filter(|_| !effort_choices.is_empty()),
+                                |d, key| {
+                                    d.child(picker(
+                                        "chat-effort",
+                                        key,
+                                        effort_choices,
+                                        "How hard it thinks before answering".into(),
+                                        cx,
+                                    ))
+                                },
+                            )
                             .child(picker(
                                 "chat-mode",
                                 "chat.claude.permissionMode",
@@ -3459,7 +3576,7 @@ impl ChatView {
                                     .iter()
                                     .map(|(v, t)| (v.to_string(), t.to_string()))
                                     .collect(),
-                                "What Claude may do without asking".into(),
+                                "What it may do without asking".into(),
                                 cx,
                             ))
                             .child(div().flex_1())
@@ -3670,23 +3787,25 @@ impl Render for ChatView {
                 })
                 .child(div().flex_1())
                 .children(meter)
-                .child(
-                    div()
-                        .id("chat-compact")
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme::foreground()))
-                        .child("Compact")
-                        .tooltip(|w, cx| {
-                            Tooltip::new(
+                .children(
+                    (self.session.read(cx).engine(cx) != Engine::Gemini).then(|| {
+                        div()
+                            .id("chat-compact")
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme::foreground()))
+                            .child("Compact")
+                            .tooltip(|w, cx| {
+                                Tooltip::new(
                                 "Summarise the conversation so far, to free the context (/compact)",
                             )
                             .build(w, cx)
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if !this.session.read(cx).busy {
-                                this.send_text("/compact".into(), Vec::new(), cx);
-                            }
-                        })),
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if !this.session.read(cx).busy {
+                                    this.send_text("/compact".into(), Vec::new(), cx);
+                                }
+                            }))
+                    }),
                 )
                 .child(
                     div()
@@ -3888,7 +4007,7 @@ impl Render for ChatView {
                 div()
                     .w_full()
                     .when(wide, |d| d.max_w(px(COLUMN)).mx_auto().pb(px(8.)))
-                    .child(self.render_input(busy, cx)),
+                    .child(self.render_input(busy, window, cx)),
             )
             .children(preview)
     }
@@ -4036,7 +4155,7 @@ impl ChatView {
         };
         let mut set_in = false;
         let element = match kind {
-            RowKind::Welcome => Some(welcome()),
+            RowKind::Welcome => Some(welcome(self.session.read(cx).engine(cx))),
             RowKind::Status => Some(self.render_status(cx)),
             RowKind::CutOff => Some(self.render_cut_off(cx)),
             RowKind::Retry => self.render_retry(cx),
@@ -4187,9 +4306,9 @@ impl ChatView {
         let items = &self.session.read(cx).transcript.items;
         let begun = !matches!(items.last(), Some(ChatItem::User { .. }));
         let (label, text) = if begun {
-            ("Continue", "Claude was cut off here.")
+            ("Continue", "This answer was cut off here.")
         } else {
-            ("Send Again", "Claude had not answered this yet.")
+            ("Send Again", "This was not answered yet.")
         };
         div()
             .flex()
@@ -4393,7 +4512,18 @@ fn flash(window: &Window) {
 #[cfg(not(windows))]
 fn flash(_: &Window) {}
 
-fn welcome() -> AnyElement {
+fn placeholder(engine: Engine) -> String {
+    format!("Ask {}, or type / for commands", engine.name())
+}
+
+fn welcome(engine: Engine) -> AnyElement {
+    let sign_in = match engine {
+        Engine::Claude => "Uses Claude Code with your own sign-in (claude auth login).",
+        Engine::ChatGpt => "Uses OpenAI's Codex CLI with your own ChatGPT sign-in (codex login).",
+        Engine::Gemini => {
+            "Uses Gemini CLI with the Gemini API key in Accounts, or its own sign-in."
+        }
+    };
     div()
         .flex()
         .flex_col()
@@ -4403,16 +4533,17 @@ fn welcome() -> AnyElement {
         .py(px(24.))
         .text_color(muted())
         .child(icon(icons::SPARKLE, px(36.)).text_color(rgb(0xd97757)))
-        .child(div().text_size(px(16.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme::foreground()).child("Ask Claude"))
-        .child(div().text_center().line_height(px(19.)).child(
-            "Claude works in the open folder: it reads and edits files and runs commands. Edits and commands ask for your \
+        .child(div().text_size(px(16.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme::foreground()).child(format!("Ask {}", engine.name())))
+        .child(div().text_center().line_height(px(19.)).child(format!(
+            "{} works in the open folder: it reads and edits files and runs commands. Edits and commands ask for your \
              approval first.",
-        ))
+            engine.name()
+        )))
         .child(
             div()
                 .text_center()
                 .text_size(px(12.))
-                .child("Uses Claude Code with your own sign-in (claude auth login). Shift+Enter starts a new line."),
+                .child(format!("{sign_in} Shift+Enter starts a new line.")),
         )
         .into_any_element()
 }
@@ -4442,6 +4573,55 @@ fn register_settings(cx: &mut App) {
             order: 45,
             settings: vec![
                 s(
+                    engine::SETTING,
+                    Kind::Enum(vec![
+                        ("claude", Some("Claude, through Claude Code.")),
+                        ("chatgpt", Some("ChatGPT, through OpenAI's Codex CLI.")),
+                        ("gemini", Some("Gemini, through Gemini CLI.")),
+                    ]),
+                    json!("claude"),
+                    "Who answers in the chat. Each runs as its own program on this machine, with your own sign-in: see Accounts.",
+                )
+                .order(0)
+                .common(),
+                s(
+                    "chat.chatgpt.model",
+                    Kind::String,
+                    json!("default"),
+                    "The model ChatGPT uses in the chat: one Codex offers. default is Codex's own choice (its config.toml).",
+                )
+                .order(6),
+                s(
+                    "chat.chatgpt.effort",
+                    Kind::String,
+                    json!("default"),
+                    "How hard ChatGPT thinks before answering: a level its model takes (low, medium, high). default is the model's own.",
+                )
+                .order(7),
+                s(
+                    "chat.chatgpt.path",
+                    Kind::String,
+                    json!(""),
+                    "Path to OpenAI's Codex CLI (codex.exe). Empty finds it on PATH or where npm puts it.",
+                )
+                .browse(crate::platform::configuration::Browse::File)
+                .order(8),
+                s(
+                    "chat.gemini.model",
+                    Kind::String,
+                    json!("default"),
+                    "The model Gemini uses in the chat: one Gemini CLI offers. default is Gemini CLI's own choice.",
+                )
+                .order(9),
+                s(
+                    "chat.gemini.path",
+                    Kind::String,
+                    json!(""),
+                    "Path to Gemini CLI (gemini.cmd or its gemini.js). Empty finds it on PATH or where npm puts it.",
+                )
+                .browse(crate::platform::configuration::Browse::File)
+                .order(9),
+                s(
                     "chat.claude.account",
                     Kind::String,
                     json!("subscription"),
@@ -4468,11 +4648,11 @@ fn register_settings(cx: &mut App) {
                     Kind::Enum(vec![
                         ("ask", Some("Ask before editing files or running commands.")),
                         ("acceptEdits", Some("Edit files without asking; still ask before running commands.")),
-                        ("auto", Some("Claude Code decides which actions are safe to run without asking.")),
+                        ("auto", Some("Claude Code decides which actions are safe to run without asking. ChatGPT works in Codex's sandbox (the open folder, no network) and asks to go beyond it. Gemini does as with acceptEdits.")),
                         ("plan", Some("Only read and plan; change nothing.")),
                     ]),
                     json!("ask"),
-                    "What Claude may do without asking.",
+                    "What the chat may do without asking, whoever answers.",
                 )
                 .order(4),
                 s(
@@ -4487,7 +4667,7 @@ fn register_settings(cx: &mut App) {
                     "chat.disabledMcpServers",
                     Kind::Json,
                     json!([]),
-                    "MCP servers kept out of the chat, by name: their tools are not sent, which saves tokens. Code Designer Studio's own (studio) is not started at all.",
+                    "MCP servers kept out of the chat, by name: their tools are not sent, which saves tokens. Code Designer Studio's own (studio) is not started at all. Servers set up in Codex or Gemini CLI themselves are switched off there.",
                 )
                 .order(6),
                 s(
@@ -4502,21 +4682,21 @@ fn register_settings(cx: &mut App) {
                     "chat.view.status",
                     Kind::Boolean,
                     json!(true),
-                    "While Claude works, show its animated status: a spinner, a shimmering word, the time and what is running; thinking shows how long it took.",
+                    "While it works, show its animated status: a spinner, a shimmering word, the time and what is running; thinking shows how long it took.",
                 )
                 .order(11),
                 s(
                     "chat.studioContext",
                     Kind::Boolean,
                     json!(true),
-                    "Tell Claude with each message what Studio has: the game, where the emulator is paused (and the function), and the editor in front with what is selected.",
+                    "Tell the assistant with each message what Studio has: the game, where the emulator is paused (and the function), and the editor in front with what is selected.",
                 )
                 .order(20),
                 s(
                     "chat.view.tasks",
                     Kind::Boolean,
                     json!(true),
-                    "Pin Claude's task list above the input, with its progress (it can be folded or closed there).",
+                    "Pin the task list above the input, with its progress (it can be folded or closed there).",
                 )
                 .order(12),
                 s(
@@ -4551,7 +4731,7 @@ fn register_settings(cx: &mut App) {
                     "chat.view.stops",
                     Kind::Boolean,
                     json!(true),
-                    "Show a card above the input when the game stops at a breakpoint, watchpoint or exception: the code there, its registers, and Ask Claude Why.",
+                    "Show a card above the input when the game stops at a breakpoint, watchpoint or exception: the code there, its registers, and a button to ask why.",
                 )
                 .order(18),
                 s(
@@ -4568,16 +4748,18 @@ fn register_settings(cx: &mut App) {
 
 /// What Claude Code offers for this account and folder: models, agents, commands and skills.
 fn capabilities(cx: &App) -> Option<serde_json::Value> {
-    claude_info::answer(cx)
+    claude_info::answer(Engine::Claude, cx)
 }
 
-/// The running chat's own answer to `initialize`.
-fn session_capabilities(cx: &App) -> Option<serde_json::Value> {
+/// The running chat's own answer to `initialize`, when this engine gave it.
+fn session_capabilities(engine: Engine, cx: &App) -> Option<serde_json::Value> {
     cx.try_global::<Chat>()?
         .session
         .read(cx)
         .capabilities
         .clone()
+        // Claude Code does not name itself.
+        .filter(|c| Engine::from_id(c["engine"].as_str().unwrap_or_default()) == engine)
 }
 
 pub fn activate(cx: &mut App) {
@@ -4828,6 +5010,18 @@ pub fn activate(cx: &mut App) {
             &[],
         ),
         (
+            Command::new(
+                "workbench.action.chat.trustFolderForGemini",
+                "Trust This Folder for Gemini...",
+                |window, cx| {
+                    let folder = crate::contrib::files::folder(cx).unwrap_or_else(session::home);
+                    trust_for_gemini(folder, window, cx)
+                },
+            )
+            .category("Chat"),
+            &[],
+        ),
+        (
             Command::with_arg(
                 "workbench.action.chat.askAgain",
                 "Ask Again",
@@ -4928,6 +5122,8 @@ pub fn activate(cx: &mut App) {
                         crate::platform::notifications::info(cx, "That session cannot be read.");
                         return;
                     };
+                    // Only Claude Code can go on with it.
+                    configuration::update(cx, engine::SETTING, json!(Engine::Claude.id()));
                     let chat = cx.new(|_| chat);
                     open_session(chat, cx);
                     show(window, cx);

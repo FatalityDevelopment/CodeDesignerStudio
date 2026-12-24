@@ -37,6 +37,9 @@ This lists both builds; "(native)" marks what only the native app has.
   Deny). Connected to an emulator with an MCP server (Ps2Emulator, NdsEmulator, XboxEmulator), it also gets that
   emulator's debugger tools. Chats are saved and resume.
   Assembly, listings and memory are coloured as in the Disassembly, and listings, cheats and labels show as cards.
+- **ChatGPT and Gemini in the chat** (native): pick who answers under the input. ChatGPT runs OpenAI's Codex CLI with
+  your ChatGPT sign-in or OpenAI key; Gemini runs Gemini CLI with a Gemini API key. Both get Studio's tools, and ask
+  before edits, commands and writes to the game as Claude does. Sign in on the Accounts page (`native/README.md`).
 - **Claude uses the workbench as you do:** every chat gets Studio's own MCP server (`studio`,
   `server/src/mcp/studio.ts`), whose tools run in the Studio window used last: `ui_state` (editors, side bars,
   panel, what is open on top, the emulator), `ui_snapshot` (the visible UI as an outline, every control numbered),
