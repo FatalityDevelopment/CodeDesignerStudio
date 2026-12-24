@@ -49,7 +49,8 @@ This lists both builds; "(native)" marks what only the native app has.
   each file or all, and click a file for a diff of Claude's changes (Keep / Undo in its title bar). Hovering your
   message offers Restore, which puts every file Claude changed since then back as it was.
 - **In the chat:** Claude's plan (TodoWrite) as a checklist, its thinking (collapsed), hook runs, time and tokens
-  per turn; code blocks have Copy, Insert at Cursor and Run in Terminal. Add Context attaches workspace files, the
+  per turn; code blocks have Copy, Insert at Cursor and Run in Terminal. All its text, tool
+  calls and their results included, is selected with the mouse and copied with Ctrl+C. Add Context attaches workspace files, the
   selection or the current file. The tools picker turns tools (built-in and each MCP server's) off for new
   messages (`chat.disabledTools`).
 - **As Claude Code does:** images pasted or dropped on the input go to Claude as images and show in your
@@ -198,8 +199,8 @@ This lists both builds; "(native)" marks what only the native app has.
   Continue/Pause, Step Over, Step (one instruction), Step Out, Reset, Controller and Stop; drag its gripper sideways
   and it stays there (`debug.toolBarLocation`: floating or hidden). The Run view's Emulator card is grey while
   idle, green while running, red while paused and amber while an AI is at work (the chat, or an agent using
-  Studio's tools). Output follows its last line until you scroll up; a click in it, switching channel or coming back
-  to the window follows it again.
+  Studio's tools). Output follows its last line until you scroll up or select in it; a click on its last
+  line, switching channel or coming back to the window follows it again. Its text copies with Ctrl+C or its menu.
 - **Cheats** (native): the Run view's Cheats pane takes raw codes or Code Designer Script, compiles them with the
   emulator's own compiler (`ps2 cds compile - --json`) and sends them once or to its cheat engine. The Cheat Manager
   keeps a game's cheat lists (`cheats/<serial>/<list>.json` in the open folder, or Studio's folder with none open,

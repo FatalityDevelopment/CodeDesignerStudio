@@ -1,7 +1,7 @@
 //! The patch card: memory of the game Claude changed, before and after side by side, with Undo.
 
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
+    AnyElement, Entity, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgba,
 };
 use serde_json::Value;
@@ -49,7 +49,7 @@ fn differ(old: &str, new: &str) -> Vec<bool> {
         .collect()
 }
 
-pub(super) fn render(value: &Value, session: Entity<ChatSession>, cx: &App) -> Option<AnyElement> {
+pub(super) fn render(value: &Value, session: Entity<ChatSession>) -> Option<AnyElement> {
     let s = |k: &str| value.get(k).and_then(Value::as_str);
     let id = s("id")?.to_owned();
     let address = value.get("address")?.as_u64()?;
@@ -104,7 +104,7 @@ pub(super) fn render(value: &Value, session: Entity<ChatSession>, cx: &App) -> O
                                     }),
                             )
                             .child(
-                                code_block(format!("{title}-text-{id}"), text, &As::Output, cx)
+                                code_block(format!("{title}-text-{id}"), text, &As::Output)
                                     .relative()
                                     .py(px(PAD))
                                     .line_height(px(LINE))

@@ -114,6 +114,10 @@ pub fn list_hover() -> Rgba {
 pub fn list_inactive_selection() -> Rgba {
     rgb(0x37373d)
 }
+/// Selected text (`editor.selectionBackground`).
+pub fn selection_bg() -> Rgba {
+    rgb(0x264f78)
+}
 pub fn toolbar_hover() -> Rgba {
     rgba(0x5a5d5e50)
 }
@@ -204,7 +208,7 @@ pub fn apply(cx: &mut gpui_kit::App) {
     c.input = h(input_border());
     c.ring = h(focus_border());
     c.caret = h(rgb(0xaeafad));
-    c.selection = h(rgb(0x264f78));
+    c.selection = h(selection_bg());
     c.primary = h(button_bg());
     c.primary_hover = h(button_hover());
     c.primary_foreground = h(button_fg());

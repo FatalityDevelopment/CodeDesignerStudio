@@ -228,7 +228,7 @@ pub fn is_chat_id(id: &str) -> bool {
 }
 
 /// A saved chat's title and when it last changed, for the chats list.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Summary {
     pub id: String,
     pub title: String,
@@ -240,34 +240,33 @@ pub struct Summary {
 /// A saved chat's file as it was last read: when it changed, its size, and what it says.
 type ReadFile = (Option<SystemTime>, u64, Option<Summary>);
 
-/// Saved chats, newest first. Views ask while they draw, so a file is read again only once it has changed.
+/// Saved chats, newest first. A file is read again only once it has changed; that can take a while, so what is
+/// drawn asks from the background.
 pub fn list_chats() -> Vec<Summary> {
-    thread_local! {
-        static READ: std::cell::RefCell<HashMap<PathBuf, ReadFile>> = Default::default();
-    }
+    static READ: Mutex<Option<HashMap<PathBuf, ReadFile>>> = Mutex::new(None);
     let files = std::fs::read_dir(chats_dir())
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"));
-    let mut out: Vec<Summary> = READ.with(|read| {
-        let mut read = read.borrow_mut();
-        let mut now = HashMap::new();
-        for file in files {
-            let path = file.path();
-            let (at, len) = file
-                .metadata()
-                .map(|m| (m.modified().ok(), m.len()))
-                .unwrap_or_default();
-            let entry = match read.remove(&path) {
-                Some(known) if known.0 == at && known.1 == len => known,
-                _ => (at, len, summary(&path)),
-            };
-            now.insert(path, entry);
-        }
-        *read = now;
-        read.values().filter_map(|r| r.2.clone()).collect()
-    });
+    let mut guard = READ.lock().unwrap_or_else(|e| e.into_inner());
+    let mut read = guard.take().unwrap_or_default();
+    let mut now = HashMap::new();
+    for file in files {
+        let path = file.path();
+        let (at, len) = file
+            .metadata()
+            .map(|m| (m.modified().ok(), m.len()))
+            .unwrap_or_default();
+        let entry = match read.remove(&path) {
+            Some(known) if known.0 == at && known.1 == len => known,
+            _ => (at, len, summary(&path)),
+        };
+        now.insert(path, entry);
+    }
+    let mut out: Vec<Summary> = now.values().filter_map(|r| r.2.clone()).collect();
+    *guard = Some(now);
+    drop(guard);
     out.sort_by_key(|c| std::cmp::Reverse(c.updated));
     out
 }
@@ -336,6 +335,10 @@ pub struct ChatSession {
     /// The user stopped this turn: its end is no error.
     interrupted: bool,
     saved_at: Option<Instant>,
+    /// How many times it was saved, and which of them the file holds: one written in the background never takes the
+    /// place of a later one.
+    saves: u64,
+    written: Arc<Mutex<u64>>,
     process: Option<Process>,
     runs: u64,
     stderr: Arc<Mutex<String>>,
@@ -359,6 +362,28 @@ pub struct ChatSession {
     logged: AgentLog,
     /// The files Claude changed each turn, and the game states kept before it changed the game (Keep / Undo).
     pub edits: super::edits::EditTracker,
+}
+
+/// One save of a chat, to write.
+struct Save {
+    path: PathBuf,
+    number: u64,
+    written: Arc<Mutex<u64>>,
+}
+
+impl Save {
+    fn write(self, saved: Value) {
+        let text = saved.to_string();
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if *written > self.number {
+            return;
+        }
+        *written = self.number;
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = crate::base::safe_file::write_quick(&self.path, text.as_bytes());
+    }
 }
 
 /// What of the subagents is already written to Output, Claude Agents.
@@ -526,6 +551,8 @@ impl ChatSession {
             deleted: false,
             interrupted: false,
             saved_at: None,
+            saves: 0,
+            written: Arc::default(),
             process: None,
             runs: 0,
             stderr: Arc::new(Mutex::new(String::new())),
@@ -690,6 +717,8 @@ impl ChatSession {
     /// Not saved again: its file was deleted.
     pub fn mark_deleted(&mut self) {
         self.deleted = true;
+        // Nor by a save still being written.
+        *self.written.lock().unwrap_or_else(|e| e.into_inner()) = u64::MAX;
     }
 
     /// Whether Claude was cut off: the chat closed, or Claude Code ended, before the last turn did.
@@ -713,24 +742,54 @@ impl ChatSession {
     }
 
     pub fn save(&mut self) {
-        if self.transcript.items.is_empty() || self.deleted {
+        if let Some(save) = self.start_save() {
+            save.write(self.to_saved());
+        }
+    }
+
+    /// Saves as it is now, written in the background: a long chat takes a while to write, and Claude's work saves
+    /// it again and again.
+    fn save_soon(&mut self) {
+        let Some(save) = self.start_save() else {
             return;
+        };
+        let items = self.transcript.items.clone();
+        let mut saved = self.saved_without_items();
+        std::thread::spawn(move || {
+            saved["items"] = items.iter().map(ChatItem::to_json).collect();
+            save.write(saved);
+        });
+    }
+
+    fn start_save(&mut self) -> Option<Save> {
+        if self.transcript.items.is_empty() || self.deleted {
+            return None;
         }
         self.saved_at = Some(Instant::now());
-        let dir = chats_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = crate::base::safe_file::write_quick(
-            &dir.join(format!("{}.json", self.id)),
-            self.to_saved().to_string().as_bytes(),
-        );
+        self.saves += 1;
+        Some(Save {
+            path: chats_dir().join(format!("{}.json", self.id)),
+            number: self.saves,
+            written: self.written.clone(),
+        })
     }
 
     fn to_saved(&self) -> Value {
+        let mut saved = self.saved_without_items();
+        saved["items"] = self
+            .transcript
+            .items
+            .iter()
+            .map(ChatItem::to_json)
+            .collect();
+        saved
+    }
+
+    fn saved_without_items(&self) -> Value {
         json!({
             "id": self.id, "title": self.title, "created": self.created, "updated": self.updated,
             "sessionId": self.transcript.session_id,
             "fork": self.fork,
-            "items": self.transcript.items.iter().map(ChatItem::to_json).collect::<Vec<_>>(),
             "account": self.account,
             "folder": self.folder,
             "images": self.transcript.images,
@@ -1121,13 +1180,13 @@ impl ChatSession {
         if kind("type") == Some("system") && kind("subtype") == Some("init")
             || self.saved_at.is_none_or(|t| t.elapsed() > SAVE_EVERY)
         {
-            self.save();
+            self.save_soon();
         }
         if kind("type") == Some("result") {
             self.updated = now_ms();
             self.busy = false;
             self.delivered = None;
-            self.save();
+            self.save_soon();
             self.next_in_queue(cx);
             // The turn is over: what shows AI activity goes back (unless a queued message started another).
             cx.refresh_windows();
@@ -1896,6 +1955,26 @@ fn lost_conversation(result: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_older_save_does_not_take_the_place_of_a_later_one() {
+        let path = std::env::temp_dir().join(format!("cds-save-{}.json", std::process::id()));
+        let written = Arc::new(Mutex::new(0));
+        let save = |number| super::Save {
+            path: path.clone(),
+            number,
+            written: written.clone(),
+        };
+        let (first, second) = (save(1), save(2));
+        second.write(json!("later"));
+        first.write(json!("older"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\"later\"");
+        // Deleted while one was still being written.
+        std::fs::remove_file(&path).unwrap();
+        *written.lock().unwrap() = u64::MAX;
+        save(3).write(json!("again"));
+        assert!(!path.exists());
+    }
+
     use super::*;
 
     #[test]

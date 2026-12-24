@@ -7,13 +7,14 @@ use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, component::tooltip::Tooltip, div,
-    prelude::FluentBuilder, px, rgba,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, component::tooltip::Tooltip,
+    div, prelude::FluentBuilder, px, rgba,
 };
 
 use super::{
@@ -67,10 +68,25 @@ pub fn create(window: &mut Window, cx: &mut App) -> EditorInstance {
     instance
 }
 
+/// How long after they were drawn the widgets' files are looked at again.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// What the widgets show that is kept in files.
+#[derive(PartialEq)]
+struct FromFiles {
+    chats: Vec<session::Summary>,
+    branch: Option<String>,
+    account: String,
+}
+
 pub struct ChatTab {
     chat: Entity<ChatView>,
     /// Widgets folded to their title.
     folded: HashSet<&'static str>,
+    /// What the widgets show from files, as last read; None until then.
+    read: Option<FromFiles>,
+    /// The next look at the files.
+    look: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -80,8 +96,52 @@ impl ChatTab {
         Self {
             chat,
             folded: HashSet::new(),
+            read: None,
+            look: None,
             _subscriptions: vec![follow],
         }
+    }
+
+    /// Reads what the widgets show from files again, a little after they were drawn: drawing itself (with every key
+    /// typed) waits for no disk.
+    fn read_files(&mut self, cx: &mut Context<Self>) {
+        if self.look.is_some() {
+            return;
+        }
+        let first = self.read.is_none();
+        self.look = Some(cx.spawn(async move |this, cx| {
+            if !first {
+                cx.background_executor().timer(LOOK_AGAIN).await;
+            }
+            let asked = this.update(cx, |_, cx| {
+                (
+                    crate::contrib::files::folder(cx),
+                    configuration::get_string(cx, "chat.claude.account").to_string(),
+                )
+            });
+            let Ok((folder, account)) = asked else {
+                return;
+            };
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut chats = session::list_chats();
+                    chats.truncate(RECENT);
+                    FromFiles {
+                        chats,
+                        branch: folder.as_deref().and_then(git_branch),
+                        account: account_name(&account),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.look = None;
+                if this.read.as_ref() != Some(&read) {
+                    this.read = Some(read);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// A widget: its title (a click folds it), what it shows, and buttons on its title.
@@ -250,8 +310,7 @@ pub fn git_branch(folder: &Path) -> Option<String> {
 }
 
 /// The account the chat signs in with, as Accounts names it.
-fn account_name(cx: &App) -> String {
-    let chosen = configuration::get_string(cx, "chat.claude.account").to_string();
+fn account_name(chosen: &str) -> String {
     if chosen == "apiKey" {
         return "Anthropic API key".into();
     }
@@ -275,11 +334,11 @@ impl Render for ChatTab {
             let v = self.chat.read(cx);
             (v.session.clone(), v.agent.clone())
         };
-        let (current, items, model, servers, busy, session_id) = {
+        self.read_files(cx);
+        let (current, model, servers, busy, session_id) = {
             let s = session_entity.read(cx);
             (
                 s.id.clone(),
-                s.transcript.items.clone(),
                 s.transcript.model.clone(),
                 s.transcript.mcp_servers.clone(),
                 s.busy,
@@ -289,9 +348,11 @@ impl Render for ChatTab {
         let mut widgets: Vec<AnyElement> = Vec::new();
 
         // Chats: a new one, the recent ones, all of them.
-        let mut chats: Vec<AnyElement> = session::list_chats()
+        let saved = self.read.as_ref().map(|r| r.chats.clone());
+        let none = saved.as_ref().is_some_and(Vec::is_empty);
+        let mut chats: Vec<AnyElement> = saved
             .into_iter()
-            .take(RECENT)
+            .flatten()
             .map(|c| {
                 let here = c.id == current;
                 let id = c.id.clone();
@@ -335,7 +396,7 @@ impl Render for ChatTab {
                     .into_any_element()
             })
             .collect();
-        if chats.is_empty() {
+        if none {
             chats.push(
                 div()
                     .px(px(4.))
@@ -406,7 +467,7 @@ impl Render for ChatTab {
                         .child(path.display().to_string())
                         .into_any_element(),
                 ];
-                if let Some(branch) = git_branch(path) {
+                if let Some(branch) = self.read.as_ref().and_then(|r| r.branch.clone()) {
                     lines.push(row(
                         "chat-project-branch".into(),
                         icons::GIT_BRANCH,
@@ -462,7 +523,10 @@ impl Render for ChatTab {
                 "chat-env-account".into(),
                 icons::ACCOUNT,
                 "Account",
-                account_name(cx),
+                self.read
+                    .as_ref()
+                    .map(|r| r.account.clone())
+                    .unwrap_or_default(),
                 Some("workbench.action.openAccounts"),
             ),
             row(
@@ -547,6 +611,7 @@ impl Render for ChatTab {
         ));
 
         // Tasks: the chat's own task list (Claude's last TodoWrite).
+        let items = &session_entity.read(cx).transcript.items;
         let todos = items
             .iter()
             .rev()
@@ -613,6 +678,7 @@ impl Render for ChatTab {
         }
 
         // Agents: the chat's subagents; a click opens one's own conversation.
+        let items = &session_entity.read(cx).transcript.items;
         let agents: Vec<(String, String, ToolStatus)> = items
             .iter()
             .filter_map(|i| match i {
@@ -662,11 +728,7 @@ impl Render for ChatTab {
                         .child(super::status_mark(status))
                         .on_click(move |_, _, cx| {
                             let target = target.clone();
-                            chat.update(cx, |v, cx| {
-                                v.agent = Some(target);
-                                v.seen = 0;
-                                cx.notify();
-                            });
+                            chat.update(cx, |v, cx| v.show_agent(Some(target), cx));
                         })
                         .into_any_element()
                 })
