@@ -923,7 +923,7 @@ impl Render for PacketViewer {
         if self
             .source
             .as_ref()
-            .is_some_and(|k| !services.iter().any(|s| &s.key == k))
+            .is_some_and(|k| !services.iter().any(|s| s.key == k))
         {
             self.source = None;
         }
@@ -1020,8 +1020,8 @@ impl Render for PacketViewer {
                 })),
         );
         for s in &services {
-            let key = s.key.clone();
-            let on = self.source.as_deref() == Some(s.key.as_str());
+            let key = s.key.to_owned();
+            let on = self.source.as_deref() == Some(s.key);
             let tip = format!(
                 "{}'s own traffic with every console (start it in Online Servers)",
                 s.name
@@ -1029,7 +1029,7 @@ impl Render for PacketViewer {
             sources = sources.child(
                 seg(
                     SharedString::from(format!("pv-src-{}", s.key)),
-                    s.name.clone(),
+                    s.name,
                     on,
                     false,
                 )
