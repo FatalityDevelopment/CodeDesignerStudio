@@ -43,11 +43,11 @@ describe('console packs', () => {
     // PX86's path is an entry of console.emulatorPaths; Ps2Emulator's is ps2Emulator.path, one of the pack's own.
     expect(Object.keys(plain.properties)).toEqual(['console.emulatorPaths.px86', ...Object.keys(ps2.contributes!.configuration!.properties)]);
     expect(plain.properties['ps2Emulator.path']).toMatchObject({ type: 'string', common: true });
-    // The pack's Online settings are a section under its own.
-    const sections = configurationSectionsFromManifest(ps2);
+    // A pack's own sections are under its own.
+    const online = { id: 'online', title: 'Online', properties: { 'x.port': { type: 'integer' as const, minimum: 1, default: 1, description: 'x' } } };
+    const sections = configurationSectionsFromManifest({ ...ps2, contributes: { configuration: { properties: {}, sections: [online] } } });
     expect(sections.map(s => [s.id, s.title, s.parent])).toEqual([['pack.ps2.online', 'Online', 'pack.ps2']]);
-    expect(sections[0].properties['ps2Online.debugApiPort']).toMatchObject({ type: 'integer', minimum: 1, maximum: 65535 });
-    expect((sections[0].properties['ps2Online.briefingRooms'].default as unknown[]).length).toBe(11);
+    expect(sections[0].properties['x.port']).toMatchObject({ type: 'integer', minimum: 1 });
     expect(plain.properties['console.emulatorPaths.px86']).toMatchObject({ title: 'PX86 Path', path: 'file', storedIn: { setting: 'console.emulatorPaths', key: 'px86' } });
     const node = configurationFromManifest({
       ...ps2, contributes: { configuration: { properties: { 'ps2.x': { type: 'boolean', default: false, description: 'x' } } } },

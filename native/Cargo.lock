@@ -1143,6 +1143,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "prost",
  "protox",
+ "ps2-online-app",
  "raw-window-handle",
  "regex",
  "resvg",
@@ -6182,6 +6183,24 @@ dependencies = [
  "miette",
  "prost-types",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ps2-online-app"
+version = "0.1.0"
+source = "git+https://github.com/FatalityDevelopment/PS2Online?rev=a633a9d633e30882ff34ef6a8aeca35ce9bb6dd3#a633a9d633e30882ff34ef6a8aeca35ce9bb6dd3"
+dependencies = [
+ "embed-resource",
+ "futures",
+ "gpui-kit",
+ "prost",
+ "protox",
+ "raw-window-handle",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
 ]
 
 [[package]]

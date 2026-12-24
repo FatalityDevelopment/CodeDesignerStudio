@@ -1520,24 +1520,28 @@ mod tests {
     }
 
     #[test]
-    fn the_ps2_pack_brings_its_settings_and_its_online_section() {
-        let manifest: Value =
-            serde_json::from_str(include_str!("../../../packs/ps2/console.json")).unwrap();
-        let sections = pack_sections(
-            "ps2",
-            "PlayStation 2",
-            &manifest,
-            30,
-            Some(EMULATORS_SECTION),
+    fn the_ps2_packs_bring_their_settings() {
+        let read = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
+        let manifest = read(include_str!("../../../packs/ps2/console.json"));
+        let online = read(include_str!("../../../packs/ps2-online/extension.json"));
+        let emulators = Some(EMULATORS_SECTION);
+        let mut sections =
+            pack_sections("ps2", "PlayStation 2", &manifest, 30, emulators, &|_| false);
+        sections.extend(pack_sections(
+            "ps2-online",
+            "PS2 Online",
+            &online,
+            31,
+            None,
             &|_| false,
-        );
+        ));
         let shape: Vec<(&str, &str, Option<&str>)> =
             sections.iter().map(|s| (s.id, s.title, s.parent)).collect();
         assert_eq!(
             shape,
             [
                 ("pack.ps2", "PlayStation 2", Some(EMULATORS_SECTION)),
-                ("pack.ps2.online", "Online", Some("pack.ps2")),
+                ("pack.ps2-online", "PS2 Online", None),
             ]
         );
         let find = |key: &str| {

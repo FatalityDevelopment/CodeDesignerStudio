@@ -18,6 +18,8 @@ The same split as `web/src`:
   (and the workbench's editor service).
 - The Map Editor is a program and repository of its own (FatalityDevelopment/MapEditor, private). Its library is built
   in here, and `contrib/map_editor.rs` puts it in Studio's window. See [The Map Editor](#the-map-editor).
+- The PS2's online servers are PS2Online, the same way (FatalityDevelopment/PS2Online, private; `contrib/online/service.rs`).
+  See [The online servers](#the-online-servers).
 
 ## What works
 
@@ -195,6 +197,9 @@ The same split as `web/src`:
   scaled as on the map, extruded, inset (I), copied, mirrored and added to with shapes or an OBJ. The UV editor is under
   it. P paints the model's colours, T its texture; textures are replaced, added, imported and exported as PNG, and
   palettes changed colour by colour. Models come from other packages and go out as OBJ. Undo and Save are the map's.
+- Online Servers (Run > Online Servers): the PS2's private online servers, the feature of the PS2 Online extension pack.
+  Start and stop them, see each one's state and traffic and who is online; Log shows theirs in the PS2 Online output
+  channel. A launch with `${onlineServer:ps2.ps2online:...}` starts them first. The Packet Viewer reads their traffic.
 - Controller (Run > Controller, or the Emulator view's controller button): the pack's controller picture, live.
   Click to press a button (Shift-click holds it), drag the sticks, and the keys bound in Console Setup work while it
   has the focus; what is sent lights up, and what the game reads is outlined once its pad word is known. The Joker
@@ -264,7 +269,17 @@ cargo build --config 'patch."https://github.com/FatalityDevelopment/MapEditor".m
 ```
 
 Cargo fetches it with git's own sign-in (`.cargo/config.toml`). GitHub's check reads it with the repository secret
-`MAP_EDITOR_TOKEN`: a token that can read the contents of FatalityDevelopment/MapEditor.
+`MAP_EDITOR_TOKEN`: a token that can read the contents of FatalityDevelopment/MapEditor and FatalityDevelopment/PS2Online.
+
+## The online servers
+
+The servers, and the page that shows them, are only in the PS2Online repository, where they are also a program with a
+window that runs without Studio. Accounts are the same in both (`ps2Online.dataDirectory`); the settings here are Studio's.
+Studio starts `ps2-online.exe` from PS2Online: Server Path, else from beside Ps2Emulator. Only one copy of the servers runs
+on a PC at a time.
+
+A newer PS2Online is taken as a newer MapEditor is (`ps2-online-app`). `packs/ps2-online/extension.json` is a copy of its
+`crates/app/extension.json`, with the servers' settings: copy it too (a test compares them).
 
 ## Checks
 

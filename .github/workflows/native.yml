@@ -35,8 +35,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # The Map Editor is built in from its own private repository (native/README.md).
-      - run: git config --global url."https://x-access-token:$env:TOKEN@github.com/FatalityDevelopment/MapEditor".insteadOf "https://github.com/FatalityDevelopment/MapEditor"
+      # The Map Editor and the PS2's online servers are built in from their own private repositories (native/README.md).
+      - run: |
+          foreach ($repo in "MapEditor", "PS2Online") {
+            git config --global url."https://x-access-token:$env:TOKEN@github.com/FatalityDevelopment/$repo".insteadOf "https://github.com/FatalityDevelopment/$repo"
+          }
         env:
           TOKEN: ${{ secrets.MAP_EDITOR_TOKEN }}
       # rustup installs the toolchain rust-toolchain.toml pins.
