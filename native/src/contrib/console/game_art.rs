@@ -22,7 +22,6 @@ pub const ARTWORK_FOLDERS: &str = "console.artworkFolders";
 
 const MAX_BYTES: u64 = 8 << 20;
 const MISS: Duration = Duration::from_secs(24 * 3600);
-const AGENT: &str = "CodeDesignerStudio";
 const GAME_DB: &str = "http://gamedb.fatalitygaming.net:86/";
 const IMAGE_TYPES: [(&str, &str); 4] = [
     ("jpg", "image/jpeg"),
@@ -584,22 +583,6 @@ fn missed_recently(key: &str) -> bool {
         .is_some_and(|age| age < MISS)
 }
 
-fn agent() -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    ureq::Agent::config_builder()
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .timeout_global(Some(Duration::from_secs(20)))
-        .user_agent(AGENT)
-        .http_status_as_error(false)
-        .build()
-        .into()
-}
-
 enum Fetched {
     Image(Vec<u8>, &'static str),
     /// The source has no picture (remembered for a day).
@@ -681,9 +664,11 @@ fn from_url(url: &str) -> Option<Vec<u8>> {
     if !fetchable(url) {
         return None;
     }
-    through_cache(&key_of(url), || match agent().get(url).call() {
-        Ok(r) => read_image(r),
-        Err(_) => Fetched::Failed,
+    through_cache(&key_of(url), || {
+        match crate::base::http::agent().get(url).call() {
+            Ok(r) => read_image(r),
+            Err(_) => Fetched::Failed,
+        }
     })
 }
 
@@ -720,7 +705,7 @@ fn lookup_name(title: &str) -> String {
 fn from_game_db(console: &str, serial: &str, title: &str) -> Option<Vec<u8>> {
     let key = key_of(&format!("{GAME_DB}#{console}/{serial}/{title}"));
     through_cache(&key, || {
-        let agent = agent();
+        let agent = crate::base::http::agent();
         let body = json!({
             "console": console, "region": "", "serial": serial, "title": title,
             "lookupName": lookup_name(title), "hashes": [],
@@ -989,7 +974,7 @@ mod tests {
     #[ignore]
     fn downloads_over_https() {
         let url = "https://raw.githubusercontent.com/xlenore/ps2-covers/main/covers/default/SCUS-97275.jpg";
-        match agent().get(url).call().map(read_image) {
+        match crate::base::http::agent().get(url).call().map(read_image) {
             Ok(Fetched::Image(bytes, ext)) => {
                 assert_eq!(ext, "jpg");
                 assert!(decode(&bytes).is_some());

@@ -120,6 +120,24 @@ pub struct Launch {
 }
 
 impl Launch {
+    pub fn of(program: PathBuf) -> Self {
+        Self {
+            program,
+            args: Vec::new(),
+        }
+    }
+
+    /// The version it says it is ("2.1.289 (Claude Code)", "codex-cli 0.180.0", "0.74.1").
+    pub fn version(&self) -> Option<String> {
+        let said = self
+            .command()
+            .arg("--version")
+            .env("GEMINI_CLI_NO_RELAUNCH", "true")
+            .output()
+            .ok()?;
+        version_in(&String::from_utf8_lossy(&said.stdout))
+    }
+
     pub fn command(&self) -> std::process::Command {
         let mut c = std::process::Command::new(&self.program);
         c.args(&self.args);
@@ -139,6 +157,12 @@ impl Launch {
             None => self.program.display().to_string(),
         }
     }
+}
+
+fn version_in(said: &str) -> Option<String> {
+    said.split_whitespace()
+        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()) && w.contains('.'))
+        .map(str::to_owned)
 }
 
 /// The folders programs are looked for in: PATH's, then npm's own (which may not be on it).
@@ -162,10 +186,6 @@ pub fn find(engine: Engine, explicit: Option<&Path>) -> Option<Launch> {
 }
 
 fn find_in(engine: Engine, explicit: Option<&Path>, folders: &[PathBuf]) -> Option<Launch> {
-    let plain = |program: PathBuf| Launch {
-        program,
-        args: Vec::new(),
-    };
     if let Some(path) = explicit {
         if !path.is_file() {
             return None;
@@ -182,7 +202,7 @@ fn find_in(engine: Engine, explicit: Option<&Path>, folders: &[PathBuf]) -> Opti
         if path.extension().is_some_and(|e| e == "js") {
             return with_node(path.to_owned(), folders);
         }
-        return Some(plain(path.to_owned()));
+        return Some(Launch::of(path.to_owned()));
     }
     let name = exe(match engine {
         Engine::Claude => "claude",
@@ -194,7 +214,7 @@ fn find_in(engine: Engine, explicit: Option<&Path>, folders: &[PathBuf]) -> Opti
             return Some(found);
         }
         let program = dir.join(&name);
-        program.is_file().then(|| plain(program))
+        program.is_file().then(|| Launch::of(program))
     })
 }
 
@@ -231,10 +251,7 @@ fn installed(engine: Engine, dir: &Path, folders: &[PathBuf]) -> Option<Launch> 
                 .flatten()
                 .map(|triple| triple.path().join("bin").join(&program))
                 .find(|p| p.is_file())
-                .map(|program| Launch {
-                    program: native(&program),
-                    args: Vec::new(),
-                })
+                .map(|program| Launch::of(native(&program)))
         }
     }
 }
@@ -844,5 +861,14 @@ pub mod tests {
         let gone = root.join("gone.exe");
         assert_eq!(find_in(Engine::ChatGpt, Some(&gone), &folders), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_the_version_each_says() {
+        let version = |said| version_in(said);
+        assert_eq!(version("2.1.289 (Claude Code)\n").unwrap(), "2.1.289");
+        assert_eq!(version("codex-cli 0.180.0\r\n").unwrap(), "0.180.0");
+        assert_eq!(version("0.74.1\n").unwrap(), "0.74.1");
+        assert_eq!(version("not found"), None);
     }
 }

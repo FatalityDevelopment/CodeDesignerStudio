@@ -149,6 +149,23 @@ fn all_sessions(cx: &App) -> Vec<Entity<ChatSession>> {
         .unwrap_or_default()
 }
 
+/// What a line under a picker's choices does.
+type PickerAction = fn(&mut Window, &mut App);
+
+/// Ends `engine`'s program in every chat that waits (it starts again with the next message); false, and none is ended,
+/// while it works in one.
+fn stop_idle_chats(engine: Engine, cx: &mut App) -> bool {
+    let mut sessions = all_sessions(cx);
+    sessions.retain(|s| s.read(cx).engine(cx) == engine);
+    if sessions.iter().any(|s| s.read(cx).busy) {
+        return false;
+    }
+    for s in sessions {
+        s.update(cx, |s, _| s.stop());
+    }
+    true
+}
+
 /// Whether Claude is working in a chat (the open one, or one left while it worked).
 fn is_working(id: &str, cx: &App) -> bool {
     all_sessions(cx).iter().any(|s| {
@@ -3504,6 +3521,7 @@ impl ChatView {
                       key: &'static str,
                       choices: Vec<(String, String)>,
                       tip: String,
+                      more: Vec<(String, PickerAction)>,
                       cx: &App| {
             let current = configuration::get_string(cx, key).to_string();
             let label: String = choices
@@ -3522,7 +3540,8 @@ impl ChatView {
                 .xsmall()
                 .text_color(muted())
                 .tooltip(tip)
-                .dropdown_menu(move |mut menu, _, _| {
+                // Above its button: over it, the click that opens it could choose what comes up under the pointer.
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomLeft, move |mut menu, _, _| {
                     for (value, title) in &choices {
                         let v = value.clone();
                         menu = menu.item(
@@ -3532,6 +3551,13 @@ impl ChatView {
                                     configuration::update(cx, key, json!(v));
                                 }),
                         );
+                    }
+                    if !more.is_empty() {
+                        menu = menu.separator();
+                    }
+                    for (title, run) in more.clone() {
+                        let item = PopupMenuItem::new(title);
+                        menu = menu.item(item.on_click(move |_, window, cx| run(window, cx)));
                     }
                     menu
                 })
@@ -3587,6 +3613,18 @@ impl ChatView {
             }
             _ => "The model the chat uses".into(),
         };
+        // An older program does not know the newest models.
+        let mut model_more: Vec<(String, PickerAction)> = Vec::new();
+        if let Some((_, newest)) = claude_info::update(engine, cx) {
+            let program = engine.program();
+            let title = format!("Update {program} to {newest} for Newer Models…");
+            model_more.push((title, |window, cx| {
+                claude_info::run_update(Engine::chosen(cx), window, cx)
+            }));
+        }
+        model_more.push(("Refresh Models".into(), |_, cx| {
+            claude_info::reload(Engine::chosen(cx), cx)
+        }));
         let effort_choices: Vec<(String, String)> = chosen
             .map(|m| {
                 std::iter::once(("default".to_owned(), "Default effort".to_owned()))
@@ -3744,6 +3782,7 @@ impl ChatView {
                                     .map(|e| (e.id().to_owned(), e.name().to_owned()))
                                     .collect(),
                                 engine_tip.into(),
+                                Vec::new(),
                                 cx,
                             ))
                             .child(picker(
@@ -3751,6 +3790,7 @@ impl ChatView {
                                 engine.model_key(),
                                 model_choices,
                                 model_tip,
+                                model_more,
                                 cx,
                             ))
                             .when_some(
@@ -3761,6 +3801,7 @@ impl ChatView {
                                         key,
                                         effort_choices,
                                         "How hard it thinks before answering".into(),
+                                        Vec::new(),
                                         cx,
                                     ))
                                 },
@@ -3773,6 +3814,7 @@ impl ChatView {
                                     .map(|(v, t)| (v.to_string(), t.to_string()))
                                     .collect(),
                                 "What it may do without asking".into(),
+                                Vec::new(),
                                 cx,
                             ))
                             .child(div().flex_1())
