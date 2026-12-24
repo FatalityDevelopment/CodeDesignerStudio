@@ -77,6 +77,23 @@
         "hello": "XboxEmulator",
         "description": "XboxEmulator's debugger: pause and step, memory, every x86 register, disassembly from any memory, code search, breakpoints, the kernel's threads and call stacks, value searches and pointer chains, snapshots, cheats, the controller and screenshots."
       }
+    },
+    {
+      "id": "px86",
+      "name": "PX86",
+      "description": "FatalityDevelopment's multi-console emulator (one core per console).",
+      "programs": [
+        "PX86.exe"
+      ],
+      "args": [
+        "${game}",
+        "-console",
+        "xbox",
+        "-cdp",
+        "0",
+        "-cdp-port-file",
+        "${portFile}"
+      ]
     }
   ],
   "contributes": {
@@ -253,7 +270,15 @@
             22.92,
             38.16
           ],
+          "l3": [
+            22.92,
+            38.16
+          ],
           "rs": [
+            66.41,
+            63.46
+          ],
+          "r3": [
             66.41,
             63.46
           ]
@@ -342,7 +367,17 @@
             "cy": 448,
             "r": 60
           },
+          "l3": {
+            "cx": 352,
+            "cy": 448,
+            "r": 60
+          },
           "rs": {
+            "cx": 1020,
+            "cy": 745,
+            "r": 60
+          },
+          "r3": {
             "cx": 1020,
             "cy": 745,
             "r": 60

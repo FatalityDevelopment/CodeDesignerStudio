@@ -1109,16 +1109,17 @@ pub fn send_once(
     };
     // Written on the console's main CPU's bus; PS2 codes hold EE RAM's offset.
     let console = console_id(cx);
-    let cpu = super::consoles::dialect(&console).map(|d| d.cpu);
-    let space = target::description(cx)
-        .and_then(|d| {
-            d.cpus
-                .iter()
-                .find(|c| Some(c.id.as_str()) == cpu)
-                .or(d.cpus.first())
-        })
+    let dialect = super::consoles::dialect(&console);
+    let Some(space) = target::description(cx)
+        .and_then(|d| dialect.and_then(|l| l.cpu(d)).or(d.cpus.first()))
         .map(|c| c.code_space.clone())
-        .unwrap_or_else(|| "ee".into());
+    else {
+        done(
+            Err("The emulator describes no CPU to write through.".into()),
+            cx,
+        );
+        return;
+    };
     let mask = if console == "ps2" {
         0x01ff_ffff
     } else {

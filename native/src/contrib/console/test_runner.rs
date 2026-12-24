@@ -241,6 +241,13 @@ pub fn test(
     let Some(conn) = target::connection(cx) else {
         return done(Err("Start the game: the code runs on it.".into()), cx);
     };
+    // It writes MIPS code into EE RAM and reads the EE's registers.
+    if !target::description(cx).is_some_and(|d| d.cpus.iter().any(|c| c.id == "ee")) {
+        return done(
+            Err("The Code Test Run runs the PS2's EE code; this console has no EE.".into()),
+            cx,
+        );
+    }
     if body.trim().is_empty() {
         return done(Err("Write the code to test.".into()), cx);
     }

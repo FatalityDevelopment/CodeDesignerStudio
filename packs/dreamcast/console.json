@@ -1,0 +1,41 @@
+{
+  "id": "dreamcast",
+  "name": "Dreamcast",
+  "version": "0.1.0",
+  "publisher": "Code Designer",
+  "description": "Sega Dreamcast: the SH-4 and the ARM7. Through PX86.",
+  "console": {
+    "id": "dreamcast",
+    "name": "Dreamcast",
+    "games": [
+      "gdi",
+      "cue",
+      "iso",
+      "chd"
+    ],
+    "firmware": []
+  },
+  "emulators": [
+    {
+      "id": "px86",
+      "name": "PX86",
+      "description": "FatalityDevelopment's multi-console emulator (one core per console).",
+      "programs": [
+        "PX86.exe"
+      ],
+      "args": [
+        "${game}",
+        "-console",
+        "dreamcast",
+        "-cdp",
+        "0",
+        "-cdp-port-file",
+        "${portFile}"
+      ]
+    }
+  ],
+  "activationEvents": [
+    "onConsole:dreamcast",
+    "onWorkspace:dreamcast"
+  ]
+}
