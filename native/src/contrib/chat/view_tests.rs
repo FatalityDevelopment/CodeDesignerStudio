@@ -219,7 +219,8 @@ fn the_arrow_keys_choose_a_suggestion(cx: &mut TestAppContext) {
     };
     cx.simulate_input("/");
     cx.simulate_keystrokes("down enter");
-    assert_eq!(typed(cx), "/two ");
+    cx.simulate_input("more");
+    assert_eq!(typed(cx), "/two more");
     cx.simulate_keystrokes("ctrl-a backspace");
     cx.simulate_input("/");
     // Up from the first is the last.
