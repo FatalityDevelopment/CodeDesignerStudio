@@ -202,6 +202,29 @@ fn a_picture_read_is_shown_once(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("pic-t-1").is_none());
 }
 
+#[gpui_kit::test]
+fn the_input_and_the_pickers_are_the_engines(cx: &mut TestAppContext) {
+    use super::engine::{Engine, SETTING};
+    let (view, cx) = opened(Vec::new(), HashMap::new(), cx);
+    for engine in [Engine::ChatGpt, Engine::Gemini, Engine::Claude] {
+        // Its program is not asked for its models.
+        cx.update(|window, cx| {
+            let set = crate::platform::configuration::set_unsaved;
+            set(cx, SETTING, json!(engine.id()));
+            set(cx, engine.path_key(), json!("/nowhere/at/all"));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let options = super::options(cx);
+            assert_eq!(options.engine, engine);
+            assert_eq!(Engine::of_account(&options.account), engine);
+            assert_eq!(view.read(cx).asks, engine);
+            assert_eq!(view.read(cx).session.read(cx).engine(cx), engine);
+        });
+    }
+}
+
 /// Up and Down choose among what the input suggests, Enter puts it in, and Esc puts the list away.
 #[gpui_kit::test]
 fn the_arrow_keys_choose_a_suggestion(cx: &mut TestAppContext) {

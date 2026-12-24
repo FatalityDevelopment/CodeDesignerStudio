@@ -15,6 +15,7 @@ use serde_json::Value;
 use super::{
     Chat,
     accounts::{button, card, muted, page},
+    engine::Engine,
     transcript::ChatItem,
 };
 use crate::{
@@ -467,6 +468,12 @@ fn chat_now(cx: &App) -> Option<(String, Vec<ChatItem>, bool, String)> {
     ))
 }
 
+/// Whether the open chat is Claude's and stays so: only Claude Code tells more than each turn's tokens.
+fn asks_claude(cx: &mut App) -> bool {
+    let session = super::session(cx);
+    session.read(cx).engine(cx) == Engine::Claude && Engine::chosen(cx) == Engine::Claude
+}
+
 /// Asks Claude Code what fills the open chat's context and what the session used.
 pub fn refresh(cx: &mut App) {
     if state(cx).loading {
@@ -476,6 +483,9 @@ pub fn refresh(cx: &mut App) {
         return;
     };
     let turns = totals(&items).turns.len();
+    if !asks_claude(cx) {
+        return;
+    }
     let options = super::options(cx);
     let session = super::session(cx);
     let asked = session.update(cx, |s, cx| s.usage(&options, cx));
@@ -1149,12 +1159,14 @@ impl Render for UsageEditor {
             return page("usage", "Token Usage", "").into_any_element();
         };
         let t = totals(&items);
+        let engine = super::session(cx).read(cx).engine(cx);
+        let claude = asks_claude(cx);
         let st = cx.default_global::<UsageState>();
         let stale = st
             .report
             .as_ref()
             .is_none_or(|r| r.chat_id != chat_id || r.turns != t.turns.len());
-        let ask = stale && !busy && !st.loading && st.problem.is_none();
+        let ask = claude && stale && !busy && !st.loading && st.problem.is_none();
         let loading = st.loading;
         let problem = st.problem.clone();
         // Asks when opened, and again after each turn while open.
@@ -1162,7 +1174,7 @@ impl Render for UsageEditor {
             cx.defer(refresh);
         }
         let account = configuration::get_string(cx, "chat.claude.account");
-        let show_cost = account == "apiKey";
+        let show_cost = account == "apiKey" && engine == Engine::Claude;
         let st = cx.global::<UsageState>();
         let current = st
             .report
@@ -1190,7 +1202,13 @@ impl Render for UsageEditor {
                     }),
                 ),
         );
-        if let Some(p) = problem {
+        if engine != Engine::Claude {
+            body = body.child(muted(format!(
+                "What {} reported with each turn. What fills the context, by kind, is known for Claude only.",
+                engine.program()
+            )));
+        }
+        if let Some(p) = problem.filter(|_| claude) {
             body = body.child(
                 div()
                     .mb(px(12.))

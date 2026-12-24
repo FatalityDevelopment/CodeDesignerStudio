@@ -1,5 +1,6 @@
 //! A chat session (`server/src/chat/session.ts`, without the server): one Claude Code process in stream-json mode,
-//! launched with the user's own Claude Code login. Messages go in on its stdin; its output becomes transcript items;
+//! launched with the user's own Claude Code login, or Codex (ChatGPT) or Gemini CLI, whose messages `engine.rs`
+//! translates to and from Claude Code's. Messages go in on its stdin; its output becomes transcript items;
 //! approvals it asks for over its control channel are shown in the chat and answered from there. Chats are saved
 //! where the web build saves them (`%APPDATA%\CodeDesignerStudio\chats`), so they come back after a restart, open in
 //! either build, and continue with --resume.
@@ -22,20 +23,26 @@ use serde_json::{Value, json};
 
 use crate::contrib::console::patches;
 
-use super::transcript::{Answer, ChatItem, ToolStatus, Transcript};
+use super::{
+    engine::{self, Adapter, Engine, Event, Launch},
+    transcript::{Answer, ChatItem, ToolStatus, Transcript},
+};
 
 /// What a message is sent with: the chat's settings when it was sent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
+    /// Who answers.
+    pub engine: Engine,
     pub cwd: Option<PathBuf>,
     /// Another folder Claude may work in: the open one, when the chat goes on in the folder it began in.
     pub add_dir: Option<PathBuf>,
-    /// A model alias or name; "default" leaves it to Claude Code.
+    /// A model alias or name; "default" leaves it to the engine's program.
     pub model: String,
     pub effort: String,
     /// "ask" asks before edits and commands; the others are Claude Code's permission modes.
     pub permission_mode: String,
-    pub claude_path: Option<PathBuf>,
+    /// Where the engine's program is, when set.
+    pub path: Option<PathBuf>,
     /// The MCP servers Code Designer adds itself (the studio server), as Claude Code's --mcp-config takes them.
     pub mcp_config: Option<String>,
     /// Tools Claude may not use (servers switched off: mcp__<name>).
@@ -44,24 +51,31 @@ pub struct Options {
     pub allowed: Vec<String>,
     /// How Claude Code signs in (Accounts): an error says why it cannot.
     pub auth: Result<super::accounts::Auth, String>,
-    /// The account the conversation belongs to (chat.claude.account), saved with the chat.
+    /// The account the conversation belongs to (chat.claude.account, or the other engines' ids), saved with the chat.
     pub account: String,
+    /// Gemini's API key, when Accounts has one (an error says why it cannot be read).
+    pub gemini_key: Result<Option<String>, String>,
+    /// The user lets Gemini CLI trust the folder it works in (`placed` fills it in).
+    pub trusted: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
+            engine: Engine::Claude,
             cwd: None,
             add_dir: None,
             model: String::new(),
             effort: String::new(),
             permission_mode: String::new(),
-            claude_path: None,
+            path: None,
             mcp_config: None,
             disallowed: Vec::new(),
             allowed: Vec::new(),
             auth: Ok(super::accounts::Auth::Subscription(None)),
             account: "subscription".into(),
+            gemini_key: Ok(None),
+            trusted: false,
         }
     }
 }
@@ -76,14 +90,21 @@ const REPLIES: &str = "Your replies show in the chat of Code Designer Studio, a 
     What the studio tools answer (listings, memory, cheats, labels) shows as a card under the call, so do not repeat it whole.";
 
 /// What ends a turn the user stopped.
-pub const STOPPED: &str = "You stopped Claude.";
+fn stopped(engine: Engine) -> String {
+    format!("You stopped {}.", engine.name())
+}
+
+/// Whether a turn's end says the user stopped it.
+pub fn is_stopped(text: &str) -> bool {
+    Engine::ALL.into_iter().any(|e| stopped(e) == text)
+}
 
 /// A stopped turn's result, which Claude Code reports as an error with its own diagnostics, as what it is.
-fn stopped_by_user(result: &mut Value) {
+fn stopped_by_user(result: &mut Value, engine: Engine) {
     if result.get("is_error").and_then(Value::as_bool) == Some(true) {
         result["subtype"] = Value::Null;
         result["errors"] = Value::Null;
-        result["result"] = STOPPED.into();
+        result["result"] = stopped(engine).into();
     }
 }
 
@@ -151,7 +172,15 @@ fn keep_end(text: &mut String, max: usize) {
 /// What an "Always allow" covers: a shell command exactly, any other tool by name.
 pub fn permission_key(tool: &str, input: &Value) -> String {
     match input.get("command").and_then(Value::as_str) {
-        Some(command) if tool == "Bash" || tool == "PowerShell" => format!("{tool}:{command}"),
+        Some(command) if tool == "Bash" || tool == "PowerShell" => {
+            // Outside the sandbox it is another thing than the same command in it.
+            let beyond = if input.get("dangerouslyDisableSandbox") == Some(&Value::Bool(true)) {
+                " (outside the sandbox)"
+            } else {
+                ""
+            };
+            format!("{tool}{beyond}:{command}")
+        }
         _ => tool.to_owned(),
     }
 }
@@ -301,20 +330,84 @@ fn conversation_store(account: &Value) -> Option<&str> {
 }
 
 /// The user's folder, for chats with no folder open.
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// How Codex or Gemini CLI is started for a chat.
+fn other_command(engine: Engine, options: &Options, cwd: &Path) -> Result<Command, String> {
+    let launch = engine::find(engine, options.path.as_deref()).ok_or_else(|| {
+        format!(
+            "{} is not installed (or not where the {} setting says). Install it with `npm install -g {}`, \
+             sign in on the Accounts page, then send again.",
+            engine.program(),
+            engine.path_key(),
+            engine.package()
+        )
+    })?;
+    let mut command = launch.command();
+    if engine == Engine::ChatGpt {
+        command.arg("app-server");
+        return Ok(command);
+    }
+    command.arg("--acp").env("GEMINI_CLI_NO_RELAUNCH", "true");
+    // Only with the user's word (Trust This Folder for Gemini): it also makes Gemini CLI follow the folder's own
+    // settings, which can name programs to run.
+    if options.trusted && super::gemini::trusted(cwd, &home()).is_none() {
+        command.arg("--skip-trust");
+    }
+    if let Some(key) = options.gemini_key.clone()? {
+        command.env("GEMINI_API_KEY", key);
+    }
+    Ok(command)
+}
+
+/// What an adapter begins (or goes on with) a conversation with.
+fn start_of(
+    options: &Options,
+    cwd: &Path,
+    resume: Option<String>,
+    secrets: HashMap<String, String>,
+) -> engine::Start {
+    let chosen = |s: &str| {
+        if s == "default" {
+            String::new()
+        } else {
+            s.to_owned()
+        }
+    };
+    engine::Start {
+        cwd: cwd.to_owned(),
+        add_dir: options.add_dir.clone(),
+        model: chosen(&options.model),
+        effort: chosen(&options.effort),
+        mode: options.permission_mode.clone(),
+        servers: engine::servers(options.mcp_config.as_deref()),
+        allowed: options.allowed.clone(),
+        secrets,
+        resume,
+        instructions: REPLIES.to_owned(),
+        trusted: options.engine != Engine::Gemini || !super::gemini_distrusts(cwd),
+    }
+}
+
 enum Line {
+    /// What the process wrote.
     Out(Value),
+    /// What an adapter wants done about what the chat sent.
+    Event(Event),
     Exit,
 }
 
 struct Process {
     child: Child,
     stdin: ChildStdin,
+    /// Translates for an engine other than Claude Code.
+    adapter: Option<Adapter>,
+    /// Lines for `handle`, as if the process had written them.
+    lines: mpsc::UnboundedSender<Line>,
     fingerprint: Options,
     /// Which start this is: what an earlier process still had to say is not taken for this one's.
     run: u64,
@@ -333,6 +426,8 @@ pub struct ChatSession {
     pub folder: Option<PathBuf>,
     /// Messages a saved chat still had waiting in its queue, with their pictures: put back in the input.
     pub unsent: Vec<(String, Vec<String>)>,
+    /// Where it was said that Gemini CLI has none of Studio's tools.
+    distrusted: Option<PathBuf>,
     /// Deleted: not saved again.
     deleted: bool,
     /// The user stopped this turn: its end is no error.
@@ -553,6 +648,7 @@ impl ChatSession {
             account: Value::Null,
             folder: None,
             unsent: Vec::new(),
+            distrusted: None,
             deleted: false,
             interrupted: false,
             saved_at: None,
@@ -689,7 +785,15 @@ impl ChatSession {
             .transcript
             .session_id
             .as_deref()
-            .filter(|_| answered)
+            .filter(|_| {
+                answered
+                    && self
+                        .account
+                        .as_str()
+                        .map(Engine::of_account)
+                        .unwrap_or_default()
+                        == Engine::Claude
+            })
             .and_then(|id| super::resume::branch_point(config, id, text, later));
         let mut saved = self.to_saved();
         if let Some(list) = saved.get_mut("items").and_then(Value::as_array_mut) {
@@ -817,10 +921,71 @@ impl ChatSession {
         cx.notify();
     }
 
+    /// Sends the process a message, in Claude Code's terms.
     fn write(&mut self, message: &Value) {
-        if let Some(p) = &mut self.process {
-            let _ = writeln!(p.stdin, "{message}");
-            let _ = p.stdin.flush();
+        let Some(p) = &mut self.process else {
+            return;
+        };
+        let Some(adapter) = &mut p.adapter else {
+            Self::write_line(p, message);
+            return;
+        };
+        for event in adapter.sent(message) {
+            match event {
+                Event::ToProgram(m) => Self::write_line(p, &m),
+                // Handled in its turn, as what the process says is.
+                event => {
+                    let _ = p.lines.unbounded_send(Line::Event(event));
+                }
+            }
+        }
+    }
+
+    fn write_line(p: &mut Process, message: &Value) {
+        let _ = writeln!(p.stdin, "{message}");
+        let _ = p.stdin.flush();
+    }
+
+    /// What the process wrote: Claude Code's lines as they are, the others' translated.
+    fn said(&mut self, line: Value, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.process else {
+            return;
+        };
+        let run = p.run;
+        let Some(adapter) = &mut p.adapter else {
+            self.handle(line, cx);
+            return;
+        };
+        for event in adapter.received(&line) {
+            // One of them may have ended this process, and started another.
+            if self.process.as_ref().is_some_and(|p| p.run != run) {
+                return;
+            }
+            self.event(event, cx);
+        }
+    }
+
+    fn event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::ToProgram(message) => {
+                if let Some(p) = &mut self.process {
+                    Self::write_line(p, &message);
+                }
+            }
+            Event::Line(line) => self.handle(line, cx),
+            Event::Snapshot(path, before) => self.edits.snapshot_as(&path, before),
+            Event::Notice(error, text) => self.notice(error, text, cx),
+            Event::Log(text) => crate::platform::output::log(cx, text),
+            Event::Stop => self.stop(),
+        }
+    }
+
+    /// Who answers in this chat: whose conversation it is, or (a new chat) who the settings say.
+    pub fn engine(&self, cx: &App) -> Engine {
+        match self.account.as_str() {
+            Some(account) => Engine::of_account(account),
+            None if self.transcript.session_id.is_some() => Engine::Claude,
+            None => Engine::chosen(cx),
         }
     }
 
@@ -834,6 +999,7 @@ impl ChatSession {
     fn placed(&mut self, options: &Options) -> Options {
         let open = options.cwd.clone().filter(|p| p.is_dir());
         if self.folder.is_none()
+            && options.engine == Engine::Claude
             && let Some(id) = &self.transcript.session_id
         {
             let config = super::accounts::config_dir(&options.auth);
@@ -846,12 +1012,13 @@ impl ChatSession {
         let cwd = began.or_else(|| open.clone()).unwrap_or_else(home);
         Options {
             add_dir: open.filter(|o| !super::edits::same(o, &cwd)),
+            trusted: options.engine == Engine::Gemini && super::trusts_gemini(&cwd),
             cwd: Some(cwd),
             ..options.clone()
         }
     }
 
-    /// Starts Claude Code for these options (again, if they changed), resuming the conversation.
+    /// Starts the engine's program for these options (again, if they changed), resuming the conversation.
     fn start(&mut self, options: &Options, cx: &mut Context<Self>) -> bool {
         let auth = match &options.auth {
             Ok(a) => a.clone(),
@@ -863,15 +1030,25 @@ impl ChatSession {
         // Claude Code keeps a conversation in its configuration folder: another folder does not have it.
         let account = Value::String(options.account.clone());
         if self.transcript.session_id.is_some()
-            && !self.account.is_null()
-            && conversation_store(&self.account) != conversation_store(&account)
+            // A chat with no account named is one of Claude Code's (begun in a terminal, or saved by an old build).
+            && if self.account.is_null() {
+                options.engine != Engine::Claude
+            } else {
+                conversation_store(&self.account) != conversation_store(&account)
+            }
         {
             self.transcript.session_id = None;
             self.fork = None;
             self.folder = None;
+            let was = Engine::of_account(self.account.as_str().unwrap_or_default());
+            let name = options.engine.name();
             self.notice(
                 false,
-                "This chat now runs on another account: Claude goes on in a new conversation, with the messages above given to it as text.",
+                if was == options.engine {
+                    format!("This chat now runs on another account: {name} goes on in a new conversation, with the messages above given to it as text.")
+                } else {
+                    format!("{name} answers from here on, in a new conversation, with the messages above given to it as text.")
+                },
                 cx,
             );
         }
@@ -885,54 +1062,41 @@ impl ChatSession {
             return true;
         }
         self.stop();
-        let Some(path) = find_claude_cli(options.claude_path.as_deref()) else {
-            self.notice(
-                true,
-                "Claude Code is not installed (or not where the chat.claude.path setting says). Install it and sign in \
-                 with `claude auth login`, then send again.",
-                cx,
-            );
-            return false;
-        };
+        let program = options.engine.program();
         let cwd = options.cwd.clone().unwrap_or_else(home);
+        let command = match options.engine {
+            Engine::Claude => self.claude_command(options, auth),
+            engine => other_command(engine, options, &cwd),
+        };
+        let mut command = match command {
+            Ok(c) => c,
+            Err(e) => {
+                self.notice(true, e, cx);
+                return false;
+            }
+        };
         self.folder = Some(cwd.clone());
-        let mut command = Command::new(&path);
         command
-            .args(claude_args(
-                options,
-                self.transcript.session_id.as_deref(),
-                self.fork.as_deref(),
-            ))
             .current_dir(&cwd)
-            .env("CLAUDE_CODE_ENTRYPOINT", "code-designer")
-            // The subscription login is used only when no key is in the environment.
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("ANTHROPIC_AUTH_TOKEN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let mut secrets = HashMap::new();
         if let Some(server) = super::ui_control::server(cx) {
             command.env(super::ui_control::TOKEN_ENV, &server.token);
+            secrets.insert(
+                super::ui_control::TOKEN_ENV.to_owned(),
+                server.token.clone(),
+            );
         }
-        match auth {
-            super::accounts::Auth::ApiKey(key) => {
-                command.env("ANTHROPIC_API_KEY", key);
-            }
-            super::accounts::Auth::Subscription(Some(dir)) => {
-                command.env("CLAUDE_CONFIG_DIR", dir);
-            }
-            super::accounts::Auth::Subscription(None) => {}
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        let adapter = Adapter::new(
+            options.engine,
+            start_of(options, &cwd, self.transcript.session_id.clone(), secrets),
+        );
         let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.notice(true, format!("Claude Code could not start: {e}"), cx);
+                self.notice(true, format!("{program} could not start: {e}"), cx);
                 return false;
             }
         };
@@ -940,7 +1104,7 @@ impl ChatSession {
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             let _ = child.kill();
-            self.notice(true, "Claude Code could not start: no pipes.", cx);
+            self.notice(true, format!("{program} could not start: no pipes."), cx);
             return false;
         };
         let (tx, mut rx) = mpsc::unbounded::<Line>();
@@ -989,7 +1153,8 @@ impl ChatSession {
                         return false;
                     }
                     match line {
-                        Line::Out(v) => this.handle(v, cx),
+                        Line::Out(v) => this.said(v, cx),
+                        Line::Event(e) => this.event(e, cx),
                         Line::Exit => this.exited(cx),
                     }
                     true
@@ -1002,10 +1167,40 @@ impl ChatSession {
         self.process = Some(Process {
             child,
             stdin,
+            adapter,
+            lines: tx,
             fingerprint: options.clone(),
             run,
             _reader: reader,
         });
+        if let Some(p) = &mut self.process
+            && let Some(adapter) = &mut p.adapter
+        {
+            for event in adapter.begin() {
+                if let Event::ToProgram(message) = event {
+                    Self::write_line(p, &message);
+                }
+            }
+        }
+        if options.engine == Engine::Gemini
+            && options.mcp_config.is_some()
+            && super::gemini_distrusts(&cwd)
+            && self.distrusted.as_ref() != Some(&cwd)
+        {
+            self.distrusted = Some(cwd.clone());
+            self.notice(
+                false,
+                "Gemini CLI does not trust this folder, so it starts no MCP servers here: it has none of Studio's tools (the \
+                 game's memory, cheats, labels). Run Chat: Trust This Folder for Gemini to give it them.",
+                cx,
+            );
+            crate::platform::notifications::with_action(
+                cx,
+                "Gemini has none of Studio's tools in this folder: Gemini CLI does not trust it.",
+                "Trust This Folder...",
+                move |window, cx| super::trust_for_gemini(cwd.clone(), window, cx),
+            );
+        }
         let id = self.request_id();
         // A PreToolUse hook on file edits and on tools that change the game: each file is saved before Claude changes
         // it, and the game's state before Claude first changes it in a turn (Keep / Undo, restore).
@@ -1015,6 +1210,42 @@ impl ChatSession {
         } }));
         self.init_request = Some(id);
         true
+    }
+
+    fn claude_command(
+        &self,
+        options: &Options,
+        auth: super::accounts::Auth,
+    ) -> Result<Command, String> {
+        let path = find_claude_cli(options.path.as_deref()).ok_or(
+            "Claude Code is not installed (or not where the chat.claude.path setting says). Install it and sign in \
+             with `claude auth login`, then send again.",
+        )?;
+        let mut command = Launch {
+            program: path,
+            args: Vec::new(),
+        }
+        .command();
+        command
+            .args(claude_args(
+                options,
+                self.transcript.session_id.as_deref(),
+                self.fork.as_deref(),
+            ))
+            .env("CLAUDE_CODE_ENTRYPOINT", "code-designer")
+            // The subscription login is used only when no key is in the environment.
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("ANTHROPIC_AUTH_TOKEN");
+        match auth {
+            super::accounts::Auth::ApiKey(key) => {
+                command.env("ANTHROPIC_API_KEY", key);
+            }
+            super::accounts::Auth::Subscription(Some(dir)) => {
+                command.env("CLAUDE_CONFIG_DIR", dir);
+            }
+            super::accounts::Auth::Subscription(None) => {}
+        }
+        Ok(command)
     }
 
     fn exited(&mut self, cx: &mut Context<Self>) {
@@ -1052,7 +1283,8 @@ impl ChatSession {
             self.notice(
                 true,
                 format!(
-                    "Claude Code stopped (exit code {code}).{}",
+                    "{} stopped (exit code {code}).{}",
+                    p.fingerprint.engine.program(),
                     if detail.is_empty() {
                         String::new()
                     } else {
@@ -1070,6 +1302,7 @@ impl ChatSession {
     /// Claude Code no longer has the conversation this chat resumes (it keeps them by account, and removes old ones):
     /// the chat goes on in a new one, given the messages so far as text. A message that was on its way goes again.
     fn conversation_lost(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine(cx);
         self.stop();
         self.transcript.session_id = None;
         self.fork = None;
@@ -1077,7 +1310,11 @@ impl ChatSession {
         if super::resume::has_answer(&self.transcript.items) {
             self.notice(
                 false,
-                "Claude Code no longer has this chat's conversation: Claude goes on in a new one, with the messages above given to it as text.",
+                format!(
+                    "{} no longer has this chat's conversation: {} goes on in a new one, with the messages above given to it as text.",
+                    engine.program(),
+                    engine.name()
+                ),
                 cx,
             );
         }
@@ -1170,7 +1407,7 @@ impl ChatSession {
         if line.get("type").and_then(Value::as_str) == Some("result")
             && std::mem::take(&mut self.interrupted)
         {
-            stopped_by_user(&mut line);
+            stopped_by_user(&mut line, self.engine(cx));
         }
         let resumed = self.transcript.session_id.clone();
         self.transcript.ingest(&line);
@@ -1861,7 +2098,7 @@ impl ChatSession {
             .collect();
         // What Studio has now goes with the message, for Claude only (the chat shows what was typed). Claude Code's
         // own commands take what follows them as their argument, so they go as typed.
-        let text = if text.trim().is_empty() || is_builtin_command(&text) {
+        let text = if text.trim().is_empty() || is_builtin_command(&text, options.engine) {
             text
         } else {
             let mut parts = Vec::new();
@@ -1953,16 +2190,17 @@ fn exit_code(child: &mut Child) -> Option<i32> {
     child.wait().ok().and_then(|s| s.code())
 }
 
-/// Claude Code's own commands that take what follows as their argument.
-fn is_builtin_command(text: &str) -> bool {
-    matches!(
-        text.split_whitespace().next(),
-        Some("/compact" | "/clear" | "/context" | "/cost" | "/usage")
-    )
+/// The engine's own commands, which take what follows as their argument.
+fn is_builtin_command(text: &str, engine: Engine) -> bool {
+    match text.split_whitespace().next() {
+        Some("/compact") => true,
+        Some("/clear" | "/context" | "/cost" | "/usage") => engine == Engine::Claude,
+        _ => false,
+    }
 }
 
 /// What Claude Code says when the conversation to resume is gone.
-const NO_CONVERSATION: &str = "No conversation found";
+pub const NO_CONVERSATION: &str = "No conversation found";
 
 /// What it says when the message to branch at is not in it (compacted away).
 const NO_MESSAGE: &str = "No message found with message.uuid";
@@ -2056,14 +2294,14 @@ mod tests {
         let mut t = Transcript::default();
         let mut line = json!({"type": "result", "is_error": true, "subtype": "error_during_execution",
             "errors": ["[ede_diagnostic] result_type=user"]});
-        stopped_by_user(&mut line);
+        stopped_by_user(&mut line, Engine::Claude);
         t.ingest(&line);
         assert!(
-            matches!(t.items.last(), Some(ChatItem::Result { text: Some(x), .. }) if x == STOPPED)
+            matches!(t.items.last(), Some(ChatItem::Result { text: Some(x), .. }) if is_stopped(x))
         );
         // One that ended well just before stays as it is.
         let mut line = json!({"type": "result", "is_error": false, "result": "done"});
-        stopped_by_user(&mut line);
+        stopped_by_user(&mut line, Engine::Claude);
         assert_eq!(line["result"], "done");
     }
 
@@ -2270,6 +2508,9 @@ mod tests {
         assert_eq!(store(json!("subscription")), store(json!("apiKey")));
         assert_eq!(store(Value::Null), store(json!("apiKey")));
         assert_ne!(store(json!("claude:a1")), store(json!("subscription")));
+        // Another engine has none of Claude Code's conversations.
+        assert_ne!(store(json!("chatgpt")), store(json!("subscription")));
+        assert_ne!(store(json!("chatgpt")), store(json!("gemini")));
         // The web build saves an added account's id alone.
         assert_eq!(store(json!("claude:a1")), store(json!("a1")));
     }
@@ -2278,6 +2519,13 @@ mod tests {
     fn always_allows_a_command_exactly_and_other_tools_by_name() {
         assert_eq!(
             permission_key("Bash", &json!({"command": "npm test"})),
+            "Bash:npm test"
+        );
+        assert_ne!(
+            permission_key(
+                "Bash",
+                &json!({"command": "npm test", "dangerouslyDisableSandbox": true})
+            ),
             "Bash:npm test"
         );
         assert_eq!(permission_key("Edit", &json!({"file_path": "a"})), "Edit");

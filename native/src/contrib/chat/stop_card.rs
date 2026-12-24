@@ -46,10 +46,10 @@ pub(super) fn render(view: &ChatView, cx: &mut Context<ChatView>) -> Option<AnyE
         .py(px(6.))
         .text_size(px(11.))
         .child(
-            ask("stop-why", "Ask Claude Why", true)
+            ask("stop-why", "Ask Why", true)
                 .tooltip(move |w, cx| {
                     Tooltip::new(if queued {
-                        "Send where it stopped, the code and the registers, once Claude finishes"
+                        "Send where it stopped, the code and the registers, once this turn ends"
                     } else {
                         "Send where it stopped, the code and the registers"
                     })
@@ -69,7 +69,7 @@ pub(super) fn render(view: &ChatView, cx: &mut Context<ChatView>) -> Option<AnyE
                     return;
                 };
                 quick_input::prompt(
-                    "Ask Claude about this stop",
+                    "Ask about this stop",
                     move |question, _, cx| {
                         let question = question.trim();
                         if !question.is_empty() {

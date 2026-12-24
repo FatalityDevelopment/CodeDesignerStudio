@@ -63,9 +63,9 @@ pub fn describe_tool(name: &str, input: &Value) -> ToolDisplay {
 }
 
 /// The question an approval asks: "Allow Claude to run npm test?"
-pub fn permission_question(name: &str, input: &Value) -> String {
+pub fn permission_question(who: &str, name: &str, input: &Value) -> String {
     if let Some((server, tool)) = super::look::mcp_parts(name) {
-        return format!("Allow Claude to use {tool} ({server})?");
+        return format!("Allow {who} to use {tool} ({server})?");
     }
     let d = describe_tool(name, input);
     let verb = match d.verb.as_str() {
@@ -77,8 +77,8 @@ pub fn permission_question(name: &str, input: &Value) -> String {
         _ => format!("use {name} on"),
     };
     match d.target {
-        Some(t) => format!("Allow Claude to {verb} {t}?"),
-        None => format!("Allow Claude to use {name}?"),
+        Some(t) => format!("Allow {who} to {verb} {t}?"),
+        None => format!("Allow {who} to use {name}?"),
     }
 }
 
@@ -212,15 +212,15 @@ mod tests {
             ("studio:", Some("ui_click"))
         );
         assert_eq!(
-            permission_question("Bash", &json!({"command": "ls"})),
+            permission_question("Claude", "Bash", &json!({"command": "ls"})),
             "Allow Claude to run ls?"
         );
         assert_eq!(
-            permission_question("mcp__studio__cheat_apply", &json!({})),
-            "Allow Claude to use cheat_apply (studio)?"
+            permission_question("ChatGPT", "mcp__studio__cheat_apply", &json!({})),
+            "Allow ChatGPT to use cheat_apply (studio)?"
         );
         assert_eq!(
-            permission_question("WebSearch", &json!({"query": "x"})),
+            permission_question("Claude", "WebSearch", &json!({"query": "x"})),
             "Allow Claude to use WebSearch on x?"
         );
         assert_eq!(

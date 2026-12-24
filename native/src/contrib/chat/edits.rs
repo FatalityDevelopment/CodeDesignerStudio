@@ -151,6 +151,28 @@ impl EditTracker {
         true
     }
 
+    /// Keeps what a file held before its first edit this turn, as told by an engine that writes files before (or
+    /// while) it tells of them.
+    pub fn snapshot_as(&mut self, path: &Path, before: super::engine::Before) {
+        use super::engine::Before;
+        let Some(turn) = self.turns.last_mut() else {
+            return;
+        };
+        if turn.files.iter().any(|f| same(&f.path, path)) {
+            return;
+        }
+        turn.files.push(ChangedFile {
+            path: path.to_owned(),
+            unreadable: before == Before::Unknown,
+            original: match before {
+                Before::Was(bytes) => Some(bytes),
+                Before::Missing | Before::Unknown => None,
+            },
+            status: Status::Changed,
+            applied: false,
+        });
+    }
+
     /// An edit to the file ran this turn. True when that is news.
     pub fn applied(&mut self, path: &Path) -> bool {
         let Some(f) = self
@@ -172,7 +194,7 @@ impl EditTracker {
         let done = match &f.original {
             None if f.unreadable => {
                 return Err(format!(
-                    "{} could not be read before Claude changed it, so it cannot be put back.",
+                    "What {} held before the change is not known, so it cannot be put back.",
                     f.path.display()
                 ));
             }

@@ -1,7 +1,8 @@
 //! Accounts (`web/src/contrib/accounts`, `server/src/chat/accounts.ts`, `claudeAccounts.ts`): the logins the chat can
 //! use, as one screen. Claude subscriptions (Claude Code's own sign-in and added accounts, each signed in on its own
 //! in a configuration folder of its own), an Anthropic API key, a GitHub token for private emulator releases, and
-//! whether OpenAI's Codex CLI is there. Kept where the web build keeps them (`%APPDATA%\CodeDesignerStudio\
+//! the other two that can answer: ChatGPT (Codex CLI's own sign-in) and Gemini (an API key, or Gemini CLI's own
+//! sign-in). Kept where the web build keeps them (`%APPDATA%\CodeDesignerStudio\
 //! accounts.json`, `claude-accounts\<id>`), so both builds see the same accounts, except for the key and the token: those are
 //! encrypted for the Windows user (`base::secret`), which the web build cannot read. Secrets are only shown masked.
 
@@ -21,7 +22,11 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-use super::session::find_claude_cli;
+use super::{
+    claude_info,
+    engine::{self, Engine, Launch},
+    session::find_claude_cli,
+};
 use crate::{
     base::{
         icons::{self, Glyph, icon},
@@ -97,7 +102,8 @@ fn save(data: &Value) -> std::io::Result<()> {
 const API_KEY: &str = "anthropicApiKey";
 /// Saved by older builds and the web build; Studio itself does not use it.
 const GITHUB_TOKEN: &str = "githubToken";
-const SECRETS: [&str; 2] = [API_KEY, GITHUB_TOKEN];
+const GEMINI_KEY: &str = "geminiApiKey";
+const SECRETS: [&str; 3] = [API_KEY, GITHUB_TOKEN, GEMINI_KEY];
 
 /// The field a secret is kept in once encrypted.
 fn protected(field: &str) -> String {
@@ -278,6 +284,15 @@ pub fn chat_auth(cx: &App) -> Result<Auth, String> {
     Ok(Auth::Subscription(None))
 }
 
+/// The Gemini API key kept here; None leaves Gemini CLI to its own sign-in.
+pub fn gemini_key() -> Result<Option<String>, String> {
+    match secret_in(&load()?, GEMINI_KEY) {
+        Secret::Is(key) => Ok(Some(key)),
+        Secret::Missing => Ok(None),
+        Secret::Unreadable => Err("The saved Gemini API key cannot be read (it was saved by another Windows user or on another PC). Enter it again in Accounts.".into()),
+    }
+}
+
 /// The configuration folder a sign-in uses, where Claude Code keeps its conversations.
 pub fn config_dir(auth: &Result<Auth, String>) -> PathBuf {
     match auth {
@@ -449,11 +464,7 @@ pub fn claude_status(explicit: Option<&Path>, config_dir: Option<&Path>) -> Clau
 
 /// `claude auth login` in a console window of its own, so the sign-in survives this window.
 fn login_window(path: &Path, config_dir: Option<&Path>, email: Option<&str>) -> bool {
-    let mut c = Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
-    let mut line = format!(
-        "/d /c start \"Claude Code sign-in\" \"{}\" auth login",
-        path.display()
-    );
+    let mut line = "auth login".to_owned();
     if let Some(e) = email.filter(|e| {
         e.contains('@')
             && !e.contains(char::is_whitespace)
@@ -461,6 +472,13 @@ fn login_window(path: &Path, config_dir: Option<&Path>, email: Option<&str>) -> 
     }) {
         line.push_str(&format!(" --email {e}"));
     }
+    window_of("Claude Code sign-in", path, &line, config_dir)
+}
+
+/// Runs a program in a console window of its own.
+fn window_of(title: &str, path: &Path, arguments: &str, config_dir: Option<&Path>) -> bool {
+    let mut c = Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
+    let line = format!("/d /c start \"{title}\" \"{}\" {arguments}", path.display());
     // cmd reads its own command line: Rust's quoting (\") would split start's title, and start would run its
     // second word ("Code", VS Code) instead of Claude Code.
     #[cfg(windows)]
@@ -484,14 +502,41 @@ fn logout(path: &Path, config_dir: Option<&Path>) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-fn on_path(exe: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|d| {
-            ["exe", "cmd", "bat"]
-                .iter()
-                .any(|x| d.join(format!("{exe}.{x}")).exists())
-        })
-    })
+/// Codex as it is here: how it starts, and who is signed in (`account/read`).
+#[derive(Clone, Default)]
+struct CodexStatus {
+    launch: Option<Launch>,
+    account: Option<Result<Value, String>>,
+}
+
+fn codex_status(explicit: Option<&Path>) -> CodexStatus {
+    let launch = engine::find(Engine::ChatGpt, explicit);
+    CodexStatus {
+        account: launch.as_ref().map(claude_info::codex_account),
+        launch,
+    }
+}
+
+/// Who Codex is signed in as, for a person to read; None: nobody.
+fn codex_who(answer: &Value) -> Option<String> {
+    let account = &answer["account"];
+    match account["type"].as_str() {
+        Some("chatgpt") => {
+            let plan = engine::text(account, "planType");
+            let plan = match plan.as_str() {
+                "" | "unknown" => String::new(),
+                plan => format!(" (ChatGPT {plan})"),
+            };
+            Some(format!(
+                " as {}{plan}",
+                account["email"].as_str().unwrap_or("a ChatGPT account")
+            ))
+        }
+        Some("apiKey") => Some(" with an OpenAI API key, billed per token".into()),
+        Some(other) => Some(format!(" ({other})")),
+        // A provider of the user's own that needs none.
+        None => (!super::codex::signed_out(answer)).then(String::new),
+    }
 }
 
 // ── The screen ──────────────────────────────────────────────────────────────
@@ -503,12 +548,18 @@ struct Snapshot {
     added: Vec<(AddedAccount, ClaudeStatus)>,
     key: Option<String>,
     github: Option<String>,
-    codex: bool,
+    codex: CodexStatus,
+    gemini: Option<Launch>,
+    gemini_key: Option<String>,
     /// accounts.json could not be read.
     unreadable: Option<String>,
 }
 
-fn read_snapshot(explicit: Option<PathBuf>) -> Snapshot {
+fn read_snapshot(
+    explicit: Option<PathBuf>,
+    codex: Option<PathBuf>,
+    gemini: Option<PathBuf>,
+) -> Snapshot {
     let added = added_accounts()
         .into_iter()
         .map(|a| {
@@ -525,7 +576,9 @@ fn read_snapshot(explicit: Option<PathBuf>) -> Snapshot {
         added,
         key: shown(secret_in(&data, API_KEY)),
         github: shown(secret_in(&data, GITHUB_TOKEN)),
-        codex: on_path("codex"),
+        codex: codex_status(codex.as_deref()),
+        gemini: engine::find(Engine::Gemini, gemini.as_deref()),
+        gemini_key: shown(secret_in(&data, GEMINI_KEY)),
         unreadable,
     }
 }
@@ -535,7 +588,9 @@ pub struct AccountsEditor {
     snapshot: Option<Snapshot>,
     loading: bool,
     key_input: Entity<InputState>,
+    gemini_input: Entity<InputState>,
     problem: Option<String>,
+    gemini_problem: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -546,7 +601,21 @@ impl AccountsEditor {
                 .placeholder("sk-ant-…")
                 .masked(true)
         });
+        let gemini_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("AIza…")
+                .masked(true)
+        });
         let subscriptions = vec![
+            cx.subscribe_in(
+                &gemini_input,
+                window,
+                |this, _, e: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = e {
+                        this.save_gemini_key(window, cx);
+                    }
+                },
+            ),
             cx.subscribe_in(&key_input, window, |this, _, e: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = e {
                     this.save_key(window, cx);
@@ -564,7 +633,9 @@ impl AccountsEditor {
             snapshot: None,
             loading: false,
             key_input,
+            gemini_input,
             problem: None,
+            gemini_problem: None,
             _subscriptions: subscriptions,
         };
         editor.refresh(cx);
@@ -576,11 +647,12 @@ impl AccountsEditor {
             return;
         }
         self.loading = true;
-        let path = configuration::get_string(cx, "chat.claude.path").to_string();
-        let explicit = (!path.is_empty()).then(|| PathBuf::from(path));
+        let explicit = Self::explicit(cx);
+        let codex = Self::path_of(Engine::ChatGpt, cx);
+        let gemini = Self::path_of(Engine::Gemini, cx);
         let task = cx
             .background_executor()
-            .spawn(async move { read_snapshot(explicit) });
+            .spawn(async move { read_snapshot(explicit, codex, gemini) });
         cx.spawn(async move |this, cx| {
             let snapshot = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -615,9 +687,67 @@ impl AccountsEditor {
         self.refresh(cx);
     }
 
-    fn explicit(cx: &App) -> Option<PathBuf> {
-        let path = configuration::get_string(cx, "chat.claude.path").to_string();
+    fn save_gemini_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.gemini_input.read(cx).value().trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        // Google has more than one form of key: only what can be none is refused.
+        self.gemini_problem = if key.len() < 20 || key.contains(char::is_whitespace) {
+            Some("That does not look like a Gemini API key.".into())
+        } else {
+            set_secret(GEMINI_KEY, Some(&key)).err()
+        };
+        if self.gemini_problem.is_none() {
+            self.gemini_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            output::log(cx, "The Gemini API key is saved on this machine.");
+            claude_info::reload(Engine::Gemini, cx);
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn path_of(engine: Engine, cx: &App) -> Option<PathBuf> {
+        let path = configuration::get_string(cx, engine.path_key()).to_string();
         (!path.is_empty()).then(|| PathBuf::from(path))
+    }
+
+    fn explicit(cx: &App) -> Option<PathBuf> {
+        Self::path_of(Engine::Claude, cx)
+    }
+
+    fn sign_out_codex(launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = dialogs::prompt(
+            window,
+            cx,
+            PromptLevel::Warning,
+            "Sign out of ChatGPT?",
+            Some("Codex in your terminals and editors signs out too."),
+            &["Sign Out", "Cancel"],
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    launch
+                        .command()
+                        .arg("logout")
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !done {
+                    output::log(cx, "[error] Codex could not be signed out.");
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
     }
 
     /// Signs an account in: Claude Code's sign-in in its own window, with the email to pre-fill.
@@ -880,7 +1010,11 @@ pub fn mono(text: impl Into<SharedString>) -> gpui_kit::Div {
 
 /// A radio choice: the chat uses this account.
 fn use_for(id: &'static str, value: String, label: String, cx: &App) -> AnyElement {
-    let active = configuration::get_string(cx, "chat.claude.account") == value.as_str();
+    // ChatGPT and Gemini have one sign-in each; Claude's is one of its accounts.
+    let engine = Engine::of_account(&value);
+    let active = Engine::chosen(cx) == engine
+        && (engine != Engine::Claude
+            || configuration::get_string(cx, "chat.claude.account") == value.as_str());
     div()
         .id(SharedString::from(format!("use-{id}-{value}")))
         .flex()
@@ -914,7 +1048,12 @@ fn use_for(id: &'static str, value: String, label: String, cx: &App) -> AnyEleme
         } else {
             format!("Use {label} for the chat")
         })
-        .on_click(move |_, _, cx| configuration::update(cx, "chat.claude.account", json!(value)))
+        .on_click(move |_, _, cx| {
+            if engine == Engine::Claude {
+                configuration::update(cx, "chat.claude.account", json!(value));
+            }
+            configuration::update(cx, engine::SETTING, json!(engine.id()));
+        })
         .into_any_element()
 }
 
@@ -1073,6 +1212,149 @@ impl AccountsEditor {
     }
 }
 
+/// A program that is not here, and how to get it.
+fn install(card: gpui_kit::Div, engine: Engine, then: &str) -> gpui_kit::Div {
+    let command = format!("npm install -g {}", engine.package());
+    let run = format!("{command}\r");
+    card.child(div().child(format!(
+        "{} is not installed. Install it, then {then}:",
+        engine.program()
+    )))
+    .child(mono(command))
+    .child(
+        div().flex().child(
+            button(
+                format!("install-{}", engine.id()),
+                "Install in a Terminal",
+                true,
+            )
+            .on_click(move |_, window, cx| {
+                crate::platform::commands::execute_with(
+                    "workbench.action.terminal.sendSequence",
+                    Some(run.clone().into()),
+                    window,
+                    cx,
+                )
+            }),
+        ),
+    )
+}
+
+impl AccountsEditor {
+    fn codex_card(&self, s: &CodexStatus, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let c = card(icons::COMMENT_DISCUSSION, "ChatGPT");
+        let Some(launch) = s.launch.clone() else {
+            return install(c, Engine::ChatGpt, "sign in with your ChatGPT account");
+        };
+        let c = c.child(muted(format!(
+            "The chat runs OpenAI's Codex CLI on this machine ({}) with its own sign-in, the one your terminals use: a \
+             ChatGPT plan, or an OpenAI API key (codex login --with-api-key).",
+            launch.shown()
+        )));
+        let who = match &s.account {
+            Some(Ok(answer)) => codex_who(answer),
+            Some(Err(e)) => {
+                return c.child(
+                    div()
+                        .text_color(rgb(0xf48771))
+                        .child(format!("Codex did not say who is signed in: {e}")),
+                );
+            }
+            None => None,
+        };
+        let signed_in = who.is_some();
+        c.child(match who {
+            Some(who) => div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(icon(icons::CHECK, px(14.)).text_color(rgb(0x89d185)))
+                .child(format!("Signed in{who}")),
+            None => div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_color(theme::description_foreground())
+                .child(icon(icons::CLOSE, px(14.)).text_color(theme::description_foreground()))
+                .child("Not signed in"),
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .child(if signed_in {
+                    button("signout-codex", "Sign Out", false)
+                        .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                            Self::sign_out_codex(launch.clone(), window, cx)
+                        }))
+                        .into_any_element()
+                } else {
+                    // Codex found as a script is node's first argument.
+                    let mut arguments: String =
+                        launch.args.iter().map(|a| format!("\"{a}\" ")).collect();
+                    arguments.push_str("login");
+                    button("signin-codex", "Sign In with ChatGPT", true)
+                        .on_click(move |_, _, cx| {
+                            output::log(
+                                cx,
+                                if window_of("Codex sign-in", &launch.program, &arguments, None) {
+                                    "Codex opens ChatGPT's sign-in page in your browser. Then come back here: Accounts checks again."
+                                } else {
+                                    "[error] Codex's sign-in could not be started. Run codex login in a terminal."
+                                },
+                            )
+                        })
+                        .into_any_element()
+                })
+                .child(use_for("codex", "chatgpt".into(), "ChatGPT".into(), cx)),
+        )
+    }
+
+    fn gemini_card(&self, s: &Snapshot, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let c = card(icons::SPARKLE, "Gemini");
+        let Some(launch) = &s.gemini else {
+            return install(c, Engine::Gemini, "enter a Gemini API key");
+        };
+        c.child(muted(format!(
+            "The chat runs Gemini CLI on this machine ({}) with the API key here (create one at aistudio.google.com; it \
+             is billed by Google). Without one it uses the sign-in Gemini CLI has itself, which Google keeps for \
+             organisations: a personal Google account or a Google AI plan no longer works there.",
+            launch.shown()
+        )))
+        .child(match &s.gemini_key {
+            Some(masked) => div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .child(mono(masked.clone()))
+                .child(
+                    button("remove-gemini-key", "Remove", false).on_click(cx.listener(
+                        |_, _: &ClickEvent, window, cx| {
+                            Self::remove_secret(GEMINI_KEY, "Gemini API key", window, cx)
+                        },
+                    )),
+                ),
+            None => div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().w(px(340.)).child(Input::new(&self.gemini_input)))
+                .child(
+                    button("save-gemini-key", "Save", true).on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| this.save_gemini_key(window, cx),
+                    )),
+                ),
+        })
+        .when_some(self.gemini_problem.clone(), |d, p| {
+            d.child(div().text_color(rgb(0xf48771)).child(p))
+        })
+        .child(use_for("gemini", "gemini".into(), "Gemini".into(), cx))
+    }
+}
+
 impl Render for AccountsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(s) = self.snapshot.clone() else {
@@ -1163,10 +1445,8 @@ impl Render for AccountsEditor {
                         ))),
                 )
         });
-        let codex = card(icons::COMMENT_DISCUSSION, "ChatGPT").child(div().child(format!(
-            "{} Using a ChatGPT sign-in in the chat is not available yet: it comes with a Codex engine for the panel.",
-            if s.codex { "OpenAI's Codex CLI is installed." } else { "OpenAI's Codex CLI is not installed." }
-        )));
+        let codex = self.codex_card(&s.codex, cx);
+        let gemini = self.gemini_card(&s, cx);
         page(
             "accounts",
             "Accounts",
@@ -1184,8 +1464,9 @@ impl Render for AccountsEditor {
                 })
                 .child(claude)
                 .child(key)
-                .children(github)
-                .child(codex),
+                .child(codex)
+                .child(gemini)
+                .children(github),
         )
         .into_any_element()
     }
@@ -1194,6 +1475,20 @@ impl Render for AccountsEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_who_codex_is_signed_in_as() {
+        let who = |v: Value| codex_who(&v);
+        assert_eq!(
+            who(json!({ "account": { "type": "chatgpt", "email": "a@b.c", "planType": "plus" }, "requiresOpenaiAuth": true })).as_deref(),
+            Some(" as a@b.c (ChatGPT plus)")
+        );
+        assert_eq!(
+            who(json!({ "account": null, "requiresOpenaiAuth": true })),
+            None
+        );
+        assert!(who(json!({ "account": null, "requiresOpenaiAuth": false })).is_some());
+    }
 
     #[test]
     fn masks_and_checks_keys_as_the_web_build() {
