@@ -2,12 +2,12 @@
 //! the registers it uses, and Claude to ask about it. It follows steps, and goes when the game runs.
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, component::tooltip::Tooltip, div,
-    prelude::FluentBuilder, px, rgb, rgba,
+    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, component::tooltip::Tooltip, div, prelude::FluentBuilder,
+    px, rgb, rgba,
 };
 
-use super::{As, ChatView, button, code_block, colour, icon, links, muted, small_action};
+use super::{As, ChatView, button, code_block, colour, icon, links, muted, small_action, text};
 use crate::{
     base::{icons, storage},
     contrib::console::stopped::{self, Register, Stopped},
@@ -134,14 +134,14 @@ pub(super) fn render(view: &ChatView, cx: &mut Context<ChatView>) -> Option<AnyE
                                     .child(stop.detail.clone()),
                             )
                         })
-                        .when(!stop.code.is_empty(), |d| d.child(code(&stop, cx)))
+                        .when(!stop.code.is_empty(), |d| d.child(code(&stop)))
                         .child(registers(&stop))
                         .when(!stop.callers.is_empty(), |d| {
                             d.child(
                                 div()
                                     .border_t_1()
                                     .border_color(colour::border())
-                                    .child(callers(&stop, cx)),
+                                    .child(callers(&stop)),
                             )
                         }),
                 )
@@ -218,7 +218,7 @@ fn head(stop: &Stopped, folded: bool) -> impl IntoElement {
 }
 
 /// The listing, with the line that runs next marked.
-fn code(stop: &Stopped, cx: &App) -> impl IntoElement {
+fn code(stop: &Stopped) -> impl IntoElement {
     div()
         .id("stop-code")
         .overflow_x_scroll()
@@ -238,7 +238,7 @@ fn code(stop: &Stopped, cx: &App) -> impl IntoElement {
                         .bg(rgba(0xffcc0026))
                 }))
                 .child(
-                    code_block("stop-listing".into(), &stop.code, &As::Output, cx)
+                    code_block("stop-listing", &stop.code, &As::Output)
                         .relative()
                         .py(px(PAD))
                         .line_height(px(LINE))
@@ -306,7 +306,7 @@ fn registers(stop: &Stopped) -> impl IntoElement {
         })
 }
 
-fn callers(stop: &Stopped, cx: &App) -> impl IntoElement {
+fn callers(stop: &Stopped) -> impl IntoElement {
     let text = stop.callers.join("  \u{2190}  ");
     div()
         .flex()
@@ -314,7 +314,7 @@ fn callers(stop: &Stopped, cx: &App) -> impl IntoElement {
         .px(px(10.))
         .child(div().flex_none().text_color(muted()).child("Called from"))
         .child(
-            code_block("stop-callers".into(), &text, &As::Output, cx)
+            code_block("stop-callers", &text, &As::Output)
                 .flex_1()
                 .min_w_0()
                 .bg(rgba(0)),
@@ -322,12 +322,12 @@ fn callers(stop: &Stopped, cx: &App) -> impl IntoElement {
 }
 
 /// A message's text, its fenced blocks (code sent from Studio) coloured as everywhere else.
-pub(super) fn message(id: &str, text: &str, cx: &App) -> Vec<AnyElement> {
+pub(super) fn message(id: &str, text: &str) -> Vec<AnyElement> {
     blocks(text)
         .into_iter()
         .enumerate()
-        .map(|(n, (lang, text))| match lang {
-            None => div().child(text.to_owned()).into_any_element(),
+        .map(|(n, (lang, said))| match lang {
+            None => text::plain(format!("said-{id}-{n}"), said).into_any_element(),
             Some(lang) => div()
                 .id(SharedString::from(format!("sent-{id}-{n}")))
                 .my(px(4.))
@@ -338,9 +338,8 @@ pub(super) fn message(id: &str, text: &str, cx: &App) -> Vec<AnyElement> {
                 .child(
                     code_block(
                         format!("sent-text-{id}-{n}"),
-                        text,
+                        said,
                         &As::Lang(lang.to_owned()),
-                        cx,
                     )
                     .flex_none()
                     .min_w_full(),
