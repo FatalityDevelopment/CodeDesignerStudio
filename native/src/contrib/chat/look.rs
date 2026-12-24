@@ -253,6 +253,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn names_models_as_claude_does() {
+        let name = |id| model_name(id);
+        assert_eq!(name("claude-opus-4-5").as_deref(), Some("Opus 4.5"));
+        assert_eq!(
+            name("claude-sonnet-4-20250514").as_deref(),
+            Some("Sonnet 4")
+        );
+        assert_eq!(
+            name("claude-3-5-haiku-20241022").as_deref(),
+            Some("Haiku 3.5")
+        );
+        assert_eq!(name("claude-sonnet-4-5[1m]").as_deref(), Some("Sonnet 4.5"));
+        assert_eq!(name("Default"), None);
+    }
+
+    #[test]
     fn splits_mcp_tool_names() {
         assert_eq!(
             mcp_parts("mcp__ps2__read_memory"),
