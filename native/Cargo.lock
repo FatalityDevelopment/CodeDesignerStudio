@@ -4518,7 +4518,7 @@ dependencies = [
 [[package]]
 name = "map-editor"
 version = "0.1.0"
-source = "git+https://github.com/FatalityDevelopment/MapEditor?rev=7fbda951a9c1f4553b92241335e07415b6537700#7fbda951a9c1f4553b92241335e07415b6537700"
+source = "git+https://github.com/FatalityDevelopment/MapEditor?rev=2d0965cc67ac88274c46f00a413c482a753e4980#2d0965cc67ac88274c46f00a413c482a753e4980"
 dependencies = [
  "image",
  "miniz_oxide 0.9.1",
@@ -4528,7 +4528,7 @@ dependencies = [
 [[package]]
 name = "map-editor-app"
 version = "0.1.0"
-source = "git+https://github.com/FatalityDevelopment/MapEditor?rev=7fbda951a9c1f4553b92241335e07415b6537700#7fbda951a9c1f4553b92241335e07415b6537700"
+source = "git+https://github.com/FatalityDevelopment/MapEditor?rev=2d0965cc67ac88274c46f00a413c482a753e4980#2d0965cc67ac88274c46f00a413c482a753e4980"
 dependencies = [
  "embed-resource",
  "futures",
