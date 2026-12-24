@@ -721,13 +721,19 @@ impl ChatView {
         }
     }
 
-    /// Puts a text in the input, to go on with.
-    fn start_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = text.to_owned();
+    /// Puts a text in the input, the caret after it.
+    fn put(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let end = text.len();
         self.input.update(cx, |s, cx| {
             s.set_value(text, window, cx);
-            s.focus(window, cx);
+            s.set_selected_range(end..end, cx);
         });
+    }
+
+    /// Puts a text in the input, to go on with.
+    fn start_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.put(text.to_owned(), window, cx);
+        self.input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
@@ -735,10 +741,7 @@ impl ChatView {
     fn take_suggestion(&mut self, insert: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
         let next = suggest::apply(&text, insert);
-        self.input.update(cx, |s, cx| {
-            s.set_value(next, window, cx);
-            s.focus(window, cx);
-        });
+        self.start_with(&next, window, cx);
     }
 
     /// The last message the user sent, with its pictures.
@@ -3569,7 +3572,7 @@ impl ChatView {
                     } else if this.input.read(cx).value().is_empty()
                         && let Some((text, _)) = this.last_sent(cx)
                     {
-                        this.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                        this.put(text, window, cx);
                         cx.stop_propagation();
                     }
                 },
@@ -3790,7 +3793,7 @@ impl Render for ChatView {
             let (texts, pictures): (Vec<_>, Vec<_>) = unsent.into_iter().unzip();
             self.attachments.extend(pictures.into_iter().flatten());
             let text = texts.join("\n\n");
-            self.input.update(cx, |s, cx| s.set_value(text, window, cx));
+            self.put(text, window, cx);
         }
         let classic = configuration::get_bool(cx, "chat.view.classic");
         // The turn's clock, and how long each thinking block took (as seen here).
