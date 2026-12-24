@@ -79,8 +79,8 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
 - **`contributes.controllers`**: pictures of the console's controllers for Console Setup, each
   `{"device", "image", "width", "height", "buttons": {"<control id>": [x %, y %]}, "sticks": [{"x", "y", "press",
   "at": [x %, y %], "radius"}]}`. `device` is the input device id the emulator describes, or `"*"` for the console's
-  controller whatever its id. Control ids are the emulator's (`cross`, `l-stick-x` for Ps2Emulator; PX86 strips
-  `key_` from its binding names: `a`, `dpad_up`, `c_left`). Controls the emulator does not describe are not shown.
+  controller whatever its id. Control ids are the emulator's (`cross`, `l-stick-x` on the PS2;
+  `up`, `cleft`, `stick-x` on PX86's N64), as Describe lists them. Controls the emulator does not describe are not shown.
   Draw the pictures yourself: never copy a manufacturer's artwork.
 
 ## The script

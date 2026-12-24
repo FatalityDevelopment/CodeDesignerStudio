@@ -1024,9 +1024,79 @@ pub fn description(cx: &App) -> Option<&pb::TargetDescription> {
     c.merged.as_ref().or(c.description.as_ref())
 }
 
+/// The space holding the console's main memory: the RAM its first CPU works in. Chosen by the ids emulators give
+/// main memory, else the first writable memory that CPU sees.
+pub fn main_memory(d: &pb::TargetDescription) -> Option<&pb::MemorySpace> {
+    let ram = |s: &&pb::MemorySpace| s.kind == pb::SpaceKind::Memory as i32 && s.size > 0;
+    ["ee-ram", "main-ram", "rdram", "ram", "wram", "ewram"]
+        .iter()
+        .find_map(|id| d.spaces.iter().filter(ram).find(|s| s.id == *id))
+        .or_else(|| {
+            let cpu = d.cpus.first()?;
+            d.spaces
+                .iter()
+                .filter(ram)
+                .find(|s| s.writable && s.cpus.contains(&cpu.id))
+        })
+}
+
+/// The id of the connected console's main memory; the PS2's with none connected, as [`super::cheats::console_id`].
+pub fn main_memory_id(cx: &App) -> String {
+    match description(cx) {
+        Some(d) => main_memory(d).map(|s| s.id.clone()).unwrap_or_default(),
+        None => "ee-ram".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::read_port;
+    use super::{main_memory, pb, read_port};
+
+    fn space(id: &str, kind: pb::SpaceKind, writable: bool, cpu: &str) -> pb::MemorySpace {
+        pb::MemorySpace {
+            id: id.into(),
+            kind: kind as i32,
+            size: 0x10_0000,
+            writable,
+            cpus: vec![cpu.into()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn finds_the_main_memory_a_console_describes() {
+        let describe = |cpu: &str, spaces: Vec<pb::MemorySpace>| pb::TargetDescription {
+            cpus: vec![pb::Cpu {
+                id: cpu.into(),
+                ..Default::default()
+            }],
+            spaces,
+            ..Default::default()
+        };
+        use pb::SpaceKind::{CpuBus, Memory};
+        let gb = describe(
+            "sm83",
+            vec![
+                space("sm83", CpuBus, true, "sm83"),
+                space("rom", Memory, false, "sm83"),
+                space("sram", Memory, true, "sm83"),
+                space("wram", Memory, true, "sm83"),
+            ],
+        );
+        assert_eq!(main_memory(&gb).unwrap().id, "wram");
+        // No id it knows: the first memory the main CPU can write.
+        let saturn = describe(
+            "master",
+            vec![
+                space("sh2", CpuBus, true, "master"),
+                space("sound-ram", Memory, true, "m68000"),
+                space("bios", Memory, false, "master"),
+                space("low-ram", Memory, true, "master"),
+            ],
+        );
+        assert_eq!(main_memory(&saturn).unwrap().id, "low-ram");
+        assert!(main_memory(&describe("x", Vec::new())).is_none());
+    }
 
     #[test]
     fn reads_the_port_file() {

@@ -549,23 +549,21 @@ fn apply_script(cx: &mut App, source: String, path: Option<PathBuf>, live: bool)
             Some(&cheats::console_id(cx)),
         ))
         .unwrap_or(super::consoles::PS2);
-        let cpu = target::description(cx)
-            .and_then(|d| {
-                d.cpus
-                    .iter()
-                    .find(|c| c.id == dialect.cpu)
-                    .map(|c| c.id.clone())
-            })
-            .or_else(|| target::step_cpu(cx))
-            .unwrap_or_else(|| dialect.cpu.into());
-        let space = target::description(cx)
-            .and_then(|d| {
-                d.cpus
-                    .iter()
-                    .find(|c| c.id == cpu)
-                    .map(|c| c.code_space.clone())
-            })
-            .unwrap_or_else(|| "ee".into());
+        let Some((cpu, space)) = target::description(cx)
+            .and_then(|d| dialect.cpu(d))
+            .map(|c| (c.id.clone(), c.code_space.clone()))
+        else {
+            output::append(
+                cx,
+                CHANNEL,
+                format!(
+                    "{name} is a {} script: the connected console has no such CPU. Nothing was applied.",
+                    dialect.console.to_uppercase()
+                ),
+            );
+            show_output(cx);
+            return;
+        };
         let codes = r.code_list();
         let cheat_name = format!("cds: {name}");
         let format = dialect.format.to_owned();

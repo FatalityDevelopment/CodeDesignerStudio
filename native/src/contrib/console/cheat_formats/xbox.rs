@@ -41,7 +41,7 @@ mod tests {
     #[test]
     fn write_bytes_at_linear_addresses_with_the_widest_aligned_writes() {
         assert_eq!(
-            write_codes("xbox", "x86", 0x0012_3456, &[1, 2, 3, 4, 5]).unwrap(),
+            write_codes("xbox", "ia32", 0x0012_3456, &[1, 2, 3, 4, 5]).unwrap(),
             [
                 "10123456 00000201",
                 "10123458 00000403",
@@ -57,7 +57,7 @@ mod tests {
     #[test]
     fn write_only_in_the_cpus_space_below_28_bits() {
         assert!(write_codes("xbox", "ram", 0x100, &[1]).is_none());
-        assert!(write_codes("xbox", "x86", 0x8001_0000, &[1]).is_none());
+        assert!(write_codes("xbox", "ia32", 0x8001_0000, &[1]).is_none());
     }
 
     #[test]

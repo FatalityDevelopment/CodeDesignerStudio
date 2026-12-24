@@ -26,16 +26,27 @@ const DEFAULT_KEYS: &[(&str, &[&str])] = &[
     ("KeyS", &["triangle", "x"]),
     ("KeyQ", &["l1", "l", "white"]),
     ("KeyE", &["r1", "r", "black"]),
+    ("KeyV", &["c"]),
     ("Digit1", &["l2", "zl", "z", "lt"]),
     ("Digit3", &["r2", "zr", "rt"]),
+    ("KeyI", &["cup"]),
+    ("KeyK", &["cdown"]),
+    ("KeyJ", &["cleft"]),
+    ("KeyL", &["cright"]),
     ("Enter", &["start"]),
-    ("ShiftRight", &["select", "back"]),
-    ("Backspace", &["select", "back"]),
+    ("ShiftRight", &["select", "back", "mode"]),
+    ("Backspace", &["select", "back", "mode"]),
     ("KeyA", &["l3", "ls"]),
     ("KeyD", &["r3", "rs"]),
 ];
 
-/// The standard gamepad layout's buttons (`b<n>`) and sticks (`a<n>`) to candidate control ids.
+/// Keys for the buttons none of the above names, in the order the device lists them.
+const SPARE_KEYS: &[&str] = &[
+    "KeyF", "KeyG", "KeyB", "KeyN", "KeyT", "KeyY", "KeyH", "KeyU", "KeyO", "KeyP",
+];
+
+/// The standard gamepad layout's buttons (`b<n>`), sticks (`a<n>`) and stick halves (`a<n>+`, `a<n>-`: a stick that
+/// presses buttons, the Nintendo 64's C buttons) to candidate control ids.
 const DEFAULT_GAMEPAD: &[(&str, &[&str])] = &[
     ("b0", &["cross", "a"]),
     ("b1", &["circle", "b"]),
@@ -44,8 +55,8 @@ const DEFAULT_GAMEPAD: &[(&str, &[&str])] = &[
     ("b4", &["l1", "l", "white"]),
     ("b5", &["r1", "r", "black"]),
     ("b6", &["l2", "zl", "z", "lt"]),
-    ("b7", &["r2", "zr", "rt"]),
-    ("b8", &["select", "back"]),
+    ("b7", &["r2", "zr", "rt", "c"]),
+    ("b8", &["select", "back", "mode"]),
     ("b9", &["start"]),
     ("b10", &["l3", "ls"]),
     ("b11", &["r3", "rs"]),
@@ -53,10 +64,14 @@ const DEFAULT_GAMEPAD: &[(&str, &[&str])] = &[
     ("b13", &["down", "dpad-down"]),
     ("b14", &["left", "dpad-left"]),
     ("b15", &["right", "dpad-right"]),
-    ("a0", &["l-stick-x", "stick-x", "lx"]),
-    ("a1", &["l-stick-y", "stick-y", "ly"]),
-    ("a2", &["r-stick-x", "c-stick-x", "rx"]),
-    ("a3", &["r-stick-y", "c-stick-y", "ry"]),
+    ("a0", &["l-stick-x", "stick-x", "stick_x", "lx"]),
+    ("a1", &["l-stick-y", "stick-y", "stick_y", "ly"]),
+    ("a2", &["r-stick-x", "c-stick-x", "c_x", "rx"]),
+    ("a3", &["r-stick-y", "c-stick-y", "c_y", "ry"]),
+    ("a2-", &["cleft"]),
+    ("a2+", &["cright"]),
+    ("a3-", &["cup"]),
+    ("a3+", &["cdown"]),
 ];
 
 const DEAD_ZONE: f64 = 0.2;
@@ -88,15 +103,27 @@ pub fn default_bindings(device: &pb::InputDevice) -> Bindings {
         table
             .iter()
             .filter_map(|(input, ids)| {
-                let axis = axis_inputs && input.starts_with('a');
+                let axis = axis_inputs && input.starts_with('a') && !input.ends_with(['+', '-']);
                 ids.iter()
                     .find(|id| has(id, axis))
                     .map(|id| (input.to_string(), id.to_string()))
             })
             .collect()
     };
+    let mut keyboard = pick(DEFAULT_KEYS, false);
+    // A button with an id the tables do not know still gets a key.
+    let unbound: Vec<&str> = device
+        .controls
+        .iter()
+        .filter(|c| c.kind == pb::InputControlKind::Button as i32)
+        .map(|c| c.id.as_str())
+        .filter(|id| !keyboard.values().any(|bound| bound == id))
+        .collect();
+    for (id, key) in unbound.into_iter().zip(SPARE_KEYS) {
+        keyboard.insert(key.to_string(), id.to_owned());
+    }
     Bindings {
-        keyboard: pick(DEFAULT_KEYS, false),
+        keyboard,
         gamepad: pick(DEFAULT_GAMEPAD, true),
     }
 }
@@ -551,6 +578,87 @@ mod tests {
         assert_eq!(b.keyboard.get("Digit1").map(String::as_str), Some("l2"));
         assert_eq!(b.gamepad.get("a0").map(String::as_str), Some("l-stick-x"));
         assert!(!b.keyboard.contains_key("KeyC"), "no circle on this device");
+    }
+
+    /// Every console's controls as PX86 describes them ('*' an axis, '^' a trigger).
+    const PX86: &[(&str, &str)] = &[
+        ("gb", "up right down left b a select start"),
+        ("gba", "up right down left b a select start l r"),
+        ("snes", "up right down left x a b y select start l r"),
+        ("genesis", "up down left right a b c start x y z mode"),
+        ("saturn", "up down left right a b c start x y z l r"),
+        (
+            "n64",
+            "up right down left cup b a cleft start l z r cdown cright stick-x* stick-y*",
+        ),
+        (
+            "gc",
+            "a b x y z start up down left right stick_x* stick_y* c_x* c_y* l^ r^",
+        ),
+        (
+            "dreamcast",
+            "a b x y start up down left right stick_x* stick_y* l^ r^",
+        ),
+        (
+            "xbox",
+            "up down left right start back l3 r3 a b x y black white lt^ rt^ lx* ly* rx* ry*",
+        ),
+    ];
+
+    fn device(controls: &str) -> pb::InputDevice {
+        pb::InputDevice {
+            id: "pad".into(),
+            name: "Pad".into(),
+            controls: controls
+                .split(' ')
+                .map(|c| match (c.strip_suffix('*'), c.strip_suffix('^')) {
+                    (Some(id), _) => control(id, pb::InputControlKind::Axis, 0., 255.),
+                    (_, Some(id)) => control(id, pb::InputControlKind::Trigger, 0., 255.),
+                    _ => control(c, pb::InputControlKind::Button, 0., 1.),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn binds_every_control_px86_describes() {
+        for (console, controls) in PX86 {
+            let d = device(controls);
+            let b = default_bindings(&d);
+            for c in &d.controls {
+                assert!(
+                    b.gamepad.values().any(|id| *id == c.id),
+                    "{console}: no gamepad input for {}",
+                    c.id
+                );
+                assert!(
+                    c.kind == pb::InputControlKind::Axis as i32
+                        || b.keyboard.values().any(|id| *id == c.id),
+                    "{console}: no key for {}",
+                    c.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_button_with_an_unknown_id_still_gets_a_key() {
+        let b = default_bindings(&device("a turbo paddle-1"));
+        assert_eq!(b.keyboard["KeyF"], "turbo");
+        assert_eq!(b.keyboard["KeyG"], "paddle-1");
+    }
+
+    #[test]
+    fn the_right_stick_presses_the_c_buttons() {
+        let d = device(PX86.iter().find(|(c, _)| *c == "n64").unwrap().1);
+        let b = default_bindings(&d);
+        let pad = PadState {
+            buttons: HashSet::new(),
+            axes: vec![0., 0., -1., 1.],
+        };
+        let v = control_values(&d, &b, &HashSet::new(), Some(&pad));
+        assert_eq!((v["cleft"], v["cright"]), (1., 0.));
+        assert_eq!((v["cup"], v["cdown"]), (0., 1.));
     }
 
     #[test]

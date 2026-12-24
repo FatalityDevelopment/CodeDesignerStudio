@@ -3,14 +3,15 @@
 //! (bots, ESP, CDS installers) run unchanged against this emulator. Each line is a request object, each reply one
 //! line back; a connection may carry several, answered in order.
 //!
-//!   READMEM     {Address, Length, Region: "ee"}    → {Success, Data: base64}
-//!   WRITEMEM    {Address, Data: hex, Region: "ee"} → {Success, Message}
-//!   SCANPATTERN {SearchPattern: [bytes], Region}   → {Success, MatchAddresses: [EE RAM offsets]}
+//!   READMEM     {Address, Length, Region}          → {Success, Data: base64}
+//!   WRITEMEM    {Address, Data: hex, Region}       → {Success, Message}
+//!   SCANPATTERN {SearchPattern: [bytes], Region}   → {Success, MatchAddresses: [main memory offsets]}
 //!   PAUSE / RESUME                                 → {Success}
 //!   COMPILECDS  {Data: source}                     → {Success, Results: [{Success, Hex, Line}], Diagnostics}
 //!
-//! Addresses are the EE's (as the game sees them); a scan covers EE RAM and reports offsets in it, as Code
-//! Designer's.
+//! Addresses are the main CPU's (as the game sees them; the PS2's EE); a scan covers main memory and reports offsets
+//! in it, as Code Designer's. Region names another of the console's memory spaces, as Describe names them; a scan of
+//! the main CPU's space is one of main memory.
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -39,18 +40,64 @@ use crate::{base::base64, platform::configuration};
 pub const PORT: u16 = 8765;
 /// Whether the bridge runs.
 pub const SETTING: &str = "console.codeDesignerBridge";
-/// The longest request read: all of EE RAM as hex, and some.
+/// The longest request read: all of the PS2's EE RAM as hex, and some.
 const LONGEST_LINE: u64 = 72 << 20;
-const EE_RAM: u64 = 32 << 20;
+/// The most a script reads at once: the largest console memory.
+const MAX_READ: u64 = 128 << 20;
 /// Bytes a single read asks the emulator for.
 const CHUNK: u64 = 4 << 20;
 /// Matches reported at most.
 const MAX_MATCHES: usize = 100_000;
 
-/// What a request needs from the app: the connected emulator and its CDS compiler.
+/// What a request needs from the app: the connected emulator, what it describes and its CDS compiler.
 struct Target {
     cdp: Option<Cdp>,
     compiler: Option<String>,
+    description: Option<pb::TargetDescription>,
+}
+
+/// The space a request's Region names: the main CPU's without one.
+fn region_space(d: &pb::TargetDescription, region: &str) -> Result<String, String> {
+    if region.is_empty() {
+        return d
+            .cpus
+            .first()
+            .map(|c| c.code_space.clone())
+            .ok_or_else(|| "The emulator describes no CPU.".to_owned());
+    }
+    d.spaces
+        .iter()
+        .find(|s| s.id == region)
+        .map(|s| s.id.clone())
+        .ok_or_else(|| {
+            let ids: Vec<&str> = d.spaces.iter().map(|s| s.id.as_str()).collect();
+            format!(
+                "This console has no Region \"{region}\" (it has {}).",
+                ids.join(", ")
+            )
+        })
+}
+
+/// The memory a scan covers, and its size: main memory for the main CPU's space.
+fn scan_space(d: &pb::TargetDescription, region: &str) -> Result<(String, u64), String> {
+    let id = region_space(d, region)?;
+    let main = d.cpus.first().is_some_and(|c| c.code_space == id);
+    let space = if main {
+        target::main_memory(d)
+    } else {
+        d.spaces.iter().find(|s| s.id == id)
+    };
+    space
+        .filter(|s| s.size > 0 && s.size <= MAX_READ)
+        .map(|s| (s.id.clone(), s.size))
+        .ok_or_else(|| format!("\"{id}\" is no memory to scan."))
+}
+
+fn described(target: &Target) -> Result<&pb::TargetDescription, String> {
+    target
+        .description
+        .as_ref()
+        .ok_or_else(|| "The emulator has not described its console yet.".to_owned())
 }
 
 /// The bridge while it listens.
@@ -102,7 +149,8 @@ fn apply(cx: &mut App) {
         while let Some(reply) = rx.next().await {
             let snapshot = cx.update(|cx| Target {
                 cdp: target::connection(cx),
-                compiler: cheats::compiler_program(cx, "ps2"),
+                compiler: cheats::compiler_program(cx, &cheats::console_id(cx)),
+                description: target::description(cx).cloned(),
             });
             let _ = reply.send(snapshot);
         }
@@ -299,23 +347,20 @@ fn answer(
 ) -> Result<Value, String> {
     let command = text(request, "Command").to_uppercase();
     let region = text(request, "Region").to_lowercase();
-    if !region.is_empty() && region != "ee" {
-        return Err(format!(
-            "Only the EE's memory is served (Region \"ee\"), not \"{region}\"."
-        ));
-    }
     match command.as_str() {
         "READMEM" => {
             let (Some(address), Some(length)) =
                 (number(request, "Address"), number(request, "Length"))
             else {
-                return Err("READMEM needs Address and a Length of 1 to 32 MiB.".into());
+                return Err("READMEM needs Address and a Length of 1 to 128 MiB.".into());
             };
-            if length == 0 || length > EE_RAM {
-                return Err("READMEM needs Address and a Length of 1 to 32 MiB.".into());
+            if length == 0 || length > MAX_READ {
+                return Err("READMEM needs Address and a Length of 1 to 128 MiB.".into());
             }
-            let cdp = connected(&snapshot(tx)?)?;
-            let data = read(&cdp, "ee", address & 0xffff_ffff, length)?;
+            let target = snapshot(tx)?;
+            let cdp = connected(&target)?;
+            let space = region_space(described(&target)?, &region)?;
+            let data = read(&cdp, &space, address & 0xffff_ffff, length)?;
             Ok(json!({"Success": true, "Data": base64::encode(&data)}))
         }
         "WRITEMEM" => {
@@ -326,13 +371,12 @@ fn answer(
                 return Err("WRITEMEM needs Address and Data as hex bytes.".into());
             };
             let address = address & 0xffff_ffff;
-            let cdp = connected(&snapshot(tx)?)?;
+            let target = snapshot(tx)?;
+            let cdp = connected(&target)?;
+            let space = region_space(described(&target)?, &region)?;
             let len = data.len();
             let request = pb::WriteMemoryRequest {
-                address: Some(pb::Address {
-                    space: "ee".into(),
-                    address,
-                }),
+                address: Some(pb::Address { space, address }),
                 data,
             };
             let reply = futures::executor::block_on(cdp::run(async move {
@@ -362,13 +406,15 @@ fn answer(
             let Some(pattern) = pattern else {
                 return Err("SCANPATTERN needs SearchPattern as a list of bytes.".into());
             };
-            let cdp = connected(&snapshot(tx)?)?;
+            let target = snapshot(tx)?;
+            let cdp = connected(&target)?;
+            let (space, size) = scan_space(described(&target)?, &region)?;
             let overlap = pattern.len() as u64 - 1;
             let mut matches = Vec::new();
             let mut at = 0;
-            while at < EE_RAM && matches.len() < MAX_MATCHES {
-                let length = (CHUNK + overlap).min(EE_RAM - at);
-                let chunk = read(&cdp, "ee-ram", at, length)?;
+            while at < size && matches.len() < MAX_MATCHES {
+                let length = (CHUNK + overlap).min(size - at);
+                let chunk = read(&cdp, &space, at, length)?;
                 let mut found = Vec::new();
                 find_all(&chunk, &pattern, at, &mut found);
                 // A match in the overlap is found again by the next chunk.
@@ -394,7 +440,7 @@ fn answer(
         }
         "COMPILECDS" => {
             let Some(program) = snapshot(tx)?.compiler else {
-                return Err("COMPILECDS uses the emulator's CDS compiler: set Ps2Emulator: Path in Settings first.".into());
+                return Err("COMPILECDS uses the console's CDS compiler: set the path of an emulator that has one in Settings first.".into());
             };
             let out = cheats::run_cds_json(&program, &text(request, "Data"), None)?;
             Ok(compile_reply(&out))
@@ -481,10 +527,36 @@ mod tests {
     }
 
     #[test]
-    fn a_region_other_than_the_ee_is_refused() {
-        let (tx, _rx) = mpsc::unbounded();
-        let err = answer(&json!({"Command": "READMEM", "Region": "iop"}), &tx).unwrap_err();
-        assert!(err.contains("Only the EE"));
+    fn regions_are_the_consoles_spaces() {
+        let space = |id: &str, kind: pb::SpaceKind, size| pb::MemorySpace {
+            id: id.into(),
+            kind: kind as i32,
+            size,
+            writable: true,
+            cpus: vec!["gekko".into()],
+            ..Default::default()
+        };
+        let d = pb::TargetDescription {
+            cpus: vec![pb::Cpu {
+                id: "gekko".into(),
+                code_space: "gekko".into(),
+                ..Default::default()
+            }],
+            spaces: vec![
+                space("gekko", pb::SpaceKind::CpuBus, 1 << 32),
+                space("main-ram", pb::SpaceKind::Memory, 24 << 20),
+                space("aram", pb::SpaceKind::Memory, 16 << 20),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(region_space(&d, "").unwrap(), "gekko");
+        assert_eq!(region_space(&d, "aram").unwrap(), "aram");
+        assert!(region_space(&d, "ee").unwrap_err().contains("main-ram"));
+        // The CPU's whole bus is no memory to scan: its RAM is.
+        let ram = ("main-ram".to_owned(), 24 << 20);
+        assert_eq!(scan_space(&d, "").unwrap(), ram);
+        assert_eq!(scan_space(&d, "gekko").unwrap(), ram);
+        assert_eq!(scan_space(&d, "aram").unwrap().0, "aram");
     }
 
     /// Sends `text` to a bridge with no emulator; the answers until it closes, or as many as `answers`.
