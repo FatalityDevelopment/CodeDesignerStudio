@@ -759,6 +759,33 @@ impl Scanner {
                 .child(muted(format!("{}", list.len())))
                 .child(div().flex_1())
                 .child(
+                    row_button(
+                        "saved-copy-all".into(),
+                        icons::COPY,
+                        "Copy the list, to share it",
+                    )
+                    .when(list.is_empty(), |d| d.opacity(0.4))
+                    .on_click(|_, _, cx| {
+                        if !saved_addresses::list(cx).is_empty() {
+                            let text = saved_addresses::to_text(cx);
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    }),
+                )
+                .child(
+                    row_button(
+                        "saved-paste".into(),
+                        icons::CLIPPY,
+                        "Add a copied list to this one",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let text = cx.read_from_clipboard().and_then(|c| c.text());
+                        let text = text.unwrap_or_default();
+                        this.problem = saved_addresses::add_text(&text, cx).err();
+                        cx.notify();
+                    })),
+                )
+                .child(
                     tool(
                         "saved-add",
                         icons::ADD,

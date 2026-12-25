@@ -97,7 +97,8 @@ The same split as `web/src`:
   device register there with its fields decoded, and a right-click menu (Copy Address, Show in Disassembly,
   Break on Write / Read). Select with Shift or the mouse; copy, paste and fill bytes (Ctrl+C, Ctrl+V, Fill…), undo
   and redo writes (Ctrl+Z, Ctrl+Y), and find bytes (`12 ?? 34`) or text (Ctrl+F, F3).
-- Saved Addresses in the Cheat Scanner: addresses kept per game with a name, their value live, changed or frozen.
+- Saved Addresses in the Cheat Scanner: addresses kept per game with a name, their value live, changed or frozen. The list
+  is copied as text and added to another's.
 - Labels: the emulator's symbols and your label sets name addresses in Disassembly (higher layers win: yours
   over the game's over the OS's; each processor of every console has its own), branch targets and hint addresses by name, a function's signature beside it;
   N (or right-click) adds or renames your label. The Label Manager (the Labels tool) lists the game's sets as
