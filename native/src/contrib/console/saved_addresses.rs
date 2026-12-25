@@ -139,6 +139,34 @@ fn change(cx: &mut App, f: impl FnOnce(&mut Vec<Saved>)) {
     cx.refresh_windows();
 }
 
+/// The list as text, for another person or another version of the game.
+pub fn to_text(cx: &App) -> String {
+    let list: Vec<Value> = list(cx).iter().map(Saved::to_json).collect();
+    json!({ "savedAddresses": list }).to_string()
+}
+
+/// Adds the addresses of such a text; those kept already stay as they are. Answers how many are new.
+pub fn add_text(text: &str, cx: &mut App) -> Result<usize, String> {
+    let v: Value = serde_json::from_str(text.trim()).unwrap_or_default();
+    let new: Vec<Saved> = v["savedAddresses"]
+        .as_array()
+        .ok_or("The clipboard has no saved addresses: copy a list of them first.")?
+        .iter()
+        .filter_map(Saved::from_json)
+        .collect();
+    let mut added = 0;
+    change(cx, |list| {
+        for s in new {
+            if !list.iter().any(|o| o.is(&s.space, s.address)) {
+                list.push(s);
+                added += 1;
+            }
+        }
+    });
+    read(cx);
+    Ok(added)
+}
+
 /// Keeps an address; one kept already takes the new type.
 pub fn add(saved: Saved, cx: &mut App) {
     change(cx, |list| {
@@ -344,6 +372,29 @@ mod tests {
             remove("ee", 0x100, cx);
             remove("ee", 0x200, cx);
             assert!(list(cx).is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_list_is_shared_as_text(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            add(Saved::new("ee".into(), 0x100, ScanType::U32, 4), cx);
+            add(Saved::new("ee".into(), 0x200, ScanType::Text, 5), cx);
+            rename("ee", 0x100, "Health", cx);
+            rename("ee", 0x200, "Name", cx);
+            let (text, all) = (to_text(cx), list(cx).to_vec());
+            assert_eq!(add_text(&text, cx), Ok(0));
+
+            // The other's own names stay.
+            remove("ee", 0x200, cx);
+            rename("ee", 0x100, "HP", cx);
+            assert_eq!(add_text(&text, cx), Ok(1));
+            assert_eq!((list(cx)[0].name.as_str(), &list(cx)[1]), ("HP", &all[1]));
+            for other in ["", "something else", "{}", "[1]"] {
+                assert!(add_text(other, cx).is_err());
+            }
+            remove("ee", 0x100, cx);
+            remove("ee", 0x200, cx);
         });
     }
 

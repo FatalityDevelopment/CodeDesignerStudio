@@ -7,7 +7,7 @@
 //! the registers and breakpoints too. Which are shown and their sizes are kept.
 //!
 //! A CPU's code as the emulator disassembles it (Code.Disassemble), following the program counter when paused.
-//! Click the margin (or F9) to toggle a breakpoint, a branch target (or Enter) to go there, Back returns;
+//! Click the margin (or F9) to toggle a breakpoint, a branch target (or Enter) to go there, Back returns and Forward goes there again;
 //! right-click for Run to Here and the rest; the wheel and the keys scroll, asking for the instructions before
 //! the top line when scrolling up, so any ISA works.
 
@@ -16,9 +16,9 @@ use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId,
     Entity, FocusHandle, Focusable, Image, ImageFormat, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Rgba,
-    ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
-    canvas,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, ParentElement,
+    Pixels, Render, Rgba, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Window, canvas,
     component::{
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
@@ -35,6 +35,7 @@ use super::{
     disasm_search::{self as search, Mode},
     label_sets,
     labels::{self, label_address, label_text},
+    places::Places,
     registers,
     target::{self, State},
 };
@@ -458,6 +459,14 @@ struct Strip {
     bytes: Vec<u8>,
 }
 
+/// A place of the listing: its CPU, the top line and the line selected.
+#[derive(Clone, PartialEq, Debug)]
+struct Place {
+    cpu: String,
+    top: u64,
+    selected: Option<u64>,
+}
+
 pub struct Disassembly {
     focus: FocusHandle,
     panel_input: Entity<InputState>,
@@ -479,7 +488,7 @@ pub struct Disassembly {
     rows: usize,
     follow: bool,
     selected: Option<u64>,
-    history: Vec<u64>,
+    places: Places<Place>,
     problem: Option<String>,
     loads: u64,
     /// While a read scrolling asked for is on its way: the lines to scroll by once it is here.
@@ -572,7 +581,7 @@ impl Disassembly {
             rows: 30,
             follow: true,
             selected: None,
-            history: Vec::new(),
+            places: Places::default(),
             problem: None,
             loads: 0,
             scrolling: None,
@@ -714,19 +723,63 @@ impl Disassembly {
     }
 
     fn go_to(&mut self, address: u64, cx: &mut Context<Self>) {
-        if let Some(top) = self.top {
-            self.history.push(top);
-        }
+        self.leave(cx);
         self.follow = false;
         self.selected = Some(address);
         self.load(address, (self.rows / 3) as u32, cx);
     }
 
-    fn back(&mut self, cx: &mut Context<Self>) {
-        if let Some(address) = self.history.pop() {
-            self.follow = false;
-            self.load(address, 0, cx);
+    fn place(&self, cx: &App) -> Option<Place> {
+        Some(Place {
+            cpu: self.cpu(cx)?.id,
+            top: self.top?,
+            selected: self.selected,
+        })
+    }
+
+    /// Keeps the place shown, for Back.
+    fn leave(&mut self, cx: &App) {
+        if let Some(place) = self.place(cx) {
+            self.places.leave(place);
         }
+    }
+
+    /// Shows another CPU's code, from nowhere yet.
+    fn set_cpu(&mut self, id: String) {
+        self.cpu = Some(id);
+        self.top = None;
+        self.lines.clear();
+        self.reg_group = None;
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.go_through(Places::back, cx);
+    }
+
+    fn forward(&mut self, cx: &mut Context<Self>) {
+        self.go_through(Places::forward, cx);
+    }
+
+    fn go_through(
+        &mut self,
+        way: fn(&mut Places<Place>, Option<Place>) -> Option<Place>,
+        cx: &mut Context<Self>,
+    ) {
+        // A memory dump that was closed took its CPU with it.
+        let cpus = target::description(cx).map(|d| d.cpus.as_slice());
+        self.places
+            .retain(|p| cpus.unwrap_or_default().iter().any(|c| c.id == p.cpu));
+        let now = self.place(cx);
+        let Some(to) = way(&mut self.places, now) else {
+            return;
+        };
+        if self.cpu(cx).is_none_or(|c| c.id != to.cpu) {
+            self.set_cpu(to.cpu);
+        }
+        self.follow = false;
+        self.selected = to.selected;
+        self.load(to.top, 0, cx);
+        cx.notify();
     }
 
     fn follow_pc(&mut self, cx: &mut Context<Self>) {
@@ -1205,6 +1258,7 @@ impl Disassembly {
                 }
             }
             "left" if ks.modifiers.alt => self.back(cx),
+            "right" if ks.modifiers.alt => self.forward(cx),
             "g" if ks.modifiers.control => self.open_panel(Panel::GoTo, window, cx),
             "f" if ks.modifiers.control => self.open_search(window, cx),
             "f3" => self.step_match(if ks.modifiers.shift { -1 } else { 1 }, cx),
@@ -1531,10 +1585,8 @@ impl Render for Disassembly {
         {
             self.seen_request = serial;
             if d.cpus.iter().any(|c| c.id == cpu_id) && self.cpu.as_deref() != Some(&cpu_id) {
-                self.cpu = Some(cpu_id);
-                self.lines.clear();
-                self.history.clear();
-                self.reg_group = None;
+                self.leave(cx);
+                self.set_cpu(cpu_id);
             }
             self.go_to(address, cx);
             self.selected = Some(address);
@@ -1822,13 +1874,10 @@ impl Disassembly {
                             menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
                                 move |_, _, cx| {
                                     let _ = weak.update(cx, |this, cx| {
-                                        this.cpu = Some(id.clone());
-                                        this.top = None;
+                                        this.leave(cx);
+                                        this.set_cpu(id.clone());
                                         this.loads = 0;
-                                        this.lines.clear();
-                                        this.history.clear();
                                         this.follow = true;
-                                        this.reg_group = None;
                                         cx.notify();
                                     });
                                 },
@@ -1843,11 +1892,22 @@ impl Disassembly {
                     "disasm-back",
                     icons::ARROW_LEFT,
                     named("Back"),
-                    !self.history.is_empty(),
+                    self.places.has_back(),
                     false,
                 )
                 .tooltip(hint("Back (Alt+Left)"))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))),
+            )
+            .child(
+                page::tool(
+                    "disasm-forward",
+                    icons::ARROW_RIGHT,
+                    None,
+                    self.places.has_forward(),
+                    false,
+                )
+                .tooltip(hint("Forward (Alt+Right)"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.forward(cx))),
             )
             .child(
                 page::tool(
@@ -1863,7 +1923,7 @@ impl Disassembly {
             .child(
                 page::tool(
                     "disasm-goto",
-                    icons::ARROW_RIGHT,
+                    icons::TARGET,
                     text("Go To"),
                     true,
                     self.panel == Some(Panel::GoTo),
@@ -2737,6 +2797,14 @@ impl Disassembly {
             .key_context("Disassembly")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| this.back(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| this.forward(cx)),
+            )
             // Ctrl+G is the text editor's Go to Line everywhere else, and would never get here as a key.
             .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
                 if action.id == "workbench.action.gotoLine" {
@@ -3615,6 +3683,38 @@ mod tests {
         shows("code-B", window);
         server.take_out();
         shows("code-none", window);
+    }
+
+    #[gpui_kit::test]
+    fn goes_back_and_forward_through_the_code(cx: &mut gpui_kit::TestAppContext) {
+        let server = super::super::fake::Server::start();
+        cx.update(gpui_kit::component::init);
+        server.attach(cx);
+        let (page, window) = cx.add_window_view(Disassembly::new);
+        let shown = |at: u64, window: &mut gpui_kit::VisualTestContext| {
+            server.wait(window, &format!("{at:x}"), |cx| {
+                let p = page.read(cx);
+                p.selected == Some(at) && p.lines.iter().any(|l| l.address == at)
+            });
+        };
+        server.wait(window, "lines", |cx| !page.read(cx).lines.is_empty());
+        for at in [0x1000, 0x2000, 0x3000] {
+            page.update(window, |p, cx| p.go_to(at, cx));
+            shown(at, window);
+        }
+        for (back, at) in [
+            (true, 0x2000),
+            (true, 0x1000),
+            (false, 0x2000),
+            (false, 0x3000),
+        ] {
+            page.update(
+                window,
+                |p, cx| if back { p.back(cx) } else { p.forward(cx) },
+            );
+            shown(at, window);
+        }
+        assert!(!page.read_with(window, |p, _| p.places.has_forward() || p.follow));
     }
 
     #[test]

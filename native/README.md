@@ -57,7 +57,7 @@ The same split as `web/src`:
 - Memory Map: each memory space, its regions and their I/O registers as a tree; a click shows the place in Memory.
   Modules: the loaded modules (Modules.List, read again as modules load); a click shows a module's code.
 - Disassembly: a CPU's code with the PC and breakpoints in the margin, operands coloured by register role, the
-  emulator's hints; Go to, Back, Follow PC, F9 toggles a breakpoint, Ctrl+F10 runs to the line, a branch
+  emulator's hints; Go to, Back and Forward (Alt+Left, Alt+Right), Follow PC, F9 toggles a breakpoint, Ctrl+F10 runs to the line, a branch
   target goes there. The memory strip, the registers and the debug tools (call stack, threads, breakpoints, watches,
   modules) show and hide from the toolbar and resize by their sashes, all remembered; it comes forward when a breakpoint stops the emulator (`debug.focusEditorOnBreak`).
 - Hook Wizard (Disassembly's Hook Here, or Cheats: Hook Wizard): makes the game run your assembly. The instruction
@@ -92,12 +92,13 @@ The same split as `web/src`:
 - Mod-Menu Builder (Cheats: Mod-Menu Builder): puts ticked cheats on controller buttons in one cheat of plain raw
   codes: the modifier (L1 + R1) with a cheat's button turns it on, with Select added turns it off; each cheat has a
   flag in free memory and its codes run only while it is set. The pad word comes from the Controller's Joker panel.
-- Memory: any memory space as hex and text, paged by wheel, keys and Go to; typed hex writes bytes; changed
+- Memory: any memory space as hex and text, paged by wheel, keys and Go to, with Back and Forward (Alt+Left, Alt+Right); typed hex writes bytes; changed
   bytes highlighted; Live refreshes while running. The region under the cursor, its value as u8/u16/u32, the
   device register there with its fields decoded, and a right-click menu (Copy Address, Show in Disassembly,
   Break on Write / Read). Select with Shift or the mouse; copy, paste and fill bytes (Ctrl+C, Ctrl+V, Fill…), undo
   and redo writes (Ctrl+Z, Ctrl+Y), and find bytes (`12 ?? 34`) or text (Ctrl+F, F3).
-- Saved Addresses in the Cheat Scanner: addresses kept per game with a name, their value live, changed or frozen.
+- Saved Addresses in the Cheat Scanner: addresses kept per game with a name, their value live, changed or frozen. The list
+  is copied as text and added to another's.
 - Labels: the emulator's symbols and your label sets name addresses in Disassembly (higher layers win: yours
   over the game's over the OS's; each processor of every console has its own), branch targets and hint addresses by name, a function's signature beside it;
   N (or right-click) adds or renames your label. The Label Manager (the Labels tool) lists the game's sets as
