@@ -65,6 +65,7 @@ mod mod_menu;
 mod mod_menu_builder;
 mod no_emulator;
 pub mod patches;
+mod places;
 pub mod recent_games;
 mod registers;
 mod run_info;

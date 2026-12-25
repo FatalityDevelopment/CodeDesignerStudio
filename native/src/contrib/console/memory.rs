@@ -9,7 +9,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{
     App, AppContext, AsyncApp, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Render, ScrollEvent, SharedString,
+    MouseMoveEvent, NavigationDirection, ParentElement, Pixels, Render, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, canvas,
     component::{
         Sizable,
@@ -26,6 +26,7 @@ use super::{
     cdp::pb,
     disassembly::parse_address,
     memory_edits::{Edit, History, MOST, Source, find, from_hex, pattern, searched, to_hex},
+    places::Places,
     target::{self, State},
 };
 use crate::{base::icons, theme, workbench::parts};
@@ -107,6 +108,14 @@ impl Page {
     }
 }
 
+/// A place of the page: its space, the top row and the cursor.
+#[derive(Clone, PartialEq, Debug)]
+struct Place {
+    space: String,
+    top_row: u64,
+    cursor: Option<u64>,
+}
+
 pub struct MemoryEditor {
     focus: FocusHandle,
     goto: Entity<InputState>,
@@ -135,6 +144,7 @@ pub struct MemoryEditor {
     wheel: parts::Wheel,
     writes: mpsc::UnboundedSender<Job>,
     history: History,
+    places: Places<Place>,
     _writer: Task<()>,
     _live: Option<Task<()>>,
     _subscription: Subscription,
@@ -255,6 +265,7 @@ impl MemoryEditor {
                             let offset = address
                                 .saturating_sub(space.base)
                                 .min(space.size.saturating_sub(1));
+                            this.leave(cx);
                             this.top_row = (offset / COLUMNS).saturating_sub(this.rows / 3);
                             this.cursor = Some(offset);
                             this.anchor = None;
@@ -294,6 +305,7 @@ impl MemoryEditor {
             find,
             searching: None,
             history: History::default(),
+            places: Places::default(),
             high: true,
             typed: 0,
             live: false,
@@ -462,11 +474,63 @@ impl MemoryEditor {
 
     /// Moves the cursor to `address` in `space`, switching to it.
     fn show_at(&mut self, space: String, address: u64, cx: &mut Context<Self>) {
-        if self.space(cx).is_none_or(|s| s.id != space) {
+        let is_other = self.space(cx).is_none_or(|s| s.id != space);
+        let rows = self.top_row..self.top_row + self.rows;
+        if is_other || !rows.contains(&(address / COLUMNS)) {
+            self.leave(cx);
+        }
+        if is_other {
             self.space = Some(space);
             self.page = None;
         }
         self.move_cursor(address as i64, cx);
+    }
+
+    fn place(&self, cx: &App) -> Option<Place> {
+        Some(Place {
+            space: self.space(cx)?.id,
+            top_row: self.top_row,
+            cursor: self.cursor,
+        })
+    }
+
+    /// Keeps the place shown, for Back.
+    fn leave(&mut self, cx: &App) {
+        if let Some(place) = self.place(cx) {
+            self.places.leave(place);
+        }
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.go_through(Places::back, cx);
+    }
+
+    fn forward(&mut self, cx: &mut Context<Self>) {
+        self.go_through(Places::forward, cx);
+    }
+
+    fn go_through(
+        &mut self,
+        way: fn(&mut Places<Place>, Option<Place>) -> Option<Place>,
+        cx: &mut Context<Self>,
+    ) {
+        // A memory dump that was closed took its spaces with it.
+        let spaces = target::description(cx).map(|d| d.spaces.as_slice());
+        self.places
+            .retain(|p| spaces.unwrap_or_default().iter().any(|s| s.id == p.space));
+        let now = self.place(cx);
+        let Some(to) = way(&mut self.places, now) else {
+            return;
+        };
+        self.space = Some(to.space);
+        self.top_row = to.top_row;
+        self.cursor = to.cursor;
+        self.anchor = None;
+        self.problem = None;
+        self.high = true;
+        self.page = None;
+        self.read(cx);
+        cx.notify();
     }
 
     /// The bytes selected, as (first, how many); the cursor's byte without a selection.
@@ -691,6 +755,14 @@ impl MemoryEditor {
                 self.find_next(cx);
                 true
             }
+            "left" if modifiers.alt => {
+                self.back(cx);
+                true
+            }
+            "right" if modifiers.alt => {
+                self.forward(cx);
+                true
+            }
             _ if !modifiers.control || modifiers.alt => false,
             "f" => {
                 self.find.update(cx, |s, cx| s.focus(window, cx));
@@ -841,6 +913,7 @@ impl Render for MemoryEditor {
             && serial != self.seen_request
         {
             self.seen_request = serial;
+            self.leave(cx);
             self.space = Some(space_id);
             if let Some(space) = self.space(cx) {
                 let offset = address
@@ -871,6 +944,13 @@ impl Render for MemoryEditor {
             .map(|s| (s.id.clone(), s.name.clone()))
             .collect();
         let live = self.live;
+        let way = |id: &'static str, glyph, hint: &'static str, on: bool| {
+            parts::action_button(id, glyph)
+                .when(!on, |d| d.opacity(0.4))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)
+                })
+        };
         let toolbar = div()
             .flex()
             .flex_shrink_0()
@@ -898,6 +978,7 @@ impl Render for MemoryEditor {
                             menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
                                 move |_, _, cx| {
                                     let _ = weak.update(cx, |this, cx| {
+                                        this.leave(cx);
                                         this.space = Some(id.clone());
                                         this.top_row = 0;
                                         this.cursor = None;
@@ -910,6 +991,24 @@ impl Render for MemoryEditor {
                         }
                         menu
                     }),
+            )
+            .child(
+                way(
+                    "memory-back",
+                    icons::ARROW_LEFT,
+                    "Back (Alt+Left)",
+                    self.places.has_back(),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))),
+            )
+            .child(
+                way(
+                    "memory-forward",
+                    icons::ARROW_RIGHT,
+                    "Forward (Alt+Right)",
+                    self.places.has_forward(),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.forward(cx))),
             )
             .child(div().w(px(150.)).child(Input::new(&self.goto).xsmall()))
             .child(
@@ -1234,6 +1333,14 @@ impl Render for MemoryEditor {
                     .key_context("Memory")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Back),
+                        cx.listener(|this, _, _, cx| this.back(cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Forward),
+                        cx.listener(|this, _, _, cx| this.forward(cx)),
+                    )
                     .on_scroll(cx.listener(Self::on_scroll))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1510,6 +1617,44 @@ mod tests {
     fn two_digits_make_the_byte_typed() {
         let high = with_digit(0xab, 1, true);
         assert_eq!((high, with_digit(high, 2, false)), (0x1b, 0x12));
+    }
+
+    #[gpui_kit::test]
+    fn goes_back_to_where_it_was_and_forward_again(cx: &mut gpui_kit::TestAppContext) {
+        let path = std::env::temp_dir().join(format!("cds-places-{}.bin", std::process::id()));
+        std::fs::write(&path, vec![0; 0x4000]).unwrap();
+        cx.update(gpui_kit::component::init);
+        let dump = cx.update(|cx| super::super::memory_dump::open(&path, None, "ee", cx).unwrap());
+        let (editor, cx) = cx.add_window_view(MemoryEditor::new);
+        cx.run_until_parked();
+        let at = |cx: &mut gpui_kit::VisualTestContext| editor.read_with(cx, |e, _| e.cursor);
+        editor.update_in(cx, |e, window, cx| {
+            e.space = Some(dump.id.clone());
+            e.show_at(dump.id.clone(), 0x10, cx);
+            e.show_at(dump.id.clone(), 0x2000, cx);
+            // On the page already: not a place of its own.
+            e.show_at(dump.id.clone(), 0x2004, cx);
+            e.show_at(dump.id.clone(), 0x3000, cx);
+            e.focus.clone().focus(window, cx);
+        });
+        cx.run_until_parked();
+        for (keys, to) in [
+            ("alt-left", 0x2004),
+            ("alt-left", 0x10),
+            ("alt-left", 0x10),
+            ("alt-right", 0x2004),
+            ("alt-right", 0x3000),
+            ("alt-right", 0x3000),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(at(cx), Some(to), "{keys}");
+            // The page read is the one shown.
+            editor.read_with(cx, |e, _| {
+                assert!(e.page.as_ref().unwrap().holds(to), "{to:x}")
+            });
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[gpui_kit::test]
