@@ -387,7 +387,7 @@ pub fn register(cx: &mut App) {
                 Ok(format!(
                     "{}\n\nCodes:\n{}",
                     mod_menu::guide(&menu),
-                    codes.join("\n")
+                    mod_menu::text(&codes)
                 ))
             },
         ),

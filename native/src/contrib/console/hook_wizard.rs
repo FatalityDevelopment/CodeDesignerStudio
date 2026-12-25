@@ -512,7 +512,7 @@ impl HookWizard {
             return;
         };
         let weak = cx.entity().downgrade();
-        cheats::send_to_engine(cx, ENGINE_NAME.into(), codes, move |result, cx| {
+        cheats::send_to_engine(cx, ENGINE_NAME.into(), vec![codes], move |result, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.status = Some(match result {
                     Ok(m) => (format!("{m} Remove takes the hook out again."), false),

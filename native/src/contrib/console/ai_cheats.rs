@@ -469,12 +469,17 @@ pub fn register(cx: &mut App) {
                     if once {
                         cheats::send_once(cx, codes, done);
                     } else {
-                        cheats::send_to_engine(cx, engine_name.clone(), codes, move |res, cx| {
-                            done(
-                                res.map(|t| format!("{t} Under the name {engine_name}.")),
-                                cx,
-                            )
-                        });
+                        cheats::send_to_engine(
+                            cx,
+                            engine_name.clone(),
+                            vec![codes],
+                            move |res, cx| {
+                                done(
+                                    res.map(|t| format!("{t} Under the name {engine_name}.")),
+                                    cx,
+                                )
+                            },
+                        );
                     }
                 });
             },
