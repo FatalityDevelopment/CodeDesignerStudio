@@ -162,6 +162,5 @@
   "activationEvents": [
     "onConsole:nds",
     "onWorkspace:nds"
-  ],
-  "main": "main.js"
+  ]
 }

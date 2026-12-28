@@ -1,0 +1,68 @@
+# Puts CodeDesignerStudio.exe on a release: publish one on GitHub and it is built from the release's tag and attached,
+# beside the source GitHub adds itself. For a release that is already out, run this by hand with its tag.
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, such as b1.0.0
+        required: true
+  # A change to how the program is released is tried first: the exe is the run's artifact, and no release has it.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - native/build.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.ref }}
+      # The Map Editor and the PS2's online servers are built in from their own private repositories (native/README.md).
+      - run: |
+          foreach ($repo in "MapEditor", "PS2Online") {
+            git config --global url."https://x-access-token:$env:TOKEN@github.com/FatalityDevelopment/$repo".insteadOf "https://github.com/FatalityDevelopment/$repo"
+          }
+        env:
+          TOKEN: ${{ secrets.MAP_EDITOR_TOKEN }}
+      # The C runtime is linked in, so that a PC without Visual C++'s redistributable starts the program.
+      - run: cargo build --locked --release
+        working-directory: native
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      - run: Copy-Item native/target/release/CodeDesignerStudioNative.exe CodeDesignerStudio.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CodeDesignerStudio
+          path: CodeDesignerStudio.exe
+          if-no-files-found: error
+
+  attach:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CodeDesignerStudio
+      - run: gh release upload "$TAG" CodeDesignerStudio.exe --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

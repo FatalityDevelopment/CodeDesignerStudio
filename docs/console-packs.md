@@ -8,6 +8,9 @@ started, its game files, its firmware, and (with a script) anything extra such a
 ## Where packs live
 
 - `packs/<id>/` in this repository: shipped with Studio (PS2, N64, SNES, NES, GBA, GBC, GB, NDS, PS1, GameCube, Xbox).
+  They are built into the program, which unpacks them to `%LOCALAPPDATA%\CodeDesignerStudio\packs`, and puts them right
+  there when it starts: change a pack by installing your own copy. Only a compatibility list changed on the PC is kept.
+  Studio run from a checkout reads the checkout's, and a `packs` folder beside the program comes before both.
 - `%APPDATA%\CodeDesignerStudio\packs\<id>\`: installed by the user (Consoles view → Install from Folder…). An
   installed pack with a shipped pack's id replaces it, and uninstalling it brings the shipped one back.
 
@@ -37,7 +40,6 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
     }
   ],
   "activationEvents": ["onOpenFile:*.mpk"],
-  "main": "main.js",
   "contributes": {
     "configuration": { "title": "Nintendo 64", "properties": { "n64.example": { "type": "boolean", "default": false, "description": "…" } } },
     "launchConfigurations": [{ "name": "PX86: N64 game", "program": "${emulator:px86}", "args": ["${pickFile:Choose a game}", "-cdp", "0", "-cdp-port-file", "${portFile}"] }]
@@ -84,6 +86,10 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
   Draw the pictures yourself: never copy a manufacturer's artwork.
 
 ## The script
+
+Only [Code Designer Studio Legacy](https://github.com/FatalityDevelopment/CodeDesignerStudioLegacy) runs
+pack scripts. The app does in Rust what the shipped packs' scripts did; their sources, and the paths below, are in Legacy's
+repository.
 
 `main` is an ES module, loaded only when one of its activation events happens. Shipped packs write it in
 TypeScript under `src/` (`src/main.ts`), tested with the workbench's tests, and `npm run build:packs` in `web/`

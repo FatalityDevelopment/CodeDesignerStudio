@@ -17,6 +17,7 @@ pub mod presence;
 mod recent_folders;
 mod search;
 pub mod settings;
+mod shipped_packs;
 pub mod terminal;
 pub mod welcome;
 mod welcome_banner;

@@ -3,7 +3,8 @@
 The full list, moved here from the [README](../README.md). [native/README.md](../native/README.md) describes the app
 itself feature by feature.
 
-This lists both builds; "(native)" marks what only the native app has.
+This lists the app and the build before it, [Code Designer Studio Legacy](https://github.com/FatalityDevelopment/CodeDesignerStudioLegacy); "(native)" marks what only the app
+has. Paths under `web/` and `server/` are in Legacy's repository.
 
 - **Files:** open a folder (Explorer tree, watched for changes), new/rename/delete, quick open over the
   workspace's files (Ctrl+P), a path-typing open/save dialog.
@@ -221,8 +222,9 @@ This lists both builds; "(native)" marks what only the native app has.
 - **Extension packs** (native, the Consoles view): a pack with an extension.json turns on a feature Studio has that is
   no console's, with its settings, file types and MCP server. The first is the Map Editor (`packs/map-editor`), for
   the maps of the SOCOM games and others: a program of its own (FatalityDevelopment/MapEditor), also built in here.
-- **Console packs** (native, the Consoles view): packs are read from disk at run time, never compiled into Studio:
-  the repository's `packs/` folder, and packs the user installs (Install from Folder copies a pack folder into
+- **Console packs** (native, the Consoles view): packs are read from disk at run time: the shipped ones
+  (the repository's `packs/` folder, which a release's program carries and unpacks) and those the user installs (Install
+  from Folder copies a pack folder into
   `%APPDATA%\CodeDesignerStudio\packs`, taking the place of the repository's with its id). A pack's console.json gives the console's launch configurations, emulators, settings, game list, cover source and
   controller pictures at run time. The view shows where each console stands; an emulator whose set path is gone
   runs from the copy Studio finds (Studio's install of it, `Desktop\<Emulator>\bin`, or PATH). Details, Enable /

@@ -12,7 +12,7 @@
 <p align="center">
   <a href="#see-it-work">See it work</a> ·
   <a href="#consoles">Consoles</a> ·
-  <a href="#get-started">Get started</a> ·
+  <a href="#get-started">Download</a> ·
   <a href="docs/features.md">Every feature</a> ·
   <a href="native/README.md">The app in detail</a>
 </p>
@@ -108,15 +108,9 @@ console.
 
 ## Get started
 
-You need Windows, [Rust](https://rustup.rs), and access to the MapEditor and PS2Online repositories, which are built in.
-
-```powershell
-cd native
-cargo build --release
-```
-
-Then start `target\release\CodeDesignerStudioNative.exe`. The build is large: set `CARGO_TARGET_DIR` to put it on another
-drive.
+Download **CodeDesignerStudio.exe** from the [releases](https://github.com/FatalityDevelopment/CodeDesignerStudio/releases)
+and start it: it is the whole program, with nothing to install, for 64-bit Windows. It is not signed, so Windows may ask
+first (**More info**, then **Run anyway**). Each release has its source code beside it.
 
 1. In **Consoles**, choose your console and install its emulator, or point to the one you have.
 2. Choose **New Console Workspace…** on the welcome page, and pick your game and BIOS. Studio comes with neither.
@@ -124,30 +118,38 @@ drive.
 
 ## For developers
 
+To build it you need [Rust](https://rustup.rs), and access to the MapEditor and PS2Online repositories, which are built in
+and private.
+
+```powershell
+cd native
+cargo build --release
+```
+
+The program is `target\release\CodeDesignerStudioNative.exe`. The build is large: set `CARGO_TARGET_DIR` to put it on
+another drive.
+
 ```
 native/   Rust + GPUI: CodeDesignerStudioNative.exe, the app. New work goes here
 packs/    Console packs and extension packs
 catalog/  Where each emulator is released, for Install and Update
 docs/     The feature list, the console pack format, the plans and this page's pictures
-server/   The Node host of the web build. Its proto/ holds the debug protocol the app uses
-web/      The web build's workbench (React)
-desktop/  The web build in a WebView2 window
+proto/    The debug protocol the app and the emulators speak
 ```
 
-`web/`, `server/` and `desktop/` are the build before the native app: [docs/web-build.md](docs/web-build.md).
+The TypeScript build before this app is [Code Designer Studio Legacy](https://github.com/FatalityDevelopment/CodeDesignerStudioLegacy).
 
 In the app, the workbench owns no feature. Each one lives in `native/src/contrib/` and plugs into the registries in
 `native/src/platform/`: commands, keybindings, views, editors and settings. [native/README.md](native/README.md) has the
 details.
 
-Run the checks of every folder a commit touches:
+Run the checks before a commit; GitHub runs them too:
 
 ```powershell
-cd native; cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace   # GitHub runs these too
-cd web; npm run typecheck; npm test; npm run build
-cd server; npm run typecheck; npm test
-cd desktop; cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test
+cd native; cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace
 ```
+
+To release a version, publish a release on GitHub: [native/README.md](native/README.md#releases).
 
 ## Licence
 
