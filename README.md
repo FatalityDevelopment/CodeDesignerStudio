@@ -118,8 +118,8 @@ first (**More info**, then **Run anyway**). Each release has its source code bes
 
 ## For developers
 
-To build it you need [Rust](https://rustup.rs), and access to the MapEditor and PS2Online repositories, which are built in
-and private.
+To build it you need [Rust](https://rustup.rs) and git. Cargo fetches the two programs that are built in,
+[MapEditor](https://github.com/FatalityDevelopment/MapEditor) and [PS2Online](https://github.com/FatalityDevelopment/PS2Online).
 
 ```powershell
 cd native
