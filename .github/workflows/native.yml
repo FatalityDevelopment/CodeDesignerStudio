@@ -7,7 +7,7 @@ on:
     paths: &paths
       - native/**
       - packs/**
-      - server/proto/**
+      - proto/**
       - .github/workflows/native.yml
   pull_request:
     paths: *paths

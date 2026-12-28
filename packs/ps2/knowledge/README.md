@@ -14,7 +14,7 @@ cargo run --release -p ps2 -- hardware-map ../CodeDesignerStudio/packs/ps2/knowl
 ```
 
 `iop-exports.json` names IOP library exports by library and index, for
-labelling IOP module code wherever a game loads it (`src/iopModules.ts`).
+labelling IOP module code wherever a game loads it (the app does not read it yet).
 It is built from PCSX2's machine-generated `pcsx2/IopModuleNames.cpp`
 plus `iop-exports.overlay.json` (libraries ps2sdk declares that PCSX2
 does not list, such as `secrman`); do not edit it by hand:

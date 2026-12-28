@@ -1,12 +1,12 @@
 //! Console packs (`web/src/contrib/packs/`, `server/src/packs/`): one folder per console holding console.json (what
 //! the console is, its emulators, settings and launch configurations) and the files it names (its game list,
-//! controller pictures). Packs are read from disk at run time, never compiled into Studio: the repository's
-//! `packs/` folder (the checkout Studio was built from, or a `packs` folder beside the program), and the user's own
-//! in `%APPDATA%\CodeDesignerStudio\packs\<id>` (Install from Folder copies one there), which take the place of the
+//! controller pictures). Packs are read from disk at run time: a `packs` folder beside the program, the
+//! checkout Studio was built from, or else those built into the program (`shipped_packs.rs`), and the user's own in
+//! `%APPDATA%\CodeDesignerStudio\packs\<id>` (Install from Folder copies one there), which take the place of the
 //! repository's with the same id. The Consoles view lists them as VS Code's Extensions view lists extensions:
 //! where each console stands (ready, or what it needs), a page per pack with what it declares, Enable / Disable,
-//! Uninstall, and each emulator's path. A pack's script (main.js) runs in the web build; here its console.json
-//! counts.
+//! Uninstall, and each emulator's path. A pack's script (main.js) runs in Code Designer Studio Legacy; here its
+//! console.json counts.
 //!
 //! An extension pack has an extension.json instead: it turns on a feature Studio has that is not a console's (the
 //! Map Editor), with its settings and the files it opens. The feature registers itself with [`register_feature`] and
@@ -198,8 +198,8 @@ pub fn parse(m: Value, dir: PathBuf) -> Pack {
     }
 }
 
-/// The repository's packs (`packs/` in the checkout Studio was built from, or beside the program), read from disk
-/// at run time as the web build's server reads them.
+/// The packs Studio comes with: `packs/` beside the program, else in the checkout it was built from, else the ones
+/// built into it.
 pub fn repository_packs() -> PathBuf {
     let beside = std::env::current_exe()
         .ok()
@@ -209,7 +209,8 @@ pub fn repository_packs() -> PathBuf {
         None => Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .map(|repo| repo.join("packs"))
-            .unwrap_or_default(),
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| super::shipped_packs::folder().to_owned()),
     }
 }
 
@@ -1173,7 +1174,7 @@ impl Render for PackDetails {
         }
         if let Some(main) = p.manifest.get("main").and_then(Value::as_str) {
             body = body.child(heading("Script")).child(muted(format!(
-                "{main} adds editors and tools in the web build; this workbench uses the pack's console.json."
+                "{main} adds editors and tools in Code Designer Studio Legacy; this workbench uses the pack's console.json."
             )));
         }
         page.child(body).into_any_element()
@@ -1345,6 +1346,9 @@ pub fn activate(cx: &mut App) {
     );
 
     let list = installed();
+    if let Some(problem) = super::shipped_packs::problem() {
+        crate::platform::output::log(cx, format!("[error] {problem}"));
+    }
     register_pack_settings(cx, &list);
     configuration::register(
         cx,

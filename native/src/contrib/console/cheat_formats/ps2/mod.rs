@@ -194,10 +194,7 @@ mod tests {
     }
 
     fn reference() -> Vec<Value> {
-        let json = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../packs/ps2/src/cheats/omni/fixtures/omniconvert-reference.json"
-        ));
+        let json = include_str!("fixtures/omniconvert-reference.json");
         let v: Value = serde_json::from_str(json).unwrap();
         v["cases"].as_array().unwrap().clone()
     }
@@ -295,19 +292,19 @@ mod tests {
 
     fn fixture(name: &str) -> String {
         let text = match name {
-            "beef.enc" => include_str!("../../../../../../packs/ps2/src/cheats/fixtures/beef.enc"),
-            "beef.txt" => include_str!("../../../../../../packs/ps2/src/cheats/fixtures/beef.txt"),
+            "beef.enc" => include_str!("fixtures/beef.enc"),
+            "beef.txt" => include_str!("fixtures/beef.txt"),
             "games3.enc" => {
-                include_str!("../../../../../../packs/ps2/src/cheats/fixtures/games3.enc")
+                include_str!("fixtures/games3.enc")
             }
             "games3.txt" => {
-                include_str!("../../../../../../packs/ps2/src/cheats/fixtures/games3.txt")
+                include_str!("fixtures/games3.txt")
             }
             "gtlcpimp.enc" => {
-                include_str!("../../../../../../packs/ps2/src/cheats/fixtures/gtlcpimp.enc")
+                include_str!("fixtures/gtlcpimp.enc")
             }
             "gtlcpimp.txt" => {
-                include_str!("../../../../../../packs/ps2/src/cheats/fixtures/gtlcpimp.txt")
+                include_str!("fixtures/gtlcpimp.txt")
             }
             _ => unreachable!(),
         };

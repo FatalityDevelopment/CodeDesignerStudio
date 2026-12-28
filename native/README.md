@@ -2,8 +2,9 @@
 
 The workbench drawn natively with [GPUI](https://gpui.rs) (Zed's UI framework) and
 [gpui-component](https://github.com/longbridge/gpui-kit): one process, no browser window, no Node server.
-It looks like the web build (`web/`): the same `--vscode-*` colours (`src/theme.rs`), sizes, codicons and
-VS Code command ids and keys.
+It looks like the web build before it ([Code Designer Studio Legacy](https://github.com/FatalityDevelopment/CodeDesignerStudioLegacy),
+where the `web/` and `server/` paths named here and in the code's comments are): the same
+`--vscode-*` colours (`src/theme.rs`), sizes, codicons and VS Code command ids and keys.
 
 ## Layout
 
@@ -42,7 +43,7 @@ The same split as `web/src`:
   selection and interrupts without one, right-click copies or pastes.
 - Layout toggles (Ctrl+B, Ctrl+J, maximise panel, status bar), resizable side bar and panel, all remembered.
 
-- Run and Debug for Ps2Emulator over the Console Debug Protocol (gRPC, generated from `server/proto` with
+- Run and Debug for Ps2Emulator over the Console Debug Protocol (gRPC, generated from `proto` with
   protox): Start Emulator… from a launch configuration (yours, else the PS2 pack's), Attach…, Stop; Pause,
   Continue, Step Over / Into / Out (F5, F6, F10, F11, Shift+F11); where the CPU stopped; every CPU's registers;
   breakpoints (add, enable, remove, stop only at the nth hit, a condition where the emulator takes one, or log instead
@@ -307,6 +308,14 @@ cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; 
 ```
 
 GitHub runs them on every pull request that touches this folder (`.github/workflows/native.yml`).
+
+## Releases
+
+Publish a release on GitHub, with a new tag on `main`. `.github/workflows/release.yml` builds the program from that tag and
+attaches it as `CodeDesignerStudio.exe` in about an hour; GitHub adds the source code itself. To attach it to a release
+that has none, run the workflow by hand (Actions > Release > Run workflow) with the release's tag.
+
+The exe is all there is: the C runtime is linked in, and so are the packs (`contrib/shipped_packs.rs`).
 
 ## Build
 

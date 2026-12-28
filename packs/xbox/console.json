@@ -415,6 +415,5 @@
   "activationEvents": [
     "onConsole:xbox",
     "onWorkspace:xbox"
-  ],
-  "main": "main.js"
+  ]
 }
