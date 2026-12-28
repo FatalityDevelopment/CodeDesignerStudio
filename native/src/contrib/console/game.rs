@@ -43,6 +43,9 @@ use crate::{
 
 pub const GAME_VIEW: &str = "console.game";
 const FULL_SCREEN: &str = "console.toggleFullScreen";
+/// How long until an emulator without a picture is asked for it again, and what the view says meanwhile.
+const PICTURE_AGAIN: Duration = Duration::from_millis(500);
+const NO_PICTURE: &str = "Waiting for the game's picture…";
 /// How long full screen says how to leave it.
 const HINT: Duration = Duration::from_secs(4);
 
@@ -153,6 +156,46 @@ pub struct GameView {
     _poll: Task<()>,
 }
 
+/// Keeps each screen's newest frame for the view until the stream ends or the view lets go of it.
+async fn stream_frames(
+    mut stream: tonic::Streaming<pb::Frame>,
+    latest: &Latest,
+    alive: &AtomicBool,
+    tx: &mpsc::UnboundedSender<Result<(), String>>,
+) -> Result<(), tonic::Status> {
+    while alive.load(Ordering::SeqCst) {
+        let Some(frame) = stream.message().await? else {
+            break;
+        };
+        // The view has not drawn this screen's last frame yet: skip this one.
+        let waiting = latest
+            .lock()
+            .map(|l| l.get(&frame.screen).is_some_and(|s| !s.taken))
+            .unwrap_or(true);
+        if waiting {
+            continue;
+        }
+        // Made into an image here, off the UI thread.
+        let Some(image) = render_image(&frame) else {
+            continue;
+        };
+        if let Ok(mut l) = latest.lock() {
+            l.insert(
+                frame.screen,
+                Slot {
+                    image,
+                    width: frame.width,
+                    height: frame.height,
+                    frame: frame.frame,
+                    taken: false,
+                },
+            );
+        }
+        let _ = tx.unbounded_send(Ok(()));
+    }
+    Ok(())
+}
+
 impl GameView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         // Gamepads have no events to wait on here: read them each 1/60 s while the view is open.
@@ -220,53 +263,31 @@ impl GameView {
         let (tx, mut rx) = mpsc::unbounded::<Result<(), String>>();
         let (frames_latest, frames_alive) = (latest.clone(), alive.clone());
         cdp::spawn(async move {
-            let request = pb::FramesRequest {
-                format: pb::ImageFormat::Rgba8 as i32,
-                max_fps: 60,
-                ..Default::default()
-            };
-            let mut stream = match cdp.media_client().frames(request).await {
-                Ok(r) => r.into_inner(),
-                Err(s) => {
-                    let _ = tx.unbounded_send(Err(cdp::describe(&s)));
+            while frames_alive.load(Ordering::SeqCst) {
+                let request = pb::FramesRequest {
+                    format: pb::ImageFormat::Rgba8 as i32,
+                    max_fps: 60,
+                    ..Default::default()
+                };
+                let ended = match cdp.media_client().frames(request).await {
+                    Ok(r) => {
+                        stream_frames(r.into_inner(), &frames_latest, &frames_alive, &tx).await
+                    }
+                    Err(s) => Err(s),
+                };
+                // No game shows a picture (it has not started yet, or it ended): ask again.
+                let problem = match ended {
+                    Err(s) if s.code() != tonic::Code::FailedPrecondition => {
+                        let _ = tx.unbounded_send(Err(cdp::describe(&s)));
+                        return;
+                    }
+                    Err(_) => Err(NO_PICTURE.to_owned()),
+                    Ok(()) => Ok(()),
+                };
+                if tx.unbounded_send(problem).is_err() {
                     return;
                 }
-            };
-            while frames_alive.load(Ordering::SeqCst) {
-                match stream.message().await {
-                    Ok(Some(frame)) => {
-                        // The view has not drawn this screen's last frame yet: skip this one.
-                        let waiting = frames_latest
-                            .lock()
-                            .map(|l| l.get(&frame.screen).is_some_and(|s| !s.taken))
-                            .unwrap_or(true);
-                        if waiting {
-                            continue;
-                        }
-                        // Made into an image here, off the UI thread.
-                        let Some(image) = render_image(&frame) else {
-                            continue;
-                        };
-                        if let Ok(mut l) = frames_latest.lock() {
-                            l.insert(
-                                frame.screen,
-                                Slot {
-                                    image,
-                                    width: frame.width,
-                                    height: frame.height,
-                                    frame: frame.frame,
-                                    taken: false,
-                                },
-                            );
-                        }
-                        let _ = tx.unbounded_send(Ok(()));
-                    }
-                    Ok(None) => break,
-                    Err(s) => {
-                        let _ = tx.unbounded_send(Err(cdp::describe(&s)));
-                        break;
-                    }
-                }
+                tokio::time::sleep(PICTURE_AGAIN).await;
             }
         });
         let task = cx.spawn(async move |this, cx| {

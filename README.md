@@ -142,9 +142,11 @@ Download **CodeDesignerStudio.exe** from the [releases](https://github.com/Fatal
 and start it: it is the whole program, with nothing to install, for 64-bit Windows. It is not signed, so Windows may ask
 first (**More info**, then **Run anyway**). Each release has its source code beside it.
 
-1. Get an emulator, as Studio comes with none: [PX86](https://github.com/FatalityDevelopment/PX86/releases) runs every console
-   above. In **Consoles**, choose your console and press **Set Path…** beside the emulator.
-2. Choose **New Console Workspace…** on the welcome page, and pick your game and BIOS. Studio comes with neither.
+1. Get an emulator, as Studio comes with none: in **Consoles**, choose your console and press **Install** beside
+   [PX86](https://github.com/FatalityDevelopment/PX86/releases), which runs every console above. For a copy you already have,
+   press **Set Path…**.
+2. Press **Start…** beside it and pick your game, or choose **New Console Workspace…** on the welcome page to keep the game
+   with its settings. Studio comes with no games and no BIOS.
 3. Press **F5** to play. **F6** pauses, **F10** and **F11** step, and **Ctrl+Shift+P** finds every command.
 
 ## For developers

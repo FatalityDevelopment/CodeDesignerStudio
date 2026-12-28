@@ -1214,6 +1214,7 @@ pub fn activate(cx: &mut App) {
                     json!(""),
                     "The Mods folder whose debug-commands.json the Debug page shows (Code Designer's: <repository>\\Mods).",
                 )
+.example(r#"C:\Projects\Mods"#)
                 .browse(crate::platform::configuration::Browse::Folder)
                 .common(),
             ],

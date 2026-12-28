@@ -12,7 +12,7 @@ use map_editor_app::{
     workbench::quick_input as their_quick_input,
 };
 
-use super::packs;
+use super::{packs, releases::Source};
 use crate::{
     platform::{
         ai_tools::{self, AiServer, AiTool, Answer, Risk},
@@ -108,6 +108,23 @@ fn context(cx: &App) -> Option<String> {
 
 pub fn activate(cx: &mut App) {
     packs::register_feature(cx, FEATURE);
+    packs::register_program(
+        cx,
+        FEATURE,
+        packs::Emulator {
+            id: FEATURE.into(),
+            name: "Map Editor".into(),
+            description: "The editor as a program of its own, for its MCP server and to run without Studio. The one in Studio's tabs is built in, and gets newer with Studio.".into(),
+            programs: vec!["MapEditor.exe".into()],
+            path_setting: None,
+            args: Vec::new(),
+            release: Some(Source {
+                repo: "FatalityDevelopment/MapEditor".into(),
+                asset: None,
+            }),
+            beside: None,
+        },
+    );
     // Prefabs, presets, the layout and the recent files are the same here and in MapEditor's own window.
     if !cfg!(test) {
         app_folder::bring_from_studio();

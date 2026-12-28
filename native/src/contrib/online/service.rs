@@ -18,6 +18,7 @@ use crate::{
     contrib::{
         console::{self, cdp::Cdp},
         packs,
+        releases::Source,
     },
     platform::{
         commands::{self, Command},
@@ -29,6 +30,53 @@ use crate::{
 };
 
 const FEATURE: &str = "ps2-online";
+const SERVER: &str = "ps2-online.exe";
+const SERVER_PATH: &str = "ps2Online.serverPath";
+
+/// What the servers' settings can look like. The pack's extension.json is PS2Online's own, which has no place for them.
+const EXAMPLES: &[(&str, &str)] = &[
+    (SERVER_PATH, r#"C:\PS2Online\ps2-online.exe"#),
+    ("ps2Online.serverIp", "192.168.1.50"),
+    ("ps2Online.bindAddress", "0.0.0.0"),
+    ("ps2Online.dnasCertificates", r#"C:\PS2Online\certificates"#),
+    ("ps2Online.dnasPackets", r#"C:\PS2Online\dnas"#),
+    ("ps2Online.externalDnasServer", "dnas.example.com"),
+    ("ps2Online.dataDirectory", r#"C:\PS2Online\data"#),
+    ("ps2Online.universeName", "My PS2 Server"),
+    (
+        "ps2Online.universeDescription",
+        "A private server for PS2 games.",
+    ),
+    ("ps2Online.universeNews", "Welcome! Sign in to play online."),
+    ("ps2Online.serverNews", r#"Servers are up.\r\nHave fun!"#),
+    ("ps2Online.announcements", r#"["Game night is on Friday."]"#),
+    ("ps2Online.eulaText", "Be respectful, and do not cheat."),
+    ("ps2Online.applicationName", "SOCOM II"),
+    ("ps2Online.allowedAppIds", "[10472]"),
+    (
+        "ps2Online.briefingRooms",
+        r#"[{"name": "ENSIGNS ONLY", "worldId": 64, "maxPlayers": 256, "securityLevel": 0, "genericField": 1048577, "password": ""}]"#,
+    ),
+    (
+        "ps2Online.defaultGames",
+        r#"[{"name": "Breach Medley", "maps": [61, 62, 73]}]"#,
+    ),
+    ("ps2Online.universePatchVersion", "r0004"),
+    ("ps2Online.patchFile", r#"C:\PS2Online\patch\APACHE00.ZDB"#),
+    (
+        "ps2Online.svoPatchFile",
+        r#"C:\PS2Online\patch\TRIDENT0.ZDB"#,
+    ),
+    ("ps2Online.universePatchUrl", "http://192.168.1.50/patch/"),
+    (
+        "ps2Online.lobbyPokeStreamFile",
+        r#"C:\PS2Online\captures\lobby.bin"#,
+    ),
+    (
+        "ps2Online.injections",
+        r#"[{"name": "My mod", "file": "C:\\Mods\\mod.bin", "loadAddress": "0x000F0000", "hookAddress": "", "entryPoint": "0x000F0000", "chunkSize": 256}]"#,
+    ),
+];
 /// What launch configurations and console workspaces call the servers.
 pub const PS2_ONLINE: &str = "ps2.ps2online";
 
@@ -79,7 +127,7 @@ pub fn control(cx: &mut App, key: &str) -> Option<Cdp> {
 
 /// `ps2-online` where the setting says, else beside Ps2Emulator; and the file its settings are written to.
 fn program(cx: &App) -> Result<(PathBuf, PathBuf), String> {
-    let named = configuration::get_string(cx, "ps2Online.serverPath");
+    let named = configuration::get_string(cx, SERVER_PATH);
     let program = if named.is_empty() {
         let emulator = configuration::get_string(cx, "ps2Emulator.path");
         PathBuf::from(emulator.as_ref())
@@ -116,6 +164,25 @@ fn host() -> theirs::host::Host {
 
 pub fn activate(cx: &mut App) {
     packs::register_feature(cx, FEATURE);
+    configuration::set_examples(cx, EXAMPLES);
+    packs::register_program(
+        cx,
+        FEATURE,
+        packs::Emulator {
+            id: FEATURE.into(),
+            name: "PS2 Online".into(),
+            description:
+                "The servers' program, which Studio starts. Their page is built into Studio.".into(),
+            programs: vec![SERVER.into()],
+            path_setting: Some(SERVER_PATH.into()),
+            args: Vec::new(),
+            release: Some(Source {
+                repo: "FatalityDevelopment/PS2Online".into(),
+                asset: None,
+            }),
+            beside: Some("ps2Emulator.path".into()),
+        },
+    );
     online::activate_in(host(), cx);
     let made = cx.default_global::<theirs::contributions::Contributions>();
     let types: Vec<_> = made

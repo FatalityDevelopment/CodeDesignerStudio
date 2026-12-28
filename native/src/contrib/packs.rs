@@ -5,7 +5,7 @@
 //! `%APPDATA%\CodeDesignerStudio\packs\<id>` (Install from Folder copies one there), which take the place of the
 //! repository's with the same id. The Consoles view lists them as VS Code's Extensions view lists extensions:
 //! where each console stands (ready, or what it needs), a page per pack with what it declares, Enable / Disable,
-//! Uninstall, and each emulator's path. A pack's script (main.js) runs in Code Designer Studio Legacy; here its
+//! Uninstall, and each emulator's path and releases (`releases.rs`: Install, Update). A pack's script (main.js) runs in Code Designer Studio Legacy; here its
 //! console.json counts.
 //!
 //! An extension pack has an extension.json instead: it turns on a feature Studio has that is not a console's (the
@@ -27,6 +27,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use super::releases::{self, Newest, Source};
 use crate::{
     base::icons::{self, icon},
     platform::{
@@ -39,6 +40,8 @@ use crate::{
 
 pub const DISABLED: &str = "console.disabledPacks";
 pub const EMULATOR_PATHS: &str = "console.emulatorPaths";
+/// Whether the Consoles view asks GitHub for newer releases by itself.
+const CHECK_RELEASES: &str = "console.checkReleases";
 const DETAILS: &str = "packs.details";
 /// What a console pack and an extension pack have at their top.
 const MANIFESTS: [&str; 2] = ["console.json", "extension.json"];
@@ -53,6 +56,10 @@ pub struct Emulator {
     pub path_setting: Option<String>,
     /// How a console workspace starts it (`${game}`, `${bios}`, `${firmware:<name>}`...).
     pub args: Vec<String>,
+    /// Where its releases are, to install it from.
+    pub release: Option<Source>,
+    /// The setting with a program it is also looked for beside.
+    pub beside: Option<String>,
 }
 
 /// A firmware file a console needs (`console.firmware`): the name workspaces keep it under (`${firmware:<name>}`),
@@ -189,6 +196,8 @@ pub fn parse(m: Value, dir: PathBuf) -> Pack {
                     programs: strings(e.get("programs")),
                     path_setting: Some(text(e, "pathSetting")).filter(|s| !s.is_empty()),
                     args: strings(e.get("args")),
+                    release: e.get("release").and_then(Source::parse),
+                    beside: None,
                 })
             })
             .collect(),
@@ -301,12 +310,36 @@ pub fn packs(_: &App) -> Vec<Arc<Pack>> {
 
 /// The features extension packs can turn on.
 #[derive(Default)]
-struct Features(Vec<&'static str>);
+struct Features {
+    known: Vec<&'static str>,
+    /// The programs that come beside them, by feature.
+    programs: Vec<(&'static str, Emulator)>,
+}
 impl gpui_kit::Global for Features {}
 
 /// Says this build has a feature. It checks [`is_feature_on`] before it does anything.
 pub fn register_feature(cx: &mut App, id: &'static str) {
-    cx.default_global::<Features>().0.push(id);
+    cx.default_global::<Features>().known.push(id);
+}
+
+/// Says a feature has a program of its own beside it, which its pack's page installs.
+pub fn register_program(cx: &mut App, feature: &'static str, program: Emulator) {
+    cx.default_global::<Features>()
+        .programs
+        .push((feature, program));
+}
+
+/// The programs a pack is for: a console's emulators, or those beside an extension's feature.
+fn programs(cx: &App, p: &Pack) -> Vec<Emulator> {
+    let Some(feature) = p.feature.as_deref() else {
+        return p.emulators.clone();
+    };
+    cx.try_global::<Features>()
+        .into_iter()
+        .flat_map(|f| &f.programs)
+        .filter(|(f, _)| *f == feature)
+        .map(|(_, e)| e.clone())
+        .collect()
 }
 
 /// Why an extension pack does nothing here: this Studio is without its feature.
@@ -314,7 +347,7 @@ fn missing_feature(cx: &App, p: &Pack) -> Option<String> {
     let id = p.feature.as_deref()?;
     let known = cx
         .try_global::<Features>()
-        .is_some_and(|f| f.0.contains(&id));
+        .is_some_and(|f| f.known.contains(&id));
     (!known).then(|| {
         format!(
             "This version of Studio does not have {}: update Studio to use it.",
@@ -491,7 +524,7 @@ pub fn active(cx: &App) -> Vec<Arc<Pack>> {
 }
 
 /// Whether a file name fits a pattern with * and ?, in any case.
-fn glob_matches(pattern: &str, name: &str) -> bool {
+pub fn glob_matches(pattern: &str, name: &str) -> bool {
     fn fits(pattern: &[char], name: &[char]) -> bool {
         match pattern.split_first() {
             None => name.is_empty(),
@@ -538,7 +571,13 @@ pub fn effective_path(cx: &App, e: &Emulator) -> String {
     if !set.trim().is_empty() && Path::new(&set).is_file() {
         return set;
     }
-    detect(e)
+    let beside = e.beside.as_ref().and_then(|key| {
+        let other = configuration::get_string(cx, key).to_string();
+        let dir = Path::new(&other).parent()?.to_owned();
+        e.programs.iter().map(|p| dir.join(p)).find(|p| p.is_file())
+    });
+    beside
+        .map_or_else(|| detect(e), |p| vec![p])
         .into_iter()
         .next()
         .map(|p| p.display().to_string())
@@ -559,7 +598,8 @@ pub fn set_emulator_path(cx: &mut App, e: &Emulator, path: String) {
     }
 }
 
-/// The launch configurations of the enabled pack for `console` ("nds"), filled as [`launch_configurations`] fills them.
+/// The launch configurations the enabled pack for `console` ("nds") writes (not those made for its other
+/// emulators: a script's compiler is found from these), filled as [`launch_configurations`] fills them.
 pub fn launch_configurations_for(cx: &App, console: &str) -> Vec<Value> {
     let ids: Vec<String> = active(cx)
         .iter()
@@ -568,7 +608,7 @@ pub fn launch_configurations_for(cx: &App, console: &str) -> Vec<Value> {
         .collect();
     let mut out = Vec::new();
     for p in active(cx).iter().filter(|p| ids.contains(&p.id)) {
-        out.extend(fill_configurations(cx, p));
+        out.extend(fill_configurations(cx, p, declared_configurations(p)));
     }
     out
 }
@@ -577,17 +617,106 @@ pub fn launch_configurations_for(cx: &App, console: &str) -> Vec<Value> {
 pub fn launch_configurations(cx: &App) -> Vec<Value> {
     active(cx)
         .iter()
-        .flat_map(|p| fill_configurations(cx, p))
+        .flat_map(|p| fill_configurations(cx, p, declared_configurations(p)))
         .collect()
 }
 
-fn fill_configurations(cx: &App, p: &Pack) -> Vec<Value> {
+/// A configuration for each emulator that is on this machine and that its pack writes none for (PX86, once it is
+/// installed), so every emulator can be started.
+pub fn made_configurations(cx: &App) -> Vec<Value> {
+    let mut out = Vec::new();
+    for p in active(cx) {
+        let made = p
+            .emulators
+            .iter()
+            .filter(|e| emulator_state(cx, e) == "found")
+            .filter_map(|e| made_configuration(&p, e))
+            .collect();
+        out.extend(fill_configurations(cx, &p, made));
+    }
+    out
+}
+
+fn declared_configurations(p: &Pack) -> Vec<Value> {
+    p.manifest["contributes"]["launchConfigurations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Whether a configuration starts `e`.
+fn starts(config: &Value, e: &Emulator) -> bool {
+    let program = config["program"].as_str().unwrap_or_default();
+    program.contains(&format!("${{emulator:{}}}", e.id))
+        || e.path_setting
+            .as_ref()
+            .is_some_and(|key| program.contains(&format!("${{config:{key}}}")))
+}
+
+/// How to start `e` with a game the user picks, from the arguments a workspace starts it with. None when its pack
+/// has a configuration for it, or does not say how it starts.
+fn made_configuration(p: &Pack, e: &Emulator) -> Option<Value> {
+    if e.args.is_empty() || declared_configurations(p).iter().any(|c| starts(c, e)) {
+        return None;
+    }
+    let types: Vec<String> = p.games.iter().map(|g| format!(".{g}")).collect();
+    let mut title = format!("Choose a {} game", p.console_name);
+    if !types.is_empty() {
+        title.push_str(&format!(" ({})", types.join(", ")));
+    }
+    let args: Vec<String> = e
+        .args
+        .iter()
+        .map(|a| {
+            let mut a = a.replace("${game}", &format!("${{pickFile:{title}}}"));
+            for f in &p.firmware {
+                let file = f
+                    .setting
+                    .as_ref()
+                    .map(|key| format!("${{config:{key}}}"))
+                    .unwrap_or_default();
+                a = a.replace(&format!("${{firmware:{}}}", f.name), &file);
+                if f.name == "bios" || f.name == "nvram" {
+                    a = a.replace(&format!("${{{}}}", f.name), &file);
+                }
+            }
+            a
+        })
+        .collect();
+    Some(json!({
+        "name": format!("{}: {} game", e.name, p.console_name),
+        "program": format!("${{emulator:{}}}", e.id),
+        "args": args,
+    }))
+}
+
+/// The name of the configuration that starts `e`: its pack's first for it, else the one made for it.
+fn configuration_name(p: &Pack, e: &Emulator) -> Option<String> {
+    declared_configurations(p)
+        .into_iter()
+        .find(|c| starts(c, e))
+        .or_else(|| made_configuration(p, e))
+        .map(|c| text(&c, "name"))
+}
+
+/// The console a pack's launch configuration is for, by its name; empty when no enabled pack has it.
+pub fn console_of_configuration(cx: &App, name: &str) -> String {
+    active(cx)
+        .iter()
+        .find(|p| {
+            let made = p.emulators.iter().filter_map(|e| made_configuration(p, e));
+            declared_configurations(p)
+                .into_iter()
+                .chain(made)
+                .any(|c| c["name"].as_str() == Some(name))
+        })
+        .map(|p| p.console_id.clone())
+        .unwrap_or_default()
+}
+
+fn fill_configurations(cx: &App, p: &Pack, list: Vec<Value>) -> Vec<Value> {
     let mut out = Vec::new();
     {
-        let list = p.manifest["contributes"]["launchConfigurations"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         for mut config in list {
             if let Some(program) = config
                 .get("program")
@@ -612,7 +741,7 @@ fn fill_configurations(cx: &App, p: &Pack) -> Vec<Value> {
 }
 
 /// Where an emulator already is on this machine, best first: Studio's own install of it, the folder of its name on
-/// the desktop (`Desktop\NdsEmulator\bin\nds.exe`, where these emulators are built to), then PATH.
+/// the desktop (`Desktop\NdsEmulator\bin\nds.exe`, where these emulators are built to), where its own setup puts it, then PATH.
 pub fn detect(e: &Emulator) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
@@ -647,6 +776,10 @@ pub fn detect(e: &Emulator) -> Vec<PathBuf> {
         for dir in [home.join("Desktop").join(&folder), home.join(&folder)] {
             add(dir.join("bin").join(program));
             add(dir.join(program));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let programs = PathBuf::from(local).join("Programs");
+            add(programs.join(&folder).join(program));
         }
     }
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
@@ -705,6 +838,162 @@ fn status(cx: &App, p: &Pack) -> (String, bool) {
                 .join(" or ")
         ),
         false,
+    )
+}
+
+// ── Releases ────────────────────────────────────────────────────────────────
+
+/// Asks for the newest releases of every pack's programs: those not asked about lately, or all.
+fn check_releases(all: bool, cx: &mut App) {
+    if !all && !configuration::get_bool(cx, CHECK_RELEASES) {
+        return;
+    }
+    let sources = packs(cx)
+        .iter()
+        .flat_map(|p| programs(cx, p))
+        .filter_map(|e| Some((e.release?, e.programs.into_iter().next()?)))
+        .collect();
+    releases::check(sources, all, cx);
+}
+
+/// What Install or Update would put in: the newest release, unless Studio's own copy is it already.
+fn offered(cx: &App, e: &Emulator) -> Option<releases::Release> {
+    let Some(Newest::Release(r)) = releases::known(cx, e.release.as_ref()?).newest else {
+        return None;
+    };
+    releases::installed(&e.id)
+        .is_none_or(|i| releases::is_newer(&r.tag, &i.version))
+        .then_some(r)
+}
+
+/// Installs a program's newest release, and uses it unless its path is a copy of the user's own.
+fn install_release(e: Emulator, cx: &mut App) {
+    let (Some(release), Some(program)) = (offered(cx, &e), e.programs.first().cloned()) else {
+        return;
+    };
+    let (id, name) = (e.id.clone(), e.name.clone());
+    let done = move |i: &releases::Installed, cx: &mut App| {
+        let path = emulator_path(cx, &e);
+        let empty = path.trim().is_empty();
+        // Without a setting of its own, a program with no path is found where it was installed.
+        let unset = empty && e.path_setting.is_some();
+        let gone = !empty && !Path::new(&path).is_file();
+        if unset || gone || releases::is_ours(&e.id, &path) {
+            set_emulator_path(cx, &e, i.program.display().to_string());
+        }
+    };
+    releases::install(id, name, program, release, done, cx);
+}
+
+fn uninstall_release(e: Emulator, window: &mut Window, cx: &mut App) {
+    let answer = crate::platform::dialogs::prompt(
+        window,
+        cx,
+        gpui_kit::PromptLevel::Warning,
+        &format!("Uninstall {}?", e.name),
+        Some(
+            "Every console that uses it loses it. What it saved in its own folder is kept, and is there again when you install it.",
+        ),
+        &["Uninstall", "Cancel"],
+    );
+    cx.spawn(async move |cx| {
+        if answer.await != Ok(0) {
+            return;
+        }
+        cx.update(|cx| {
+            let line = match releases::uninstall(&e.id, &e.name) {
+                Ok(_) => {
+                    if releases::is_ours(&e.id, &emulator_path(cx, &e)) {
+                        set_emulator_path(cx, &e, String::new());
+                    }
+                    format!("Uninstalled {}.", e.name)
+                }
+                Err(why) => format!("[error] Uninstalling {}: {why}", e.name),
+            };
+            crate::platform::output::log(cx, line);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// What is known of a program's releases, in a line: the installed version and the newest.
+fn release_line(cx: &App, e: &Emulator, source: &Source) -> String {
+    let known = releases::known(cx, source);
+    let ours = releases::installed(&e.id);
+    let newest = match &known.newest {
+        Some(Newest::Release(r)) => match &ours {
+            Some(i) if !releases::is_newer(&r.tag, &i.version) => "it is the newest release".into(),
+            _ => format!(
+                "newest release: {} ({} MB)",
+                r.tag,
+                r.size.div_ceil(1_000_000)
+            ),
+        },
+        Some(Newest::Nothing) => "no release yet".into(),
+        Some(Newest::NoFile(tag)) => {
+            format!("release {tag} has no file to install on this PC")
+        }
+        None if known.checking => "looking for its newest release…".into(),
+        None if known.error.is_some() => String::new(),
+        None => "its releases were not looked up".into(),
+    };
+    let here = match &ours {
+        Some(i) => format!("Installed: {}", i.version),
+        None if emulator_state(cx, e) == "found" => "Your own copy".into(),
+        None => "Not installed".into(),
+    };
+    [here, newest, known.error.unwrap_or_default()]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A pack's Install or Update in the list: an update of a program Studio installed, else what a console without an
+/// emulator can get. With several to choose from, the pack's page.
+fn list_button(cx: &App, p: &Pack, ready: bool) -> Option<gpui_kit::Stateful<gpui_kit::Div>> {
+    let of_pack = programs(cx, p);
+    if let Some(doing) = of_pack.iter().find_map(|e| releases::progress(cx, &e.id)) {
+        return Some(
+            div()
+                .id(SharedString::from(format!("release-{}", p.id)))
+                .text_size(px(12.))
+                .text_color(theme::description_foreground())
+                .child(doing),
+        );
+    }
+    let mut can: Vec<Emulator> = of_pack
+        .into_iter()
+        .filter(|e| offered(cx, e).is_some())
+        .collect();
+    let updates = can.iter().any(|e| releases::installed(&e.id).is_some());
+    if updates {
+        can.retain(|e| releases::installed(&e.id).is_some());
+    } else if ready && p.feature.is_none() {
+        return None;
+    } else {
+        // An extension's program that is already here.
+        can.retain(|e| emulator_state(cx, e) != "found");
+    }
+    let first = can.first()?.clone();
+    let (label, alone, id) = (
+        if updates { "Update" } else { "Install" },
+        can.len() == 1,
+        p.id.clone(),
+    );
+    Some(
+        button(format!("release-{}", p.id), label, true)
+            .text_size(px(12.))
+            .py(px(2.))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                if alone {
+                    install_release(first.clone(), cx);
+                } else {
+                    open_details(&id, window, cx);
+                }
+            }),
     )
 }
 
@@ -789,6 +1078,7 @@ fn pack_menu(
 
 /// The Consoles view: a row per pack.
 fn render_list(_: &mut Window, cx: &mut App) -> AnyElement {
+    cx.defer(|cx| check_releases(false, cx));
     let mut list = div().flex().flex_col().py(px(2.));
     if packs(cx).is_empty() {
         return list
@@ -876,6 +1166,9 @@ fn render_list(_: &mut Window, cx: &mut App) -> AnyElement {
                                 .child(line),
                         ),
                 )
+                .when(enabled && !broken, |d| {
+                    d.children(list_button(cx, &p, ready).map(|b| b.flex_none()))
+                })
                 .on_click(move |_, window, cx| open_details(&id, window, cx))
                 .context_menu(move |menu, _, cx| {
                     pack_menu(menu, &menu_pack, is_enabled(cx, &menu_pack.id))
@@ -925,6 +1218,7 @@ impl Focusable for PackDetails {
 
 impl Render for PackDetails {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.defer(|cx| check_releases(false, cx));
         let page = div()
             .id("pack-details")
             .track_focus(&self.focus)
@@ -1048,13 +1342,19 @@ impl Render for PackDetails {
                 body = body.child(muted("None declared.".into()));
             }
         }
-        for e in &p.emulators {
+        let programs = programs(cx, &p);
+        if p.feature.is_some() && !programs.is_empty() {
+            body = body.child(heading("Program"));
+        }
+        for e in &programs {
             let state = emulator_state(cx, e);
             let set_path = emulator_path(cx, e);
             let path = effective_path(cx, e);
             // Run from a copy Studio found, not where its path says: offer to keep that path.
             let found = (state == "found" && path != set_path).then(|| PathBuf::from(&path));
             let set = e.clone();
+            // Studio starts it: an emulator, or a program with a setting for its path.
+            let started = p.feature.is_none() || e.path_setting.is_some();
             let mut info = div()
                 .flex_1()
                 .min_w_0()
@@ -1084,10 +1384,13 @@ impl Render for PackDetails {
                         .child(match state {
                             "unset" => "No path set".to_owned(),
                             "missing" => format!("Not found: {path}"),
-                            _ => path,
+                            _ => path.clone(),
                         }),
                 );
-            if found.is_some() {
+            if found
+                .as_ref()
+                .is_some_and(|f| started && !releases::is_ours(&e.id, &f.to_string_lossy()))
+            {
                 info = info.child(muted(if set_path.trim().is_empty() {
                     "Found here: no path is set yet.".to_owned()
                 } else {
@@ -1095,7 +1398,85 @@ impl Render for PackDetails {
                 }));
             }
             let mut buttons = div().flex().flex_none().gap(px(6.));
-            if let Some(f) = found {
+            // The entry of Start Emulator… for it, here too.
+            if let Some(name) = configuration_name(&p, e)
+                .filter(|_| enabled && state == "found" && p.feature.is_none())
+                .filter(|name| super::console::has_configuration(cx, name))
+            {
+                buttons =
+                    buttons.child(button(format!("start-{}", e.id), "Start…", true).on_click(
+                        move |_, window, cx| {
+                            super::console::start_configuration_named(&name, window, cx)
+                        },
+                    ));
+            }
+            if let Some(source) = &e.release {
+                let known = releases::known(cx, source);
+                let ours = releases::installed(&e.id);
+                let (address, label) = match &known.newest {
+                    Some(Newest::Release(r)) => (
+                        format!("{}/releases/tag/{}", source.page(), r.tag),
+                        "Release Notes",
+                    ),
+                    _ => (source.page(), "Repository"),
+                };
+                info = info.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(muted(release_line(cx, e, source)))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("page-{}", e.id)))
+                                .cursor_pointer()
+                                .text_color(theme::text_link())
+                                .hover(|s| s.underline())
+                                .child(label)
+                                .on_click(move |_, _, cx| cx.open_url(&address)),
+                        ),
+                );
+                if let Some(doing) = releases::progress(cx, &e.id) {
+                    buttons = buttons.child(muted(doing).py(px(4.)));
+                } else {
+                    if offered(cx, e).is_some() {
+                        let get = e.clone();
+                        let label = if ours.is_some() { "Update" } else { "Install" };
+                        buttons = buttons.child(
+                            button(
+                                format!("install-{}", e.id),
+                                label,
+                                ours.is_some() || state != "found",
+                            )
+                            .on_click(move |_, _, cx| install_release(get.clone(), cx)),
+                        );
+                    }
+                    if let Some(i) = ours {
+                        // A copy of the user's own is used: the installed one can take its place.
+                        if started && !releases::is_ours(&e.id, &path) {
+                            let own = e.clone();
+                            buttons = buttons.child(
+                                button(format!("ours-{}", e.id), "Use Installed", false).on_click(
+                                    move |_, _, cx| {
+                                        let program = i.program.display().to_string();
+                                        set_emulator_path(cx, &own, program);
+                                        cx.refresh_windows();
+                                    },
+                                ),
+                            );
+                        }
+                        let gone = e.clone();
+                        buttons = buttons.child(
+                            button(format!("uninstall-{}", e.id), "Uninstall", false).on_click(
+                                move |_, window, cx| uninstall_release(gone.clone(), window, cx),
+                            ),
+                        );
+                    }
+                }
+            }
+            if let Some(f) =
+                found.filter(|f| started && !releases::is_ours(&e.id, &f.to_string_lossy()))
+            {
                 let use_it = e.clone();
                 buttons = buttons.child(button(format!("use-{}", e.id), "Use It", true).on_click(
                     move |_, _, cx| {
@@ -1104,10 +1485,12 @@ impl Render for PackDetails {
                     },
                 ));
             }
-            buttons = buttons.child(
-                button(format!("set-{}", e.id), "Set Path…", false)
-                    .on_click(move |_, _, cx| choose_emulator(set.clone(), cx)),
-            );
+            if started {
+                buttons = buttons.child(
+                    button(format!("set-{}", e.id), "Set Path…", false)
+                        .on_click(move |_, _, cx| choose_emulator(set.clone(), cx)),
+                );
+            }
             body = body.child(
                 div()
                     .flex()
@@ -1119,10 +1502,13 @@ impl Render for PackDetails {
             );
         }
         let contributes = &p.manifest["contributes"];
-        let launch = contributes["launchConfigurations"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let mut launch = declared_configurations(&p);
+        launch.extend(
+            p.emulators
+                .iter()
+                .filter(|e| emulator_state(cx, e) == "found")
+                .filter_map(|e| made_configuration(&p, e)),
+        );
         if !launch.is_empty() {
             body = body.child(heading("Launch configurations"));
             for l in launch {
@@ -1245,6 +1631,10 @@ fn settings_from(
             Some("file") => setting = setting.browse(Browse::File),
             Some("folder") => setting = setting.browse(Browse::Folder),
             _ => {}
+        }
+        let example = text(s, "example");
+        if !example.is_empty() {
+            setting = setting.example(leak(example));
         }
         settings.push(setting);
     }
@@ -1369,8 +1759,11 @@ pub fn activate(cx: &mut App) {
             order: 0,
             parent: Some(EMULATORS_SECTION),
             settings: vec![
-                Setting::new(DISABLED, Kind::Json, json!([]), "Packs turned off, by id: their consoles, emulators and launch configurations, or the feature they add, are left out.").order(10),
-                Setting::new(EMULATOR_PATHS, Kind::Json, json!({}), "Where each emulator is, by its id in its console pack, for emulators without a setting of their own: {\"ndsemulator\": \"F:\\\\nds\\\\nds.exe\"}.").order(11),
+                Setting::new(DISABLED, Kind::Json, json!([]), "Packs turned off, by id: their consoles, emulators and launch configurations, or the feature they add, are left out.")
+.example(r#"["n64", "saturn"]"#).order(10),
+                Setting::new(EMULATOR_PATHS, Kind::Json, json!({}), "Where each emulator is, by its id in its console pack, for emulators without a setting of their own: {\"ndsemulator\": \"F:\\\\nds\\\\nds.exe\"}.")
+.example(r#"{"ndsemulator": "C:\\Emulators\\NdsEmulator\\nds.exe"}"#).order(11),
+                Setting::new(CHECK_RELEASES, Kind::Boolean, json!(true), "Asks GitHub, when Consoles shows and at most once an hour, for the newest releases of the emulators and the extensions' programs. Off: only Refresh in Consoles asks.").order(12),
             ],
         },
     );
@@ -1403,7 +1796,11 @@ pub fn activate(cx: &mut App) {
     });
     commands::register(
         cx,
-        Command::new("packs.refresh", "Refresh Packs", |_, cx| reload(cx)).category("Consoles"),
+        Command::new("packs.refresh", "Refresh Packs", |_, cx| {
+            reload(cx);
+            check_releases(true, cx);
+        })
+        .category("Consoles"),
     );
     commands::register(
         cx,
@@ -1524,6 +1921,88 @@ mod tests {
     }
 
     #[test]
+    fn every_emulator_of_every_pack_can_be_started() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packs");
+        let mut names = Vec::new();
+        for dir in std::fs::read_dir(root).unwrap().flatten() {
+            let Ok(text) = std::fs::read_to_string(dir.path().join("console.json")) else {
+                continue;
+            };
+            let p = parse(serde_json::from_str(&text).unwrap(), dir.path());
+            for e in &p.emulators {
+                // PX86 shows its picture in Studio, not in a window of its own; without one it starts only the
+                // game --game names.
+                assert!(
+                    e.id != "px86"
+                        || e.args
+                            .starts_with(&["-noui", "--game", "${game}"].map(str::to_owned)),
+                    "{}: {:?}",
+                    p.id,
+                    e.args
+                );
+                let name = configuration_name(&p, e);
+                names.push(name.unwrap_or_else(|| panic!("{}: nothing starts {}", p.id, e.id)));
+                let Some(made) = made_configuration(&p, e) else {
+                    continue;
+                };
+                // Only the game is asked for, and nothing of a workspace's is left unfilled.
+                let args = made["args"].to_string();
+                assert_eq!(args.matches("${pickFile:").count(), 1, "{args}");
+                for left in ["${game}", "${firmware:", "${bios}", "${nvram}"] {
+                    assert!(!args.contains(left), "{}: {args}", p.id);
+                }
+            }
+        }
+        let all = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all, "two emulators share a name: {names:?}");
+        assert!(names.contains(&"PX86: PlayStation 2 game".to_owned()));
+        assert!(names.contains(&"Ps2Emulator: BIOS and game disc".to_owned()));
+    }
+
+    #[test]
+    fn a_made_configuration_picks_the_game_and_takes_firmware_from_settings() {
+        let p = parse(
+            json!({
+                "id": "x", "name": "X",
+                "console": { "id": "x", "name": "Console X", "games": ["iso", "bin"], "firmware": [
+                    { "name": "bios", "setting": "x.bios" }, { "name": "pif" }
+                ] },
+                "emulators": [
+                    { "id": "one", "name": "One", "programs": ["one.exe"],
+                      "args": ["${game}", "--bios", "${bios}", "--pif", "${firmware:pif}", "${portFile}"] },
+                    { "id": "two", "name": "Two", "pathSetting": "two.path", "args": ["${game}"] },
+                    { "id": "none", "name": "None" }
+                ],
+                "contributes": { "launchConfigurations": [
+                    { "name": "Two: a disc", "program": "${config:two.path}", "args": [] }
+                ] }
+            }),
+            PathBuf::new(),
+        );
+        let made: Vec<Option<Value>> = p
+            .emulators
+            .iter()
+            .map(|e| made_configuration(&p, e))
+            .collect();
+        assert_eq!(
+            made[0],
+            Some(json!({
+                "name": "One: Console X game",
+                "program": "${emulator:one}",
+                "args": ["${pickFile:Choose a Console X game (.iso, .bin)}", "--bios", "${config:x.bios}",
+                    "--pif", "", "${portFile}"],
+            }))
+        );
+        assert_eq!((&made[1], &made[2]), (&None, &None));
+        assert_eq!(
+            configuration_name(&p, &p.emulators[1]).as_deref(),
+            Some("Two: a disc")
+        );
+    }
+
+    #[test]
     fn the_ps2_packs_bring_their_settings() {
         let read = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
         let manifest = read(include_str!("../../../packs/ps2/console.json"));
@@ -1593,6 +2072,24 @@ mod tests {
             &|k| k == "ps2Emulator.path",
         );
         assert_eq!(without[0].settings.len(), 11);
+    }
+
+    #[test]
+    fn every_emulator_says_where_its_releases_are() {
+        for p in installed().iter().filter(|p| p.feature.is_none()) {
+            assert!(p.emulators.iter().any(|e| e.id == "px86"), "{}", p.id);
+            for e in &p.emulators {
+                assert!(e.release.is_some(), "{}: {}", p.id, e.id);
+            }
+        }
+        // A console with an emulator in Rust offers it and PX86.
+        for (console, id) in [
+            ("ps2", "ps2emulator"),
+            ("nds", "ndsemulator"),
+            ("xbox", "xboxemulator"),
+        ] {
+            assert_eq!(for_console(console).unwrap().emulators[0].id, id);
+        }
     }
 
     #[test]

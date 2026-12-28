@@ -17,12 +17,15 @@
   "emulators": [
     {
       "id": "px86",
+      "release": { "repo": "FatalityDevelopment/PX86", "asset": "PX86-*-win-x64.zip" },
       "name": "PX86",
       "description": "FatalityDevelopment's multi-console emulator (one core per console).",
       "programs": [
         "PX86.exe"
       ],
       "args": [
+        "-noui",
+        "--game",
         "${game}",
         "-console",
         "gc",

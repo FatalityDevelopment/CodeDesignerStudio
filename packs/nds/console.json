@@ -16,6 +16,7 @@
   "emulators": [
     {
       "id": "ndsemulator",
+      "release": { "repo": "FatalityDevelopment/NdsEmulator" },
       "name": "NdsEmulator",
       "description": "The Rust DS emulator; its interpreter is the reference.",
       "programs": [
@@ -38,6 +39,7 @@
     },
     {
       "id": "px86-nds",
+      "release": { "repo": "FatalityDevelopment/PX86-NintendoDS" },
       "name": "PX86 Nintendo DS",
       "description": "The separate PX86 Nintendo DS emulator.",
       "programs": [
@@ -53,12 +55,15 @@
     },
     {
       "id": "px86",
+      "release": { "repo": "FatalityDevelopment/PX86", "asset": "PX86-*-win-x64.zip" },
       "name": "PX86",
       "description": "FatalityDevelopment's multi-console emulator (one core per console).",
       "programs": [
         "PX86.exe"
       ],
       "args": [
+        "-noui",
+        "--game",
         "${game}",
         "-console",
         "nds",
@@ -120,6 +125,7 @@
       "title": "Nintendo DS",
       "properties": {
         "ndsEmulator.firmware": {
+          "example": "C:\\NDS\\firmware.bin",
           "type": "string",
           "default": "",
           "path": "file",

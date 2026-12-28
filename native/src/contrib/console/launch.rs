@@ -124,6 +124,20 @@ pub fn emulator_mcp_servers(cx: &App) -> Vec<(String, String, Vec<String>, Strin
 }
 
 pub fn configurations(cx: &App) -> Vec<LaunchConfig> {
+    let mut out = written(cx);
+    // An emulator the packs only name (PX86, once installed) is there too, whoever wrote the list.
+    for made in parse(&Value::Array(crate::contrib::packs::made_configurations(
+        cx,
+    ))) {
+        if !out.iter().any(|c| c.name == made.name) {
+            out.push(made);
+        }
+    }
+    out
+}
+
+/// The user's own configurations, else those the packs write.
+pub fn written(cx: &App) -> Vec<LaunchConfig> {
     if configuration::is_modified(cx, "console.launchConfigurations") {
         return parse(&configuration::get(cx, "console.launchConfigurations"));
     }

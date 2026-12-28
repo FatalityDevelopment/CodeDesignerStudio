@@ -51,6 +51,8 @@ pub struct Setting {
     pub common: bool,
     /// A path: the Settings editor puts a Browse button beside it.
     pub browse: Option<Browse>,
+    /// What one could look like: shown in its empty text field, or below a setting edited in settings.json.
+    pub example: &'static str,
 }
 
 /// What a path setting's Browse button picks.
@@ -70,6 +72,7 @@ impl Setting {
             order: 0,
             common: false,
             browse: None,
+            example: "",
         }
     }
 
@@ -77,6 +80,22 @@ impl Setting {
     pub fn browse(mut self, browse: Browse) -> Self {
         self.browse = Some(browse);
         self
+    }
+
+    pub fn example(mut self, example: &'static str) -> Self {
+        self.example = example;
+        self
+    }
+
+    /// What its text field shows while it is empty: the example, else the default.
+    pub fn placeholder(&self) -> String {
+        if !self.example.is_empty() {
+            return format!("e.g. {}", self.example);
+        }
+        match &self.default {
+            Value::String(s) => s.clone(),
+            v => v.to_string(),
+        }
     }
 
     pub fn order(mut self, order: i32) -> Self {
@@ -194,6 +213,16 @@ pub fn register(cx: &mut App, section: Section) {
     }
     c.sections.push(section);
     c.sections.sort_by_key(|s| s.order);
+}
+
+/// Gives registered settings their examples, for those declared where an example has no place.
+pub fn set_examples(cx: &mut App, examples: &[(&str, &'static str)]) {
+    let c = cx.default_global::<Configuration>();
+    for s in c.sections.iter_mut().flat_map(|s| &mut s.settings) {
+        if let Some((_, example)) = examples.iter().find(|(key, _)| *key == s.key) {
+            s.example = example;
+        }
+    }
 }
 
 /// Reads settings.json (missing is fine: every setting is its default).

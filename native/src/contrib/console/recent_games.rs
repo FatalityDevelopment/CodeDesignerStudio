@@ -221,15 +221,7 @@ pub fn launched(
 
 /// The console whose pack has a launch configuration of this name.
 fn console_of(configuration: &str, cx: &App) -> String {
-    packs::active(cx)
-        .iter()
-        .find(|p| {
-            p.manifest["contributes"]["launchConfigurations"]
-                .as_array()
-                .is_some_and(|l| l.iter().any(|c| c["name"].as_str() == Some(configuration)))
-        })
-        .map(|p| p.console_id.clone())
-        .unwrap_or_default()
+    packs::console_of_configuration(cx, configuration)
 }
 
 /// The emulator described its game: the entry of the launch it came from learns the title, serial and console.
