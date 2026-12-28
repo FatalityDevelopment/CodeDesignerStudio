@@ -177,6 +177,7 @@ pub fn activate(cx: &mut App) {
                     json!(""),
                     "The folder Save Screenshot puts the game's screen in, as PNG files. Empty: \"Code Designer Studio\" in your Pictures folder.",
                 )
+.example(r#"C:\Screenshots"#)
                 .browse(Browse::Folder)
                 .order(4),
             ],

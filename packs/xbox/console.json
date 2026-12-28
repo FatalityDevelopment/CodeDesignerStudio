@@ -43,6 +43,7 @@
   "emulators": [
     {
       "id": "xboxemulator",
+      "release": { "repo": "FatalityDevelopment/XboxEmulator" },
       "name": "XboxEmulator",
       "description": "The Rust Xbox emulator; its interpreter is the reference.",
       "programs": [
@@ -80,12 +81,15 @@
     },
     {
       "id": "px86",
+      "release": { "repo": "FatalityDevelopment/PX86", "asset": "PX86-*-win-x64.zip" },
       "name": "PX86",
       "description": "FatalityDevelopment's multi-console emulator (one core per console).",
       "programs": [
         "PX86.exe"
       ],
       "args": [
+        "-noui",
+        "--game",
         "${game}",
         "-console",
         "xbox",
@@ -107,6 +111,7 @@
       "title": "Xbox",
       "properties": {
         "xboxEmulator.flash": {
+          "example": "C:\\Xbox\\bios\\flash.bin",
           "type": "string",
           "default": "",
           "path": "file",
@@ -116,6 +121,7 @@
           "description": "The flash BIOS image (a power-of-two size, 256 KiB or 1 MiB). Needed to boot: workspaces that do not name their own use this one."
         },
         "xboxEmulator.mcpx": {
+          "example": "C:\\Xbox\\bios\\mcpx_1.0.bin",
           "type": "string",
           "default": "",
           "path": "file",
@@ -125,6 +131,7 @@
           "description": "The MCPX boot ROM (mcpx_1.0.bin, 512 bytes). A retail or modded flash BIOS needs it: the console starts in it, and it decrypts and runs the flash. Without it the CPU starts at the flash's own reset vector (our test images)."
         },
         "xboxEmulator.eeprom": {
+          "example": "C:\\Xbox\\eeprom.bin",
           "type": "string",
           "default": "",
           "path": "file",
@@ -133,6 +140,7 @@
           "description": "The EEPROM image (256 bytes): your console's, or the one xemu made. Needed for a retail BIOS: its kernel checks the EEPROM's signature and stops (fast red LED) on a blank one."
         },
         "xboxEmulator.hdd": {
+          "example": "C:\\Xbox\\hdd\\xbox_hdd.qcow2",
           "type": "string",
           "default": "",
           "path": "file",

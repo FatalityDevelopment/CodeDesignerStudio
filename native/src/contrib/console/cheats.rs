@@ -529,12 +529,7 @@ pub fn compiler_program(cx: &App, console: &str) -> Option<String> {
         .find_map(|c| c.get("program").and_then(Value::as_str).map(str::to_owned))
         .or_else(|| {
             (console == "ps2")
-                .then(|| {
-                    launch::configurations(cx)
-                        .into_iter()
-                        .next()
-                        .map(|c| c.program)
-                })
+                .then(|| launch::written(cx).into_iter().next().map(|c| c.program))
                 .flatten()
         })?;
     while let Some(start) = program.find("${config:") {

@@ -36,13 +36,13 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
       "id": "px86",
       "name": "PX86",
       "programs": ["PX86.exe"],
-      "args": ["${game}", "-cdp", "0", "-cdp-port-file", "${portFile}"]
+      "args": ["-noui", "--game", "${game}", "-console", "n64", "-cdp", "0", "-cdp-port-file", "${portFile}"]
     }
   ],
   "activationEvents": ["onOpenFile:*.mpk"],
   "contributes": {
     "configuration": { "title": "Nintendo 64", "properties": { "n64.example": { "type": "boolean", "default": false, "description": "…" } } },
-    "launchConfigurations": [{ "name": "PX86: N64 game", "program": "${emulator:px86}", "args": ["${pickFile:Choose a game}", "-cdp", "0", "-cdp-port-file", "${portFile}"] }]
+    "launchConfigurations": [{ "name": "PX86: N64 game", "program": "${emulator:px86}", "args": ["-noui", "--game", "${pickFile:Choose a game}", "-console", "n64", "-cdp", "0", "-cdp-port-file", "${portFile}"] }]
   }
 }
 ```
@@ -72,12 +72,16 @@ Shipped packs can be disabled but not uninstalled. Disabled packs are listed in 
 - **`emulators`**: in order of preference. Where each one is on this machine is set once (Consoles view → Use
   Existing…) and kept in `console.emulatorPaths` (or in `pathSetting`, if given); workspaces start it as
   `${emulator:<id>}`, so a workspace can be shared between machines. `args` take the workspace placeholders:
-  `${game}`, `${firmware:<name>}` (`${bios}`, `${nvram}`), `${workspaceDir}` and `${portFile}`.
+  `${game}`, `${firmware:<name>}` (`${bios}`, `${nvram}`), `${workspaceDir}` and `${portFile}`. Start an emulator
+  without its own window (PX86: `-noui`, which wants the game as `--game`): the Game editor shows the picture and sends the controls.
 - **Settings:** every pack is a section of Settings under Consoles, named after it (`contributes.configuration.title`
   renames it): a path for each of its emulators that has no `pathSetting` (an entry of `console.emulatorPaths`), then
-  `contributes.configuration.properties`. A feature with settings for one console puts its own section under the
+  `contributes.configuration.properties`. A setting's `example` shows in its text field while that is empty: write a generic
+  one (`C:\PS2\bios\scph-70012.bin`). A feature with settings for one console puts its own section under the
   console's (`parent: "pack.<id>"`), as PS2 Online does under PlayStation 2.
 - **`contributes.launchConfigurations`** are used until the user writes their own `console.launchConfigurations`.
+  An emulator none of them starts needs none written: once it is on this machine, Start Emulator… lists it as
+  "<emulator>: <console> game", made from its `args` (`${game}` asks for the file, firmware comes from its settings).
 - **`contributes.controllers`**: pictures of the console's controllers for Console Setup, each
   `{"device", "image", "width", "height", "buttons": {"<control id>": [x %, y %]}, "sticks": [{"x", "y", "press",
   "at": [x %, y %], "radius"}]}`. `device` is the input device id the emulator describes, or `"*"` for the console's
@@ -157,44 +161,28 @@ In the code, a feature calls `packs::register_feature` when it registers itself,
 before it does anything. An MCP server of its own is `ai_tools::register_server`, with the tools put on it by
 `AiTool::on`.
 
-## Installing emulators: the catalog
+## Releases: Install and Update
 
-Packs say *which* emulators run a console; the catalog says *where to get them*. Studio ships
-`catalog/catalog.json`, and the setting `console.catalogs` adds more catalogs (files or https URLs). A later
-entry replaces an earlier one with the same id, so a team can point Studio at its own builds.
+An emulator says where its releases are, and a pack's page then has Install, Update and Uninstall for it:
 
 ```json
-{
-  "emulators": [
-    {
-      "id": "px86",
-      "name": "PX86",
-      "consoles": ["ps2", "n64", "snes"],
-      "source": { "type": "github", "repo": "FatalityDevelopment/PX86", "asset": "*win*x64*.zip", "private": true },
-      "program": "PX86.exe",
-      "detect": ["%LOCALAPPDATA%\\Programs\\PX86\\PX86.exe"]
-    },
-    {
-      "id": "myemu",
-      "name": "My build",
-      "consoles": ["gba"],
-      "source": { "type": "url", "url": "https://example.com/myemu-1.2.zip", "version": "1.2.0", "sha256": "<64 hex digits>" },
-      "program": "myemu.exe"
-    }
-  ]
-}
+{ "id": "px86", "release": { "repo": "FatalityDevelopment/PX86", "asset": "PX86-*-win-x64.zip" }, "programs": ["PX86.exe"] }
 ```
 
-- **`github`** installs the latest release's `.zip` (`asset` is a file-name pattern; without one, the Windows x64
-  zip). GitHub's SHA-256 of the file is checked when it has one. Private repositories need a GitHub sign-in:
-  Accounts → GitHub uses a saved token, or else the GitHub CLI's sign-in (`gh auth login`).
-- **`url`** installs one fixed download; its `sha256` is required and checked.
-- **`program`** is found anywhere in the unpacked zip.
-- **`detect`** lists usual install places (`%VARIABLES%` expand); Studio also looks in `PATH`.
+- **`repo`** is a public GitHub repository. Its newest release counts; a pre-release only while there is no other.
+- **`asset`** is the name of the file to install, with `*` and `?`. Without one it is the Windows x64 `.zip`, or the program
+  itself. The file needs the SHA-256 GitHub publishes for it, which is checked.
+- The first of **`programs`** is found anywhere in the zip.
 
-Installs go to `%APPDATA%\CodeDesignerStudio\emulators\<id>\<version>\`, unpacked into a fresh folder and only
-moved into place once checked; Update replaces the old version, Uninstall removes Studio's copy (never one you
-pointed at with Use Existing…). Downloads are never run by the installer: the emulator starts from a workspace.
+The Consoles view asks GitHub when it shows, at most once an hour (Refresh asks at once; `console.checkReleases` turns the
+rest off). Installs go to `%APPDATA%\CodeDesignerStudio\emulators\<id>\<version>\`. An update takes the old version's place
+once it is complete, with what the emulator saved in its own folder (PX86's `Devices`). Uninstall removes Studio's copy, never
+those saves or a copy you pointed at with Set Path…. The installer never runs what it downloads.
 
-**For releases to install,** publish a GitHub release whose assets include a Windows `.zip` with the program in
-it (for Ps2Emulator: a name matching `*windows*.zip` with `ps2.exe` inside).
+An extension's feature is compiled into Studio, so it gets newer with Studio. A program that comes beside it (the PS2's online
+servers, MapEditor.exe) is installed and updated the same way: the feature names it with `packs::register_program`.
+
+**For a release to install,** publish a GitHub release with a Windows x64 `.zip` that has the program in it
+(for Ps2Emulator: `ps2-windows-x64.zip` with `ps2.exe` inside).
+
+The `catalog/` folder is only read by Code Designer Studio Legacy.

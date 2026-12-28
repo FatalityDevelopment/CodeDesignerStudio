@@ -10,6 +10,7 @@
       "title": "Map Editor",
       "properties": {
         "mapEditor.folderCard": {
+          "example": "C:\\PS2\\cards\\Mcd001",
           "type": "string",
           "path": "folder",
           "default": "",
@@ -17,6 +18,7 @@
           "common": true
         },
         "mapEditor.socom2": {
+          "example": "C:\\PS2\\games\\SOCOM II.iso",
           "type": "string",
           "path": "file",
           "default": "",

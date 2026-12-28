@@ -146,7 +146,8 @@ has. Paths under `web/` and `server/` are in Legacy's repository.
 - **Installing emulators:** the emulator catalog (`catalog/catalog.json`, plus any in `console.catalogs`) says
   where each emulator is released. A pack's page has Install, Update and Uninstall, shows emulators found on this
   machine (Use This), and Check for Emulator Updates marks consoles with a newer release. Downloads are checked
-  against their published SHA-256. Private releases (PX86) use the GitHub sign-in in Accounts (a saved token, or
+  against their published SHA-256. (native: a program's releases are named in its pack, and the extensions' programs
+  are installed the same way; public repositories only.) Private releases (PX86) use the GitHub sign-in in Accounts (a saved token, or
   the GitHub CLI's). Starting a workspace whose emulator is not set up offers to install it or point at it.
 - **PS2 memory cards** (the PS2 pack): a `.ps2` card opens as its saves, with their titles, sizes and dates,
   and each save's 3D icon turning and animating as the PS2 browser shows it (the selected save's lit icon over its

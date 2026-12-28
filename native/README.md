@@ -32,6 +32,9 @@ The same split as `web/src`:
 - Editor groups: Split Editor (Ctrl+\), Ctrl+1/2/3, Close All Editors in Group.
 - Settings (Ctrl+,) and Keyboard Shortcuts (Ctrl+K Ctrl+S) editors. Settings live in the same
   `%APPDATA%\CodeDesignerStudio\settings.json` as the web build's, edited in place so comments survive.
+  An empty text field shows an example of what goes in it.
+- Consoles: each pack's page shows the newest release of its emulators (Ps2Emulator and PX86, say) and of an extension's
+  program, with Install, Update and Uninstall (`contrib/releases.rs`, `docs/console-packs.md`).
 - Keyboard Shortcuts: double-click a command and press its new keys, or right-click to add, remove or reset. They are
   kept in `keybindings.json` beside settings.json, in VS Code's form (`-command` takes a default away; `when` is kept
   but not used).

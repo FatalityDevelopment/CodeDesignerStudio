@@ -58,7 +58,7 @@ fn integer(min: Option<f64>, max: Option<f64>) -> Kind {
     }
 }
 
-fn register_core_settings(cx: &mut App) {
+pub(super) fn register_core_settings(cx: &mut App) {
     configuration::register(
         cx,
         Section {
@@ -81,6 +81,7 @@ fn register_core_settings(cx: &mut App) {
                     json!("Consolas, 'Courier New', monospace"),
                     "Controls the font family.",
                 )
+                .example("Consolas, 'Courier New', monospace")
                 .order(2)
                 .common(),
                 Setting::new(
@@ -160,6 +161,7 @@ fn register_core_settings(cx: &mut App) {
                     json!([".git", "node_modules", ".vs"]),
                     "Folder and file names the Explorer and quick open leave out.",
                 )
+                .example(r#"[".git", "node_modules", "target"]"#)
                 .order(3),
             ],
         },
@@ -179,6 +181,7 @@ fn register_core_settings(cx: &mut App) {
                     json!(""),
                     "The terminal profile to use by default (its name, e.g. PowerShell, Command Prompt, Git Bash). Empty uses the first one found.",
                 )
+.example("PowerShell")
                 .order(6),
             ],
         },
@@ -291,7 +294,12 @@ impl SettingsEditor {
             }
             return state;
         }
-        let state = cx.new(|cx| InputState::new(window, cx).default_value(current));
+        let placeholder = setting.placeholder();
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(current)
+        });
         let key = setting.key;
         let kind = setting.kind.clone();
         let sub = cx.subscribe(&state, move |_, state, event: &InputEvent, cx| {
@@ -517,6 +525,15 @@ impl SettingsEditor {
                             commands::execute("workbench.action.openSettingsJson", window, cx)
                         }),
                 )
+                .when(!setting.example.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(12.))
+                            .text_color(theme::description_foreground())
+                            .child(format!("e.g. {}", setting.example)),
+                    )
+                })
                 .into_any_element(),
         };
         div()

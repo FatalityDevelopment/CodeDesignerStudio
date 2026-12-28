@@ -26,6 +26,9 @@ const SAVE_CARDS_WAIT: Duration = Duration::from_secs(5);
 /// How long after its events end the emulator is asked whether it is still there, and how long it has to answer.
 const EVENTS_AGAIN: Duration = Duration::from_millis(500);
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
+/// How often, and for how long, a launched emulator that has no game yet is asked again.
+const GAME_AGAIN: Duration = Duration::from_millis(500);
+const GAME_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum State {
@@ -407,7 +410,10 @@ fn connect(address: String, name: String, launched: bool, generation: u64, cx: &
                         c.hello = Some(hello);
                         c.cdp = Some(cdp.clone());
                     });
-                    follow_events(cdp, generation, cx);
+                    follow_events(cdp.clone(), generation, cx);
+                    if launched {
+                        wait_for_game(cdp, generation, cx);
+                    }
                     super::open_game_on_connect(cx);
                     refresh_description(cx);
                     refresh_status(cx);
@@ -419,6 +425,46 @@ fn connect(address: String, name: String, launched: bool, generation: u64, cx: &
                 }),
             }
         });
+    })
+    .detach();
+}
+
+/// An emulator may serve the debugger before its game runs (PX86 without its window does), and not say when it does:
+/// asks until it names the game, then reads everything again.
+fn wait_for_game(cdp: Cdp, generation: u64, cx: &mut App) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let started = std::time::Instant::now();
+        while started.elapsed() < GAME_WAIT {
+            cx.background_executor().timer(GAME_AGAIN).await;
+            let waiting = cx.update(|cx| {
+                console(cx).is_some_and(|c| {
+                    c.generation == generation
+                        && c.state == State::Connected
+                        && c.description.as_ref().is_none_or(|d| d.game.is_none())
+                })
+            });
+            if !waiting {
+                return;
+            }
+            let client = cdp.clone();
+            let described = cdp::run(async move {
+                client
+                    .target_client()
+                    .describe(pb::DescribeRequest {})
+                    .await
+            })
+            .await;
+            if matches!(described, Ok(Ok(d)) if d.get_ref().game.is_some()) {
+                cx.update(|cx| {
+                    if super::target::generation(cx) == generation {
+                        refresh_description(cx);
+                        refresh_status(cx);
+                        refresh_breakpoints(cx);
+                    }
+                });
+                return;
+            }
+        }
     })
     .detach();
 }

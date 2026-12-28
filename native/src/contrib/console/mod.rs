@@ -118,7 +118,7 @@ use target::State;
 
 // ── Settings (the web build registers these with its chat feature) ───────────
 
-fn register_settings(cx: &mut App) {
+pub(super) fn register_settings(cx: &mut App) {
     use serde_json::json;
     configuration::register(
         cx,
@@ -133,6 +133,7 @@ fn register_settings(cx: &mut App) {
                 json!([]),
                 "How emulators are started, as VS Code's launch.json: {name, program, args, cwd}. Placeholders: ${config:<setting>}, ${configFlag:<setting>:<flag>} (the flag when a checkbox setting is on), ${pickFile:<title>} (asks for a file), ${workspaceFolder}, and ${portFile}, where the emulator writes the port it debugs on (Ps2Emulator: --debug-server 0 --port-file ${portFile}). An argument left empty drops the flag before it. Until you set your own, the console packs' launch configurations are used.",
             )
+.example(r#"[{"name": "My game", "program": "${config:ps2Emulator.path}", "args": ["bios", "${config:ps2Emulator.bios}", "--disc", "${pickFile:Choose a game}", "--debug-server", "0", "--port-file", "${portFile}"]}]"#)
             .order(1),
             Setting::new(
                 "console.controllers",
@@ -140,6 +141,7 @@ fn register_settings(cx: &mut App) {
                 json!({}),
                 "Controller bindings per console and port, as Console Setup > Controllers saves them: {\"<console>\": {\"<port>\": {\"keyboard\": {\"KeyX\": \"cross\"}, \"gamepad\": {\"b0\": \"cross\", \"a0\": \"l-stick-x\"}}}}. Without one a port uses the defaults: arrows, X/C/Z/S, Q/E, 1/3, Enter and Right Shift on the keyboard, and the standard gamepad layout.",
             )
+.example(r#"{"ps2": {"0": {"keyboard": {"KeyX": "cross"}, "gamepad": {"b0": "cross"}}}}"#)
             .order(2),
             Setting::new(
                 game_art::ARTWORK_FOLDERS,
@@ -147,6 +149,7 @@ fn register_settings(cx: &mut App) {
                 json!([]),
                 "Folders of your own box covers, per console, shown ahead of the game database and the pack's covers: [{\"console\": \"ps2\", \"folder\": \"D:\\\\Covers\\\\PS2\"}]. Images are found by the game's name as No-Intro writes it (\"Mario Kart DS (USA).jpg\", or with the punctuation as dashes, \"Mario-Kart-DS--USA-.jpg\"), matched against the game file's name or its title, or named by serial (\"SCUS-97275.png\", a DS game code \"AMCE.jpg\").",
             )
+.example(r#"[{"console": "ps2", "folder": "C:\\Covers\\PS2"}]"#)
             .order(3),
             Setting::new(
                 cheat_archive::ARCHIVE_SETTING,
@@ -154,6 +157,7 @@ fn register_settings(cx: &mut App) {
                 json!([]),
                 "Folders the Cheat Archive shows: folders of cheat text files (.txt, .cht, CMP and Code Designer cheat files), each subfolder a database, such as the CheatCodeArchive's Database folder.",
             )
+.example(r#"["C:\\Cheats\\Database"]"#)
             .order(3),
             Setting::new(
                 debug_toolbar::LOCATION,
@@ -759,6 +763,22 @@ fn open_dump(path: std::path::PathBuf, window: &mut Window, cx: &mut App) {
 
 fn show_run(cx: &mut App) {
     workbench::update(cx, |wb, cx| wb.show_sidebar_container("run", cx));
+}
+
+/// Whether Start Emulator… has a configuration of this name.
+pub fn has_configuration(cx: &App, name: &str) -> bool {
+    launch::configurations(cx).iter().any(|c| c.name == name)
+}
+
+/// Starts the launch configuration of this name (the Start… of an emulator on its console's page).
+pub fn start_configuration_named(name: &str, window: &mut Window, cx: &mut App) {
+    if let Some(c) = launch::configurations(cx)
+        .into_iter()
+        .find(|c| c.name == name)
+    {
+        show_run(cx);
+        launch::start(c, window, cx);
+    }
 }
 
 /// Start Emulator…: the launch configurations to pick from (one starts at once).

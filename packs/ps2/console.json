@@ -33,6 +33,7 @@
   "emulators": [
     {
       "id": "ps2emulator",
+      "release": { "repo": "FatalityDevelopment/Ps2Emulator" },
       "name": "Ps2Emulator",
       "description": "The Rust PS2 emulator; its interpreter is the reference.",
       "pathSetting": "ps2Emulator.path",
@@ -73,12 +74,15 @@
     },
     {
       "id": "px86",
+      "release": { "repo": "FatalityDevelopment/PX86", "asset": "PX86-*-win-x64.zip" },
       "name": "PX86",
       "description": "FatalityDevelopment's multi-console emulator (one core per console).",
       "programs": [
         "PX86.exe"
       ],
       "args": [
+        "-noui",
+        "--game",
         "${game}",
         "-console",
         "ps2",
@@ -114,6 +118,7 @@
       "title": "PlayStation 2",
       "properties": {
         "ps2Emulator.path": {
+          "example": "C:\\Emulators\\Ps2Emulator\\ps2.exe",
           "type": "string",
           "default": "",
           "path": "file",
@@ -128,6 +133,7 @@
           "description": "Address of Ps2Emulator's debug server (ps2 … --debug-server)."
         },
         "ps2Emulator.bios": {
+          "example": "C:\\PS2\\bios\\scph-70012.bin",
           "type": "string",
           "default": "",
           "path": "file",
@@ -136,6 +142,7 @@
           "description": "The PS2 BIOS image the launch configurations start (scphNNNNN.bin). Never shipped with Code Designer Studio: use your own dump."
         },
         "ps2Emulator.nvram": {
+          "example": "C:\\PS2\\bios\\scph-70012.nvm",
           "type": "string",
           "default": "",
           "path": "file",
@@ -143,6 +150,7 @@
           "description": "The NVRAM file beside the BIOS (scphNNNNN.nvm). Empty: Ps2Emulator uses its own."
         },
         "ps2Emulator.memoryCard1": {
+          "example": "C:\\PS2\\cards\\Mcd001.ps2",
           "type": "string",
           "default": "",
           "path": "file",
@@ -151,6 +159,7 @@
           "description": "The memory card in slot 1 when Studio starts Ps2Emulator (--memcard): a card image (.ps2) or a folder of saves. Created blank if missing; saved when the emulator stops. Empty: the slot starts empty."
         },
         "ps2Emulator.memoryCard2": {
+          "example": "C:\\PS2\\cards\\Mcd002.ps2",
           "type": "string",
           "default": "",
           "path": "file",
@@ -181,6 +190,7 @@
           "description": "How Ps2Emulator draws the PS2's graphics (--renderer). Takes effect at the next start."
         },
         "ps2Emulator.gpu": {
+          "example": "GeForce",
           "type": "string",
           "default": "",
           "order": 9,
@@ -201,6 +211,7 @@
           "description": "Play online on the private servers when Studio starts Ps2Emulator: Studio runs the PS2 online server (ps2-online, Online Servers) and Ps2Emulator connects to it (--online-server). Takes effect at the next start."
         },
         "ps2Emulator.hdd": {
+          "example": "C:\\PS2\\hdd\\ps2hdd.raw",
           "type": "string",
           "default": "",
           "path": "file",

@@ -4905,7 +4905,7 @@ fn render_view(window: &mut Window, cx: &mut App) -> AnyElement {
     view.into_any_element()
 }
 
-fn register_settings(cx: &mut App) {
+pub(super) fn register_settings(cx: &mut App) {
     let s = |key, kind, default, description| Setting::new(key, kind, default, description);
     configuration::register(
         cx,
@@ -4933,6 +4933,7 @@ fn register_settings(cx: &mut App) {
                     json!("default"),
                     "The model ChatGPT uses in the chat: one Codex offers. default is Codex's own choice (its config.toml).",
                 )
+.example("gpt-5-codex")
                 .order(6),
                 s(
                     "chat.chatgpt.effort",
@@ -4940,6 +4941,7 @@ fn register_settings(cx: &mut App) {
                     json!("default"),
                     "How hard ChatGPT thinks before answering: a level its model takes (low, medium, high). default is the model's own.",
                 )
+.example("medium")
                 .order(7),
                 s(
                     "chat.chatgpt.path",
@@ -4947,6 +4949,7 @@ fn register_settings(cx: &mut App) {
                     json!(""),
                     "Path to OpenAI's Codex CLI (codex.exe). Empty finds it on PATH or where npm puts it.",
                 )
+.example(r#"C:\Tools\codex\codex.exe"#)
                 .browse(crate::platform::configuration::Browse::File)
                 .order(8),
                 s(
@@ -4955,6 +4958,7 @@ fn register_settings(cx: &mut App) {
                     json!("default"),
                     "The model Gemini uses in the chat: one Gemini CLI offers. default is Gemini CLI's own choice.",
                 )
+.example("gemini-2.5-pro")
                 .order(9),
                 s(
                     "chat.gemini.path",
@@ -4962,6 +4966,7 @@ fn register_settings(cx: &mut App) {
                     json!(""),
                     "Path to Gemini CLI (gemini.cmd or its gemini.js). Empty finds it on PATH or where npm puts it.",
                 )
+.example(r#"C:\Tools\npm\gemini.cmd"#)
                 .browse(crate::platform::configuration::Browse::File)
                 .order(9),
                 s(
@@ -4970,6 +4975,7 @@ fn register_settings(cx: &mut App) {
                     json!("subscription"),
                     "Which account the chat uses: \"subscription\" (Claude Code's own sign-in), \"claude:<id>\" (a Claude account added in Accounts, each with its own sign-in) or \"apiKey\" (the Anthropic API key, billed per token). Pick and manage them in Accounts.",
                 )
+.example("subscription")
                 .order(1)
                 .common(),
                 s(
@@ -4978,6 +4984,7 @@ fn register_settings(cx: &mut App) {
                     json!("default"),
                     "The model the chat uses: one Claude Code offers (opus, sonnet, haiku) or a full model name. default is Claude Code's own choice for your account.",
                 )
+.example("sonnet")
                 .order(2),
                 s(
                     "chat.claude.effort",
@@ -5004,6 +5011,7 @@ fn register_settings(cx: &mut App) {
                     json!(""),
                     "Path to the Claude Code executable (claude.exe). Empty finds it on PATH or where its installers put it.",
                 )
+.example(r#"C:\Tools\claude\claude.exe"#)
                 .browse(crate::platform::configuration::Browse::File)
                 .order(5),
                 s(
@@ -5012,6 +5020,7 @@ fn register_settings(cx: &mut App) {
                     json!([]),
                     "MCP servers kept out of the chat, by name: their tools are not sent, which saves tokens. Code Designer Studio's own (studio) is not started at all. Servers set up in Codex or Gemini CLI themselves are switched off there.",
                 )
+.example(r#"["my-server"]"#)
                 .order(6),
                 s(
                     "chat.view.classic",
