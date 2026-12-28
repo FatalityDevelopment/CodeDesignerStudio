@@ -6,10 +6,12 @@
 
 <p align="center">
   Play retro console games, step through their code, and build your own.<br>
-  One Windows app that looks and works like VS Code, with the emulator, the debugger and Claude inside it.
+  One Windows app that looks and works like VS Code, with the emulator, the debugger and Claude inside it,<br>
+  and MCP tools that let your AI work the whole thing.
 </p>
 
 <p align="center">
+  <a href="#your-ai-has-the-debugger-mcp">AI and MCP</a> ·
   <a href="#see-it-work">See it work</a> ·
   <a href="#consoles">Consoles</a> ·
   <a href="#get-started">Download</a> ·
@@ -20,6 +22,41 @@
 ![The game running beside its memory, with the bytes that just changed in orange](docs/images/memory.webp)
 
 *SOCOM II running on the left, its memory on the right. The orange bytes changed in the last moment.*
+
+## Your AI has the debugger: MCP
+
+Most assistants can only talk about a game. In Code Designer Studio, yours can play it, stop it, read it and change it.
+Studio is built around the [Model Context Protocol](https://modelcontextprotocol.io): more than 100 tools connect Claude,
+ChatGPT or Gemini to the running game and to the workbench you are looking at. Every chat has them, with your own sign-in;
+the debugger's join in once you have chosen your emulator.
+
+![Claude reading the ammo count and squad from the running game](docs/images/chat.webp)
+
+Ask in plain words:
+
+- *"Find where my ammo is kept and make a cheat that freezes it."*
+- *"Break when my health changes and explain the code that did it."*
+- *"What changed in memory between these two snapshots?"*
+- *"Name the functions in this part of the code and save the labels."*
+
+| MCP server | What your AI can do with it |
+|---|---|
+| **Studio**, about 60 tools | See and use the window, search and write cheats, name addresses, read code with your labels, test code, find structs, build mod menus, and keep notes on each game for the next chat |
+| **The emulator's debugger**, 40 to 60 tools per emulator (PS2, DS and Xbox) | Pause, step, set breakpoints and watchpoints, read and write memory and registers, scan for values, trace, take screenshots, press buttons |
+| **Map Editor**, more than 30 tools | Open a map, look at it from anywhere, move and place things, edit models and textures, and save, with the same undo as you |
+| **Your own** | Add any MCP server, by command or URL, on the MCP Servers page |
+
+**You stay in charge.** Tools that only look run by themselves. Before one writes to the game or changes a file, the chat
+asks you, unless you allowed it always. Studio saves the files and the game's state first, so you can go back. Its tools
+listen on your PC only.
+
+**They work without Studio too.** Any MCP client can debug a game with the emulators or edit maps with
+[MapEditor](https://github.com/FatalityDevelopment/MapEditor). For Claude Code:
+
+```powershell
+claude mcp add ps2 -- C:\path\to\ps2.exe mcp --attach 127.0.0.1:28100   # a game started with --debug-server 28100
+claude mcp add map-editor -- C:\path\to\MapEditor.exe mcp
+```
 
 ## See it work
 
@@ -50,13 +87,6 @@ Code Designer Script is checked as you type. Apply it, and the running game chan
 harder kind for you: it makes the game jump to your code and back.
 
 ![A script on the left, applied to the game on the right](docs/images/script.webp)
-
-### Ask Claude about the game
-
-The chat sees the game screen and has the debugger's tools, so it can answer, find a value or write a cheat. It asks
-before it writes to the game. Claude works with your own sign-in, and ChatGPT and Gemini can answer instead.
-
-![Claude reading the ammo count and squad from the running game](docs/images/chat.webp)
 
 ### Edit the maps
 
