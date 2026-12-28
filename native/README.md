@@ -17,9 +17,9 @@ The same split as `web/src`:
   panel, status bar, quick input). It owns no feature.
 - `src/contrib`: every feature, each registering itself in `contrib/mod.rs` and using only `platform`
   (and the workbench's editor service).
-- The Map Editor is a program and repository of its own (FatalityDevelopment/MapEditor, private). Its library is built
+- The Map Editor is a program and repository of its own (FatalityDevelopment/MapEditor). Its library is built
   in here, and `contrib/map_editor.rs` puts it in Studio's window. See [The Map Editor](#the-map-editor).
-- The PS2's online servers are PS2Online, the same way (FatalityDevelopment/PS2Online, private; `contrib/online/service.rs`).
+- The PS2's online servers are PS2Online, the same way (FatalityDevelopment/PS2Online; `contrib/online/service.rs`).
   See [The online servers](#the-online-servers).
 
 ## What works
