@@ -3,13 +3,16 @@
 //! sets its flag; adding Select clears it. The cheat's codes run only while its flag is set:
 //!
 //! ```text
-//! DPPPPPPP 0000VVVV    pad == modifier + Up        (D: the next line)
+//! E001VVVV 0PPPPPPP    pad == modifier + Up        (E: the next NN lines, here one)
 //! 1FFFFFFF 00000001      flag = 1
-//! DPPPPPPP 0000WWWW    pad == modifier + Select + Up
+//! E001WWWW 0PPPPPPP    pad == modifier + Select + Up
 //! 1FFFFFFF 00000000      flag = 0
-//! E0NN0001 0FFFFFFF    flag == 1                   (E: the next NN lines)
+//! E0NN0001 0FFFFFFF    flag == 1
 //! ...the cheat's codes
 //! ```
+//!
+//! Never a D here: it guards the rest of its cheat, not one line. A menu cheat may hold one of its own, so each is a
+//! block for itself in the engine.
 
 use super::joker::{self, Encoding};
 
@@ -55,8 +58,8 @@ impl Menu {
     }
 }
 
-/// The menu's codes, or why it cannot be made.
-pub fn codes(menu: &Menu) -> Result<Vec<String>, String> {
+/// The menu's codes, a block per cheat, or why it cannot be made.
+pub fn codes(menu: &Menu) -> Result<Vec<Vec<String>>, String> {
     if menu.modifier.is_empty() {
         return Err("Choose the modifier: the buttons held to use the menu.".into());
     }
@@ -70,7 +73,7 @@ pub fn codes(menu: &Menu) -> Result<Vec<String>, String> {
         return Err("The flags' address must be a multiple of 4.".into());
     }
     let pad = menu.pad & joker::EE_MASK;
-    let mut out = Vec::new();
+    let mut blocks = Vec::new();
     for (i, item) in menu.items.iter().enumerate() {
         if item.codes.is_empty() {
             return Err(format!("\"{}\" has no codes.", item.name));
@@ -78,16 +81,25 @@ pub fn codes(menu: &Menu) -> Result<Vec<String>, String> {
         let flag = menu.flag(i);
         let on = joker::pad_value(&menu.on_combo(i), menu.enc);
         let off = joker::pad_value(&menu.off_combo(i), menu.enc);
-        out.push(format!("D{pad:07X} 0000{on:04X}"));
-        out.push(format!("1{flag:07X} 00000001"));
-        out.push(format!("D{pad:07X} 0000{off:04X}"));
-        out.push(format!("1{flag:07X} 00000000"));
+        let mut out = vec![
+            format!("E001{on:04X} 0{pad:07X}"),
+            format!("1{flag:07X} 00000001"),
+            format!("E001{off:04X} 0{pad:07X}"),
+            format!("1{flag:07X} 00000000"),
+        ];
         for chunk in item.codes.chunks(0xff) {
             out.push(format!("E0{:02X}0001 0{flag:07X}", chunk.len()));
             out.extend(chunk.iter().cloned());
         }
+        blocks.push(out);
     }
-    Ok(out)
+    Ok(blocks)
+}
+
+/// The blocks as text, a blank line between them.
+pub fn text(blocks: &[Vec<String>]) -> String {
+    let blocks: Vec<String> = blocks.iter().map(|b| b.join("\n")).collect();
+    blocks.join("\n\n")
 }
 
 /// How to use the menu, a line per cheat.
@@ -140,19 +152,23 @@ mod tests {
         assert_eq!(
             codes(&m).unwrap(),
             vec![
-                "D0401234 0000F3EF",
-                "100A0000 00000001",
-                "D0401234 0000F3EE",
-                "100A0000 00000000",
-                "E0010001 000A0000",
-                "20123450 000003E7",
-                "D0401234 0000F3BF",
-                "100A0004 00000001",
-                "D0401234 0000F3BE",
-                "100A0004 00000000",
-                "E0020001 000A0004",
-                "20123460 00000063",
-                "20123464 00000063",
+                vec![
+                    "E001F3EF 00401234",
+                    "100A0000 00000001",
+                    "E001F3EE 00401234",
+                    "100A0000 00000000",
+                    "E0010001 000A0000",
+                    "20123450 000003E7",
+                ],
+                vec![
+                    "E001F3BF 00401234",
+                    "100A0004 00000001",
+                    "E001F3BE 00401234",
+                    "100A0004 00000000",
+                    "E0020001 000A0004",
+                    "20123460 00000063",
+                    "20123464 00000063",
+                ],
             ]
         );
         let g = guide(&m);

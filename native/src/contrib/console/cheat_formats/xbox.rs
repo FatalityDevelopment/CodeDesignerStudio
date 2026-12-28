@@ -1,6 +1,7 @@
 //! The Xbox's cheat code format (`packs/xbox/src/cheats/formats.ts`): raw codes in CodeBreaker's layout on the CPU's
 //! linear addresses (`TAAAAAAA VVVVVVVV`), as XboxEmulator's cheat engine runs them (`xbox-raw`): 0/1/2 write
-//! 8/16/32 bits, 3 increments, 4 slides, 5 copies, 6 pointer writes, 7 bitwise, C every Nth frame, D/E conditions.
+//! 8/16/32 bits, 3 increments, 4 slides, 5 copies, 6 pointer writes, 7 bitwise, C every Nth frame, D/E conditions
+//! (D over the rest of its cheat, E over the next lines).
 
 use super::nds::code_line;
 use crate::platform::cheats::{CheatFormat, OptionValues};

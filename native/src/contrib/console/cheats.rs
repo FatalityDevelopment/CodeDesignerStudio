@@ -983,7 +983,9 @@ pub fn compile(cx: &mut App, source: String, done: impl FnOnce(CdsResult, &mut A
 }
 
 /// What compiling a list gives: its codes, or the first cheat that did not compile and why.
-pub type ListCodes = Result<Vec<Code>, (Cheat, CdsResult)>;
+///
+/// Each cheat's codes are a block of their own: a failed compare skips the rest of its cheat, never the next one.
+pub type ListCodes = Result<Vec<Vec<Code>>, (Cheat, CdsResult)>;
 type ListDone = Box<dyn FnOnce(ListCodes, &mut App)>;
 
 /// Compiles a list's ticked cheats; `done` gets their codes, or the first cheat that did not compile.
@@ -996,7 +998,7 @@ pub fn list_codes(cx: &mut App, list: CheatList, done: impl FnOnce(ListCodes, &m
     fn step(
         cx: &mut App,
         mut rest: std::vec::IntoIter<Cheat>,
-        mut codes: Vec<Code>,
+        mut codes: Vec<Vec<Code>>,
         done: ListDone,
     ) {
         let Some(cheat) = rest.next() else {
@@ -1008,7 +1010,7 @@ pub fn list_codes(cx: &mut App, list: CheatList, done: impl FnOnce(ListCodes, &m
                 done(Err((cheat, r)), cx);
                 return;
             }
-            codes.extend(r.code_list());
+            codes.push(r.code_list());
             step(cx, rest, codes, done);
         });
     }
@@ -1027,24 +1029,25 @@ pub fn engine_format(cx: &App) -> String {
     }
 }
 
-/// Sends codes to the emulator's cheat engine under `name` (replacing what it held under it), or removes them when
-/// there are none. `done` says what happened.
+/// Sends cheats' codes to the emulator's cheat engine under `name` (replacing what it held under it), or removes them
+/// when there are none. A blank line between the cheats keeps them apart there. `done` says what happened.
 pub fn send_to_engine(
     cx: &mut App,
     name: String,
-    codes: Vec<Code>,
+    cheats: Vec<Vec<Code>>,
     done: impl FnOnce(Result<String, String>, &mut App) + 'static,
 ) {
     let Some(cdp) = target::connection(cx) else {
         done(Err("No emulator is connected.".into()), cx);
         return;
     };
+    let code = engine_text(&cheats);
+    let codes = cheats.concat();
     let format = engine_format(cx);
     let count = codes.len();
     let sent = (emulator(cx), name.clone());
     // Until the engine answers, nothing is known of what it holds.
     cx.default_global::<Lists>().sent.remove(&sent);
-    let code = codes.iter().map(code_text).collect::<Vec<_>>().join("\n");
     let task = cdp::run(async move {
         let mut client = cdp.cheats_client();
         let _ = client
@@ -1090,6 +1093,16 @@ pub fn send_to_engine(
         });
     })
     .detach();
+}
+
+/// Cheats' codes as the engine reads them: a line each, a blank line between cheats.
+fn engine_text(cheats: &[Vec<Code>]) -> String {
+    cheats
+        .iter()
+        .filter(|codes| !codes.is_empty())
+        .map(|codes| codes.iter().map(code_text).collect::<Vec<_>>().join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// Stops the engine applying what it holds under `name`.
@@ -1326,6 +1339,19 @@ mod tests {
             codes_binary(&codes[..1]),
             [0, 0, 0x10, 0x20, 0x44, 0x33, 0x22, 0x11]
         );
+    }
+
+    #[test]
+    fn keeps_cheats_apart_for_the_engine() {
+        let codes =
+            |text: &str| -> Vec<Code> { codes_of(text).into_iter().map(|(c, _)| c).collect() };
+        let a = codes("D0100000 00000001\n20100004 00000002");
+        let b = codes("20100008 00000003");
+        assert_eq!(
+            engine_text(&[a, Vec::new(), b]),
+            "D0100000 00000001\n20100004 00000002\n\n20100008 00000003"
+        );
+        assert_eq!(engine_text(&[]), "");
     }
 
     #[test]

@@ -430,7 +430,7 @@ impl CheatManager {
                 let weak = cx.entity().downgrade();
                 cheats::list_codes(cx, entry.list.clone(), move |codes, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        let codes = codes.ok();
+                        let codes = codes.ok().map(|cheats| cheats.concat());
                         if this.seen.as_ref() == Some(&entry) && this.ticked != codes {
                             this.ticked = codes;
                             cx.notify();
@@ -844,13 +844,14 @@ impl CheatManager {
                     Ok(format!(
                         "{} on: {}.",
                         cheats::plural(enabled, "cheat"),
-                        cheats::plural(codes.len(), "code")
+                        cheats::plural(codes.iter().map(Vec::len).sum(), "code")
                     )),
                     cx,
                 ),
-                Busy::Send if once => cheats::send_once(cx, codes, finish),
+                Busy::Send if once => cheats::send_once(cx, codes.concat(), finish),
                 Busy::Send => cheats::send_to_engine(cx, cheats::engine_name(&list), codes, finish),
                 Busy::Save => {
+                    let codes = codes.concat();
                     let path = dialogs::prompt_for_new_path(cx, &dir, Some("cheats.bin"));
                     cx.spawn(async move |cx| {
                         let result = match path.await {

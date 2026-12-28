@@ -59,6 +59,9 @@ pub fn show(window: &mut Window, cx: &mut App) {
     );
 }
 
+/// A menu made: its codes, a block per cheat, and how to use it.
+type Built = (Vec<Vec<String>>, String);
+
 pub struct ModMenuBuilder {
     focus: FocusHandle,
     pad: Entity<InputState>,
@@ -70,7 +73,7 @@ pub struct ModMenuBuilder {
     runs: Vec<FreeRun>,
     searching: bool,
     busy: bool,
-    built: Option<Result<(Vec<String>, String), String>>,
+    built: Option<Result<Built, String>>,
     status: Option<(String, bool)>,
 }
 
@@ -244,7 +247,7 @@ impl ModMenuBuilder {
         step(cx, picked.into_iter(), base, weak);
     }
 
-    fn built(&self) -> Option<(Vec<String>, String)> {
+    fn built(&self) -> Option<Built> {
         self.built.as_ref()?.as_ref().ok().cloned()
     }
 
@@ -252,18 +255,20 @@ impl ModMenuBuilder {
         let Some((codes, guide)) = self.built() else {
             return;
         };
-        cheats::add_cheats(
-            cx,
-            vec![Cheat {
-                name: "Mod Menu".into(),
-                section: None,
-                enabled: false,
-                source: codes.join("\n"),
-                notes: Some(guide),
-            }],
-        );
+        // A cheat for each block, which keeps them apart in the list as well.
+        let menu = codes.iter().enumerate().map(|(i, block)| Cheat {
+            name: match i {
+                0 => "Mod Menu".into(),
+                _ => format!("Mod Menu {}", i + 1),
+            },
+            section: None,
+            enabled: false,
+            source: block.join("\n"),
+            notes: Some(guide.clone()),
+        });
+        cheats::add_cheats(cx, menu.collect());
         self.status = Some((
-            "Added \"Mod Menu\" to the cheat list, off. Untick the cheats it holds, so they only run from the menu.".into(),
+            "Added the menu to the cheat list, off: \"Mod Menu\", one for each cheat. Untick the cheats it holds, so they only run from the menu.".into(),
             false,
         ));
         commands::execute("console.cheatManager", window, cx);
@@ -274,15 +279,16 @@ impl ModMenuBuilder {
         let Some((codes, _)) = self.built() else {
             return;
         };
-        let parsed: Vec<cheats::Code> = codes
-            .iter()
-            .filter_map(|l| {
-                let (a, v) = l.split_once(' ')?;
-                Some(cheats::Code {
-                    code: u32::from_str_radix(a, 16).ok()?,
-                    value: u32::from_str_radix(v, 16).ok()?,
-                })
+        let parse = |l: &String| {
+            let (a, v) = l.split_once(' ')?;
+            Some(cheats::Code {
+                code: u32::from_str_radix(a, 16).ok()?,
+                value: u32::from_str_radix(v, 16).ok()?,
             })
+        };
+        let parsed = codes
+            .iter()
+            .map(|block| block.iter().filter_map(parse).collect())
             .collect();
         let weak = cx.entity().downgrade();
         cheats::send_to_engine(cx, ENGINE_NAME.into(), parsed, move |r, cx| {
@@ -442,7 +448,7 @@ impl Render for ModMenuBuilder {
         let has = built.is_some();
         let codes_text = built
             .as_ref()
-            .map(|(c, _)| c.join("\n"))
+            .map(|(c, _)| mod_menu::text(c))
             .unwrap_or_default();
         let (high, swap) = (self.enc.high, self.enc.swap);
         div()
@@ -461,7 +467,7 @@ impl Render for ModMenuBuilder {
                     .flex_col()
                     .gap(px(14.))
                     .child(
-                        page::header("Mod-Menu Builder", "Turns the game's cheats on and off from the controller, in one cheat."),
+                        page::header("Mod-Menu Builder", "Turns the game's cheats on and off from the controller."),
                     )
                     .child(section_title(if list_name.is_empty() { "1. Cheats".to_owned() } else { format!("1. Cheats from \"{list_name}\"") }))
                     .child(list)
@@ -565,7 +571,7 @@ impl Render for ModMenuBuilder {
                         Ok((codes, guide)) => d
                             .child(section_title("The buttons"))
                             .child(div().flex().flex_col().gap(px(2.)).children(guide.lines().map(|l| div().child(l.to_owned())).collect::<Vec<_>>()))
-                            .child(section_title(format!("The codes ({})", codes.len())))
+                            .child(section_title(format!("The codes ({})", codes.iter().map(Vec::len).sum::<usize>())))
                             .child(
                                 div()
                                     .p(px(8.))
@@ -573,7 +579,12 @@ impl Render for ModMenuBuilder {
                                     .bg(rgb(0x181818))
                                     .font_family("Consolas")
                                     .text_size(px(12.))
-                                    .children(codes.iter().map(|l| div().child(l.clone())).collect::<Vec<_>>()),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .children(codes.iter().map(|block| {
+                                        div().children(block.iter().map(|l| div().child(l.clone())).collect::<Vec<_>>())
+                                    }).collect::<Vec<_>>()),
                             ),
                     }),
             )

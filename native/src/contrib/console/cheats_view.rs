@@ -122,7 +122,7 @@ impl CheatsPanel {
                 if this.once {
                     cheats::send_once(cx, r.code_list(), done);
                 } else {
-                    cheats::send_to_engine(cx, PANEL_CHEAT.into(), r.code_list(), done);
+                    cheats::send_to_engine(cx, PANEL_CHEAT.into(), vec![r.code_list()], done);
                 }
             }),
             cx,
