@@ -1,24 +1,25 @@
-//! The animated FATALITY Development banner on the Welcome page (`F:\CraftWork\web-intro`): the intro plays once,
-//! then the seamless 6 s loop repeats. Its frames are decoded one at a time on a thread of their own and handed
-//! over as they are due, and only while the page is drawn: a hidden page takes no frames, so the thread waits and
-//! costs nothing. GPUI's own GIF playback would hold every frame and redraw the window at the display's rate.
+//! The animated FATALITY Development banner on the Welcome page: the intro plays once, then its loop repeats. The
+//! pictures ([`super::welcome_hud`]) are drawn one at a time on a thread of their own, at the size they are shown,
+//! and handed over as they are due, and only while the page is drawn: a hidden page takes no pictures, so the thread
+//! waits and costs nothing.
 
 use std::{
-    io::Cursor,
     sync::{Arc, Condvar, Mutex, Weak},
     time::{Duration, Instant},
 };
 
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{App, Context, RenderImage};
-use image::{AnimationDecoder, Frame, RgbaImage, codecs::gif::GifDecoder, imageops};
+use image::{Frame, RgbaImage};
 
-/// How large the page draws it at most, in points: the pictures' own size.
+use super::welcome_hud::{LOOP, Scene};
+
+/// How large the page draws it at most, in points.
 pub const WIDTH: f32 = 720.;
 pub const HEIGHT: f32 = 405.;
 
-static INTRO: &[u8] = include_bytes!("../../assets/fatality-banner-intro.gif");
-static LOOP: &[u8] = include_bytes!("../../assets/fatality-banner-loop.gif");
+/// How long each picture stays.
+const DELAY: Duration = Duration::from_millis(50);
 
 /// The frame the page draws next, and whether it took the last one.
 #[derive(Default)]
@@ -39,43 +40,13 @@ pub struct Banner {
     pub drawn_width: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
-/// One GIF's frames, decoded as they are asked for.
-fn frames(bytes: &'static [u8]) -> Option<impl Iterator<Item = Frame>> {
-    let decoder = GifDecoder::new(Cursor::new(bytes)).ok()?;
-    Some(decoder.into_frames().map_while(Result::ok))
-}
-
-/// A frame made at the size it is drawn (GPUI draws an image without smoothing), in GPUI's BGRA order.
-fn render_frame(frame: RgbaImage, size: (u32, u32)) -> Arc<RenderImage> {
-    let mut rgba = if frame.dimensions() == size || size.0 == 0 {
-        frame
-    } else {
-        imageops::resize(&frame, size.0, size.1, imageops::FilterType::Triangle)
-    };
-    for px in rgba.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
-    Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(rgba)]))
-}
-
-/// The thread: decodes the intro then the loop forever, each frame when it is due and the page took the last one.
+/// The thread: draws the intro then the loop forever, each picture when it is due and the page took the last one.
 /// It ends when the page is gone.
 fn play(shared: Weak<(Mutex<Slot>, Condvar)>, mut wake: mpsc::Sender<()>) {
-    let mut intro = frames(INTRO);
-    let mut looping = frames(LOOP);
+    let mut scene: Option<Scene> = None;
+    let mut time = 0.;
     let mut due = Instant::now();
     loop {
-        let next = intro.as_mut().and_then(Iterator::next).or_else(|| {
-            intro = None;
-            looping.as_mut().and_then(Iterator::next).or_else(|| {
-                // The loop ended: from its start again.
-                looping = frames(LOOP);
-                looping.as_mut().and_then(Iterator::next)
-            })
-        });
-        let Some(next) = next else { return };
-        let (numerator, denominator) = next.delay().numer_denom_ms();
-        let delay = Duration::from_millis(u64::from(numerator / denominator.max(1)).max(20));
         // Waits for the page to take the frame it has (not at all while the page is hidden: it waits).
         let size = {
             let Some(shared) = shared.upgrade() else {
@@ -83,7 +54,7 @@ fn play(shared: Weak<(Mutex<Slot>, Condvar)>, mut wake: mpsc::Sender<()>) {
             };
             let (lock, ready) = &*shared;
             let mut slot = lock.lock().unwrap();
-            while slot.frame.is_some() && !slot.taken {
+            while slot.size.0 == 0 || (slot.frame.is_some() && !slot.taken) {
                 let (s, _) = ready.wait_timeout(slot, Duration::from_secs(1)).unwrap();
                 slot = s;
                 if Arc::strong_count(&shared) == 1 {
@@ -92,9 +63,23 @@ fn play(shared: Weak<(Mutex<Slot>, Condvar)>, mut wake: mpsc::Sender<()>) {
             }
             slot.size
         };
-        let image = render_frame(next.into_buffer(), size);
+        if scene.as_ref().is_none_or(|s| s.size() != size) {
+            scene = Scene::new(size);
+        }
+        let Some(pixels) = scene.as_ref().and_then(|s| s.draw(time)) else {
+            return;
+        };
+        let Some(picture) = RgbaImage::from_raw(size.0, size.1, pixels) else {
+            return;
+        };
+        let image = Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(picture)]));
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        due = Instant::now() + delay;
+        // The time goes on by what is shown, not by the clock: a page that was hidden goes on where it was.
+        due = Instant::now() + DELAY;
+        time += DELAY.as_secs_f32();
+        if time >= LOOP * 2. {
+            time -= LOOP;
+        }
         let Some(shared) = shared.upgrade() else {
             return;
         };
@@ -144,7 +129,10 @@ impl Banner {
         );
         let (lock, ready) = &*self.shared;
         let mut slot = lock.lock().unwrap();
-        slot.size = size;
+        if slot.size != size {
+            slot.size = size;
+            ready.notify_all();
+        }
         if !slot.taken
             && let Some(frame) = slot.frame.clone()
         {

@@ -37,6 +37,8 @@ ignore = "=0.4.35"
 image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 # SVG controller pictures (the DS pack's), drawn to an image; the version GPUI already uses.
 resvg = { version = "=0.49.0", default-features = false }
+# The Welcome banner's lettering, as outlines to draw; the version the workspace already builds.
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
 # CodeBreaker saves are zlib inside; the version the workspace already builds.
 miniz_oxide = "=0.9.1"
 prost = "=0.14.6"

@@ -1,13 +1,13 @@
-//! The Welcome page (`web/src/contrib/welcome/welcome.tsx`): buttons that start something, the games and folders
-//! opened last, then links that run commands and what Code Designer Studio does, with the animated FATALITY
-//! Development banner at the top. Opens at startup when no other editor is open.
+//! The Welcome page: the animated FATALITY Development banner with the ways to start beside it, the games opened
+//! last, the folders opened last next to links that run commands, what Code Designer Studio does, and
+//! FatalityDevelopment's sites. Opens at startup when no other editor is open.
 
 use std::path::PathBuf;
 
 use gpui_kit::{
     AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    div, img, prelude::FluentBuilder, px, relative,
+    div, img, prelude::FluentBuilder, px, relative, rgb,
 };
 
 use super::{
@@ -49,36 +49,86 @@ struct Welcome {
     banner: Banner,
 }
 
-/// What Code Designer Studio does, a line each: (title, what it means).
-const FEATURES: [(&str, &str); 6] = [
+/// What Code Designer Studio does, a line each: (icon, title, what it means).
+const FEATURES: [(Glyph, &str, &str); 6] = [
     (
+        icons::DEBUG_ALT,
         "Debug games live",
         "Launch a game in its emulator or attach to one that's running, then pause, step and break on any CPU.",
     ),
     (
+        icons::CHIP,
         "See inside the machine",
         "Follow the code as it runs, browse every memory region and hardware register, and label what you find.",
     ),
     (
+        icons::WAND,
         "Make codes",
         "Hunt values with the scanner, compare snapshots, write cheats in Code Designer Script and build Joker activators.",
     ),
     (
+        icons::GAME,
         "Play while you work",
         "The game's picture, its controllers and memory cards, box art and private online servers, all in one window.",
     ),
     (
+        icons::SPARKLE,
         "AI assistance built in",
         "Ask Claude about the code in front of you, or let it read the screen and drive the emulator and debugger for you.",
     ),
     (
+        icons::PACKAGE,
         "A pack for every console",
         "PS2, DS, Xbox and more: each console is a pack you install, with its emulators, settings and launch setups.",
     ),
 ];
 
+/// The ways to start, the most used first: (icon, name, what it does, its command).
+const STARTS: [(Glyph, &str, &str, &str); 4] = [
+    (
+        icons::DEBUG_START,
+        "Start Emulator…",
+        "Pick a game and play or debug it",
+        "console.startConfiguration",
+    ),
+    (
+        icons::FOLDER_OPENED,
+        "Open Folder…",
+        "Work on a project's files",
+        "workbench.action.files.openFolder",
+    ),
+    (
+        icons::GAME,
+        "New Console Workspace…",
+        "A game with its own settings and notes",
+        "console.newWorkspace",
+    ),
+    (
+        icons::TOOLS,
+        "All Tools",
+        "Every tool, console by console",
+        "console.tools",
+    ),
+];
+
+/// FatalityDevelopment's sites: (icon, name, where it is, its address).
+const SITES: [(Glyph, &str, &str, &str); 2] = [
+    (
+        icons::GITHUB,
+        "FatalityDevelopment",
+        "GitHub",
+        "https://github.com/FatalityDevelopment",
+    ),
+    (
+        icons::GLOBE,
+        "PX86 Emulator",
+        "px86.net",
+        "https://px86.net/",
+    ),
+];
+
 /// The newest games and folders the page shows; the commands beside them list the rest.
-const GAMES: usize = 7;
+const GAMES: usize = 9;
 const FOLDERS: usize = 5;
 
 /// A line that runs a command, with its key.
@@ -102,23 +152,6 @@ fn link(
         .child(icon16(glyph).text_color(theme::text_link()))
         .child(div().group_hover(group, |s| s.underline()).child(label))
         .when_some(keys, |d, k| d.child(div().ml(px(2.)).child(kbd(k))))
-        .on_click(move |_, window, cx| commands::execute(command, window, cx))
-        .into_any_element()
-}
-
-/// A start button: the first is what most come for.
-fn start(
-    id: &'static str,
-    glyph: Glyph,
-    label: &'static str,
-    command: &'static str,
-    main: bool,
-) -> AnyElement {
-    page::tool(id, glyph, Some(label.into()), true, main)
-        .h(px(30.))
-        .px(px(12.))
-        .gap(px(6.))
-        .tooltip(command_tooltip(label, command))
         .on_click(move |_, window, cx| commands::execute(command, window, cx))
         .into_any_element()
 }
@@ -210,6 +243,159 @@ fn folder_row(i: usize, path: PathBuf, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The banner's own colours, the same in every theme: its boxes stand beside it.
+mod hud {
+    pub const CYAN: u32 = 0x76dff5;
+    pub const BORDER: u32 = 0x28667a;
+    pub const TEXT: u32 = 0xeafaff;
+    pub const FAINT: u32 = 0x8db7c5;
+}
+
+/// What a box does when it is clicked.
+#[derive(Clone, Copy)]
+enum Opens {
+    Command(&'static str),
+    Site(&'static str),
+}
+
+/// A box in the banner's style, with two bright corners: an icon, what it opens, and a line about it. The `main`
+/// one stands out: it is what most come for.
+fn hud_box(
+    glyph: Glyph,
+    name: &'static str,
+    about: &'static str,
+    opens: Opens,
+    main: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let shade = |from: u32, to: u32| {
+        gpui_kit::linear_gradient(
+            135.,
+            gpui_kit::linear_color_stop(rgb(from), 0.),
+            gpui_kit::linear_color_stop(rgb(to), 0.72),
+        )
+    };
+    let corner = || div().absolute().size(px(12.)).border_color(rgb(hud::CYAN));
+    let (border, from, to) = if main {
+        (hud::CYAN, 0x17526a, 0x0c2735)
+    } else {
+        (hud::BORDER, 0x0b202b, 0x09131d)
+    };
+    let (over_from, over_to) = if main {
+        (0x1f6a88, 0x113648)
+    } else {
+        (0x12313e, 0x0a1b27)
+    };
+    div()
+        .id(name)
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .min_h(px(58.))
+        .px(px(16.))
+        .py(px(8.))
+        .cursor_pointer()
+        .border_1()
+        .border_color(rgb(border))
+        .bg(shade(from, to))
+        .hover(move |s| s.border_color(rgb(hud::CYAN)).bg(shade(over_from, over_to)))
+        .child(icon16(glyph).text_color(rgb(hud::CYAN)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(14.5))
+                        .text_color(rgb(hud::TEXT))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(hud::FAINT))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(about),
+                ),
+        )
+        .child(
+            icon16(match opens {
+                Opens::Command(_) => icons::ARROW_RIGHT,
+                Opens::Site(_) => icons::LINK_EXTERNAL,
+            })
+            .text_color(rgb(hud::CYAN)),
+        )
+        .child(
+            corner()
+                .top(px(-1.))
+                .left(px(-1.))
+                .border_t_2()
+                .border_l_2(),
+        )
+        .child(
+            corner()
+                .bottom(px(-1.))
+                .right(px(-1.))
+                .border_b_2()
+                .border_r_2(),
+        )
+        .when_some(
+            match opens {
+                Opens::Command(command) => Some(command),
+                Opens::Site(_) => None,
+            },
+            |d, command| d.tooltip(command_tooltip(name, command)),
+        )
+        .on_click(move |_, window, cx| match opens {
+            Opens::Command(command) => commands::execute(command, window, cx),
+            Opens::Site(url) => cx.open_url(url),
+        })
+}
+
+/// One thing the program does, as a card.
+fn feature((glyph, title, text): (Glyph, &'static str, &'static str)) -> gpui_kit::Div {
+    div()
+        .flex_1()
+        .min_w(px(290.))
+        .flex()
+        .gap(px(12.))
+        .p(px(14.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme::widget_border())
+        .bg(theme::editor_widget_bg())
+        .child(
+            div()
+                .flex_none()
+                .pt(px(2.))
+                .child(icon16(glyph).text_color(theme::text_link())),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().child(title))
+                .child(
+                    page::muted(text)
+                        .text_size(px(12.5))
+                        .line_height(relative(1.5)),
+                ),
+        )
+}
+
+/// A part of the page that takes half its width, or all of it in a narrow editor.
+fn half(title: gpui_kit::Div, content: impl IntoElement) -> gpui_kit::Div {
+    div().flex_1().min_w(px(380.)).child(title).child(content)
+}
+
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.banner.take(window.scale_factor(), cx);
@@ -218,11 +404,10 @@ impl Render for Welcome {
             .relative()
             .w_full()
             .aspect_ratio(welcome_banner::WIDTH / welcome_banner::HEIGHT)
-            .rounded(px(8.))
             .overflow_hidden()
-            .bg(gpui_kit::rgb(0x060d16))
+            .bg(rgb(0x050a11))
             .border_1()
-            .border_color(theme::widget_border())
+            .border_color(rgb(hud::BORDER))
             .when_some(self.banner.current.clone(), |d, frame| {
                 d.child(img(frame).size_full().object_fit(ObjectFit::Cover))
             })
@@ -235,59 +420,49 @@ impl Render for Welcome {
                 .absolute()
                 .size_full(),
             );
-        // The box is as wide as the banner gets, so that its height is the banner's: no gap under it in a wide page.
-        let banner = div().max_w(px(welcome_banner::WIDTH)).child(banner);
-        let head = div().child(banner).child(
-            div()
-                .mt(px(20.))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(26.))
-                        .line_height(px(32.))
-                        .child("Code Designer Studio"),
-                )
-                .child(page::muted(
-                    "Play retro console games, step through their code, and build your own.",
-                ))
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(8.))
-                        .child(start(
-                            "w-start",
-                            icons::DEBUG_START,
-                            "Start Emulator…",
-                            "console.startConfiguration",
-                            true,
-                        ))
-                        .child(start(
-                            "w-folder",
-                            icons::FOLDER_OPENED,
-                            "Open Folder…",
-                            "workbench.action.files.openFolder",
-                            false,
-                        ))
-                        .child(start(
-                            "w-workspace",
-                            icons::GAME,
-                            "New Console Workspace…",
-                            "console.newWorkspace",
-                            false,
-                        ))
-                        .child(start(
-                            "w-tools",
-                            icons::TOOLS,
-                            "All Tools",
-                            "console.tools",
-                            false,
-                        )),
-                ),
-        );
+        // The ways to start stand beside the banner, as tall as it is; under it in a narrow editor.
+        let starts = div()
+            .flex_1()
+            .min_w(px(300.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pb(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(px(30.))
+                            .child("Code Designer Studio"),
+                    )
+                    .child(page::muted(
+                        "Play retro console games, step through their code, and build your own.",
+                    )),
+            )
+            .children(
+                STARTS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (glyph, name, about, command))| {
+                        hud_box(glyph, name, about, Opens::Command(command), i == 0).flex_1()
+                    }),
+            );
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(20.))
+            .child(
+                div()
+                    .flex_grow(1.)
+                    .flex_basis(px(480.))
+                    .max_w(px(welcome_banner::WIDTH))
+                    .child(banner),
+            )
+            .child(starts);
 
         let games = recent_games::cards(GAMES, cx);
         let games = if games.is_empty() {
@@ -318,20 +493,6 @@ impl Render for Welcome {
         };
 
         let column = |links: Vec<AnyElement>| div().flex().flex_col().children(links);
-        let feature = |(title, text): (&'static str, &'static str)| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .w(px(340.))
-                .child(div().child(title))
-                .child(
-                    page::muted(text)
-                        .text_size(px(12.5))
-                        .line_height(relative(1.5)),
-                )
-        };
-
         div()
             .id("welcome")
             .size_full()
@@ -342,7 +503,7 @@ impl Render for Welcome {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(900.))
+                    .max_w(px(1180.))
                     .px(px(32.))
                     .py(px(24.))
                     .child(head)
@@ -352,89 +513,105 @@ impl Render for Welcome {
                             .then_some(("All Recent Games…", "console.startRecentGame")),
                     ))
                     .child(games)
-                    .child(section(
-                        "Recent Folders",
-                        more_folders.then_some(("More…", "workbench.action.openRecent")),
-                    ))
-                    .child(folders)
-                    .child(section("More to Start With", None))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap_x(px(48.))
-                            .child(column(vec![
-                                link(
-                                    "w-attach",
-                                    icons::DEBUG_ALT,
-                                    "Attach to Emulator…",
-                                    None,
-                                    "console.attach",
+                            .gap_x(px(40.))
+                            .child(half(
+                                section(
+                                    "Recent Folders",
+                                    more_folders
+                                        .then_some(("More…", "workbench.action.openRecent")),
                                 ),
-                                link(
-                                    "w-setup",
-                                    icons::GAME,
-                                    "Console Setup",
-                                    None,
-                                    "console.setup",
-                                ),
-                                link(
-                                    "w-chat",
-                                    icons::COMMENT_DISCUSSION,
-                                    "Ask Claude",
-                                    None,
-                                    "workbench.action.chat.open",
-                                ),
-                            ]))
-                            .child(column(vec![
-                                link(
-                                    "w-new",
-                                    icons::NEW_FILE,
-                                    "New File…",
-                                    Some("Ctrl+N"),
-                                    "workbench.action.files.newUntitledFile",
-                                ),
-                                link(
-                                    "w-open",
-                                    icons::GO_TO_FILE,
-                                    "Open File…",
-                                    Some("Ctrl+O"),
-                                    "workbench.action.files.openFile",
-                                ),
-                                link(
-                                    "w-term",
-                                    icons::TERMINAL,
-                                    "New Terminal",
-                                    Some("Ctrl+Shift+`"),
-                                    "workbench.action.terminal.new",
-                                ),
-                            ]))
-                            .child(column(vec![
-                                link(
-                                    "w-cmds",
-                                    icons::SYMBOL_MISC,
-                                    "Show All Commands",
-                                    Some("Ctrl+Shift+P"),
-                                    "workbench.action.showCommands",
-                                ),
-                                link(
-                                    "w-settings",
-                                    icons::SETTINGS_GEAR,
-                                    "Settings",
-                                    Some("Ctrl+,"),
-                                    "workbench.action.openSettings",
-                                ),
-                            ])),
+                                folders,
+                            ))
+                            .child(half(
+                                section("More to Start With", None),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_x(px(48.))
+                                    .child(column(vec![
+                                        link(
+                                            "w-attach",
+                                            icons::DEBUG_ALT,
+                                            "Attach to Emulator…",
+                                            None,
+                                            "console.attach",
+                                        ),
+                                        link(
+                                            "w-setup",
+                                            icons::GAME,
+                                            "Console Setup",
+                                            None,
+                                            "console.setup",
+                                        ),
+                                        link(
+                                            "w-chat",
+                                            icons::COMMENT_DISCUSSION,
+                                            "Ask Claude",
+                                            None,
+                                            "workbench.action.chat.open",
+                                        ),
+                                    ]))
+                                    .child(column(vec![
+                                        link(
+                                            "w-new",
+                                            icons::NEW_FILE,
+                                            "New File…",
+                                            Some("Ctrl+N"),
+                                            "workbench.action.files.newUntitledFile",
+                                        ),
+                                        link(
+                                            "w-open",
+                                            icons::GO_TO_FILE,
+                                            "Open File…",
+                                            Some("Ctrl+O"),
+                                            "workbench.action.files.openFile",
+                                        ),
+                                        link(
+                                            "w-term",
+                                            icons::TERMINAL,
+                                            "New Terminal",
+                                            Some("Ctrl+Shift+`"),
+                                            "workbench.action.terminal.new",
+                                        ),
+                                    ]))
+                                    .child(column(vec![
+                                        link(
+                                            "w-cmds",
+                                            icons::SYMBOL_MISC,
+                                            "Show All Commands",
+                                            Some("Ctrl+Shift+P"),
+                                            "workbench.action.showCommands",
+                                        ),
+                                        link(
+                                            "w-settings",
+                                            icons::SETTINGS_GEAR,
+                                            "Settings",
+                                            Some("Ctrl+,"),
+                                            "workbench.action.openSettings",
+                                        ),
+                                    ])),
+                            )),
                     )
                     .child(section("What It Does", None))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap_x(px(32.))
-                            .gap_y(px(16.))
+                            .gap(px(12.))
                             .children(FEATURES.map(feature)),
-                    ),
+                    )
+                    .child(section("Fatality Development", None))
+                    .child(div().flex().flex_wrap().gap(px(12.)).children(SITES.map(
+                        |(glyph, name, about, url)| {
+                            hud_box(glyph, name, about, Opens::Site(url), false)
+                                .flex_1()
+                                .min_w(px(290.))
+                        },
+                    ))),
             )
     }
 }

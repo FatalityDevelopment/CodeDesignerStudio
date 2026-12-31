@@ -1155,6 +1155,7 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "ttf-parser",
  "ureq",
 ]
 
