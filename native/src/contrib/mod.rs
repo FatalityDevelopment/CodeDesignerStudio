@@ -22,6 +22,7 @@ mod shipped_packs;
 pub mod terminal;
 pub mod welcome;
 mod welcome_banner;
+mod welcome_hud;
 pub mod workbench_actions;
 
 use gpui_kit::App;
